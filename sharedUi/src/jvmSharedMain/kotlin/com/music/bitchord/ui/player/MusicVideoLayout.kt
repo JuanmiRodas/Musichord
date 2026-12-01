@@ -313,8 +313,13 @@ internal fun VideoLoadingBackdrop(
     isPlaying: Boolean = true,
     /** The rounding of the card the light runs round. */
     edgeRadius: androidx.compose.ui.unit.Dp = 10.dp,
+    /**
+     * BitChord Audio: only the light round the edge — no black, no cover — for the
+     * full-bleed cover, which travels into the frame itself and stays under this.
+     */
+    lightOnly: Boolean = false,
 ) {
-    if (artRequest == null && canvas == null) {
+    if (!lightOnly && artRequest == null && canvas == null) {
         Box(modifier.background(Color.Black), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(
                 color = Color.White,
@@ -350,7 +355,7 @@ internal fun VideoLoadingBackdrop(
     val hazeColor = beamLook?.secondary ?: Color.White
     Box(
         modifier
-            .background(Color.Black)
+            .then(if (lightOnly) Modifier else Modifier.background(Color.Black))
             .drawWithContent {
                 drawContent()
                 // A highlight on a sweep round the centre, built from stops so it can turn.
@@ -381,7 +386,9 @@ internal fun VideoLoadingBackdrop(
             },
         contentAlignment = Alignment.Center,
     ) {
-        if (canvas != null) {
+        if (lightOnly) {
+            // Nothing of its own: the cover under it shows through.
+        } else if (canvas != null) {
             CanvasArtworkPlayer(canvas = canvas, isPlaying = isPlaying, modifier = Modifier.fillMaxSize())
         } else if (artRequest != null) {
             // BitChord Audio: the frame filled by the cover itself, cropped to it.

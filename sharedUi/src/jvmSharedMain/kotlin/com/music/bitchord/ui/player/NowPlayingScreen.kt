@@ -4559,16 +4559,18 @@ fun NowPlayingScreen(
                                         if (videoRendered) { delay(450); backdropDone = true } else backdropDone = false
                                     }
                                     // With the full-bleed cover, the cover itself (the sleeve, under this box)
-                                    // travels into the frame and stays under the picture: nothing drawn here.
-                                    if (videoMode && !heroAudio && (!videoRendered || !backdropDone)) {
+                                    // travels into the frame and stays under the picture: only the light
+                                    // running round its edge is drawn here, until the picture lands.
+                                    if (videoMode && (!videoRendered || !backdropDone)) {
                                         VideoLoadingBackdrop(
                                             Modifier
                                                 .fillMaxSize()
                                                 .clip(RoundedCornerShape(if (videoEdge && !roundedEdge) 0.dp else 10.dp)),
                                             artRequest = art.request,
-                                            canvas = canvasAny.takeIf { videoOverlay },
+                                            canvas = canvasAny.takeIf { videoOverlay && !heroAudio },
                                             isPlaying = isPlaying,
                                             edgeRadius = if (videoEdge && !roundedEdge) 0.dp else 10.dp,
+                                            lightOnly = heroAudio,
                                         )
                                     }
                                     // BitChord Audio: in the album square or out to the
