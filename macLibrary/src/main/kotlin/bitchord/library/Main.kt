@@ -136,7 +136,13 @@ class LibraryState {
                     if (update == null) "Ya es la última versión (${Updater.current})" else { installUpdate(o.then); "Actualizando a ${update?.version}" }
                 }
                 "cli" -> withContext(Dispatchers.IO) { Inbox.runCli(o.args) }
-                else -> "Orden desconocida: ${o.cmd} (status, stop, scan, build, scan+build, update, cli)"
+                // Claude's jobs (Director.kt, DIRECTOR.md): one at a time, in the background.
+                "job" -> if (busy != null) "Ocupada: ${Live.summary()}" else {
+                    val root = settings.root; val ops = ops(); val raw = o.raw; val name = o.file.name
+                    Thread { Director.run(root, raw, name, ops) }.apply { isDaemon = true }.start()
+                    "Orden empezada: ${raw.optString("id").ifBlank { name }}"
+                }
+                else -> "Orden desconocida: ${o.cmd} (status, stop, scan, build, scan+build, update, cli, job)"
             }
             withContext(Dispatchers.IO) { Inbox.answer(settings.root, o.file.name, answer) }
             Live.write(force = true)
@@ -195,6 +201,8 @@ private fun App(state: LibraryState) {
         var n = 0
         while (true) {
             runCatching { state.inbox() }
+            // The same orders through GitHub (bitchord-logs), every 30 s, when a token is set.
+            if (n % 10 == 0) runCatching { withContext(Dispatchers.IO) { Director.poll() } }
             if (Live.job != null || state.busy != null || n++ % 20 == 0) Live.write(force = true)
             kotlinx.coroutines.delay(3000)
         }
@@ -342,7 +350,9 @@ private fun Summary(state: LibraryState, scope: kotlinx.coroutines.CoroutineScop
             Card("Hablar con Claude") {
                 Text(
                     "Claude ve lo que hace la app (live.json y log.txt en ~/Music/.bitchord-live) y le puede dar órdenes mientras está abierta " +
-                        "(archivos en ~/Music/.bitchord-live/inbox: construir, parar, leer, actualizar o cualquier orden de la línea de comandos). Versión ${Updater.current}.",
+                        "(archivos en ~/Music/.bitchord-live/inbox: construir, parar, leer, actualizar o cualquier orden de la línea de comandos). " +
+                        "Con el token de GitHub de Ajustes, también desde el repo bitchord-logs (mac/inbox → mac/outbox), aunque Claude no esté conectado a este Mac: ${Director.lastPoll}. " +
+                        "Versión ${Updater.current}.",
                     color = Color.White.copy(alpha = 0.7f), fontSize = 13.sp,
                 )
                 Spacer(Modifier.height(8.dp))
@@ -720,7 +730,8 @@ private fun SettingsPane(state: LibraryState) {
         }
         // Other services' keys (all free): typed here, kept on this Mac.
         Text("Otras claves (gratis): AcoustID (acoustid.org → Register an application), Discogs (Settings → Developers → Generate new token), Last.fm (last.fm/api/account/create), fanart.tv (tu perfil → API).", color = Color.White.copy(alpha = 0.6f), fontSize = 12.sp)
-        listOf(Keys.ACOUSTID to "AcoustID (API key)", Keys.DISCOGS to "Discogs (personal access token)", Keys.LASTFM to "Last.fm (API key)", Keys.FANART to "fanart.tv (API key)").chunked(2).forEach { row ->
+        listOf(Keys.ACOUSTID to "AcoustID (API key)", Keys.DISCOGS to "Discogs (personal access token)", Keys.LASTFM to "Last.fm (API key)", Keys.FANART to "fanart.tv (API key)",
+            Keys.GITHUB to "GitHub: órdenes de Claude (token de bitchord-logs)").chunked(2).forEach { row ->
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 row.forEach { (k, label) ->
                     var v by remember { mutableStateOf(Keys.get(k).orEmpty()) }

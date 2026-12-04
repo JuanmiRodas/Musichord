@@ -19,6 +19,8 @@ dependencies {
     implementation(compose.material3)
     implementation(compose.materialIconsExtended)
     implementation("org.json:json:20240303")
+    // Tags written in place (MP4 freeform atoms, ID3 v2.3 TXXX) for Claude's jobs (Director.kt).
+    implementation("net.jthink:jaudiotagger:3.0.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-swing:1.10.2")
     // FFmpeg's own ffprobe / ffmpeg programs, carried inside the app (no Homebrew needed).
     implementation("org.bytedeco:ffmpeg:$ffmpeg")
@@ -54,7 +56,7 @@ compose.desktop {
             packageVersion = libVersion
             description = "Tidies the BitChord Audio music library on pCloud"
             vendor = "BitChord Audio"
-            modules("jdk.unsupported", "java.naming", "jdk.charsets")
+            modules("jdk.unsupported", "java.naming", "jdk.charsets", "java.logging", "java.xml", "java.sql")
             macOS {
                 bundleID = "com.music.bitchord.library"
                 appCategory = "public.app-category.music"
@@ -68,6 +70,7 @@ compose.desktop {
 val cli by configurations.creating
 dependencies {
     cli("org.json:json:20240303")
+    cli("net.jthink:jaudiotagger:3.0.1")
     cli("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.10.2")
     cli(kotlin("stdlib"))
 }

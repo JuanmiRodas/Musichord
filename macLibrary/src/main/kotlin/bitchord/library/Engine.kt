@@ -636,16 +636,18 @@ object Engine {
  * `inbox/done/`.
  */
 object Inbox {
-    data class Order(val file: File, val cmd: String, val args: List<String>, val then: String?)
+    data class Order(val file: File, val cmd: String, val args: List<String>, val then: String?, val raw: JSONObject = JSONObject())
 
     fun take(root: String): List<Order> {
         val dir = File(Live.dir, "inbox").apply { mkdirs() }
         return dir.listFiles().orEmpty().filter { it.isFile && it.extension == "json" }.sortedBy { it.name }.mapNotNull { f ->
             val o = runCatching { JSONObject(f.readText()) }.getOrNull()
+            // A job waits in the inbox while another one runs (Director, one at a time).
+            if (o?.optString("cmd") == "job" && Director.running.get()) return@mapNotNull null
             val done = File(dir, "done").apply { mkdirs() }
             f.renameTo(File(done, f.name))
             if (o == null) { answer(root, f.name, "No es JSON válido"); null }
-            else Order(f, o.optString("cmd"), o.optJSONArray("args")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(), o.optString("then").ifBlank { null })
+            else Order(f, o.optString("cmd"), o.optJSONArray("args")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty(), o.optString("then").ifBlank { null }, o)
         }
     }
 

@@ -19,6 +19,8 @@ object Keys {
         o.put(name, value.trim()); file.writeText(o.toString(1))
     }
     const val ACOUSTID = "acoustid"; const val DISCOGS = "discogs"; const val LASTFM = "lastfm"; const val FANART = "fanart"
+    /** A fine-grained token with read & write on JuanmiRodas/bitchord-logs: Claude's orders (Director.kt). */
+    const val GITHUB = "github"
 
     /** Asks the service whether [name]'s key works: a few words to show beside its field. */
     fun test(name: String): String {
@@ -31,6 +33,12 @@ object Keys {
             val code = c.responseCode
             code to ((if (code < 400) c.inputStream else c.errorStream)?.use { it.readBytes().toString(Charsets.UTF_8) } ?: "")
         }.getOrElse { -1 to (it.message ?: "") }
+        if (name == GITHUB) return runCatching {
+            val c = URL("https://api.github.com/repos/${Director.REPO}").openConnection() as HttpURLConnection
+            c.setRequestProperty("Authorization", "Bearer $k"); c.setRequestProperty("User-Agent", "BitChord-Library/1.0")
+            c.connectTimeout = 10_000; c.readTimeout = 15_000
+            when (c.responseCode) { 200 -> "funciona"; 401 -> "token no válido"; 404 -> "sin acceso a ${Director.REPO}"; else -> "HTTP ${c.responseCode}" }
+        }.getOrElse { "error: ${it.message}" }
         val (code, body) = when (name) {
             ACOUSTID -> call("https://api.acoustid.org/v2/lookup?client=$e&duration=100&fingerprint=AQAAAA")
             DISCOGS -> call("https://api.discogs.com/oauth/identity?token=$e")
