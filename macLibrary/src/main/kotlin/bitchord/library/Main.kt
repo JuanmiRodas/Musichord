@@ -72,7 +72,9 @@ class LibraryState {
             File(settings.root).mkdirs()
             Live.root = settings.root
             val folders = listOf(settings.root) + settings.extra
-            tracks = Scanner.scan(folders.filter { File(it).isDirectory }) { done, total ->
+            // What the index already knows, at once; then only what changed (pCloud's API, Scanner.scanFast).
+            if (tracks.isEmpty()) { tracks = Scanner.known(folders); if (tracks.isNotEmpty()) recompute() }
+            tracks = Scanner.scanFast(folders.filter { File(it).isDirectory }) { done, total ->
                 progress = done.toFloat() / total.coerceAtLeast(1)
                 Live.phase = "leyendo $done de $total"; Live.write()
             }
@@ -127,7 +129,7 @@ class LibraryState {
             ops().log("inbox", "order: ${Live.lastCommand}")
             val answer = when (o.cmd) {
                 "status" -> Live.summary() + "\nVersión ${Updater.current}" + (update?.let { " (hay ${it.version})" } ?: "")
-                "stop" -> { stop(); "Parando" }
+                "stop" -> { stop(); Director.Job.stop = true; "Parando" }
                 "scan" -> if (busy != null) "Ocupada: ${Live.summary()}" else { scan(); "Leyendo" }
                 "build" -> if (busy != null) "Ocupada: ${Live.summary()}" else { build(); "Construyendo y ordenando" }
                 "scan+build" -> if (busy != null) "Ocupada: ${Live.summary()}" else { scan { build() }; "Leyendo y después construyendo" }
@@ -137,7 +139,8 @@ class LibraryState {
                 }
                 "cli" -> withContext(Dispatchers.IO) { Inbox.runCli(o.args) }
                 // Claude's jobs (Director.kt, DIRECTOR.md): one at a time, in the background.
-                "job" -> if (busy != null) "Ocupada: ${Live.summary()}" else {
+                // Claude's jobs run beside whatever else the app is doing (their own progress: Director.Job).
+                "job" -> run {
                     val root = settings.root; val ops = ops(); val raw = o.raw; val name = o.file.name
                     Thread { Director.run(root, raw, name, ops) }.apply { isDaemon = true }.start()
                     "Orden empezada: ${raw.optString("id").ifBlank { name }}"
@@ -203,6 +206,8 @@ private fun App(state: LibraryState) {
             runCatching { state.inbox() }
             // The same orders through GitHub (bitchord-logs), every 30 s, when a token is set.
             if (n % 10 == 0) runCatching { withContext(Dispatchers.IO) { Director.poll() } }
+            // Every 10 min, what changed in the library (by anyone): only the changes are read.
+            if (n > 0 && n % 200 == 0 && state.busy == null) state.scan()
             if (Live.job != null || state.busy != null || n++ % 20 == 0) Live.write(force = true)
             kotlinx.coroutines.delay(3000)
         }

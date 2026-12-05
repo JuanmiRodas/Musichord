@@ -34,7 +34,7 @@ import java.util.logging.Logger
  *
  * 1. **Transport.** Orders reach the app's inbox (`~/Music/.bitchord-live/inbox/`, see [Inbox])
  *    either straight from this Mac or from the private repo `JuanmiRodas/bitchord-logs`:
- *    every 30 s the app takes `mac/inbox/*.json` from GitHub into the local inbox, and sends
+ *    every 30 s the app takes `mac/inbox/<orden>.json` from GitHub into the local inbox, and sends
  *    back its answers (`outbox/`) to `mac/outbox/` and its live status to `mac/status/live.json`.
  *    The repo is only used when a GitHub token is typed in Ajustes (kept in keys.json).
  * 2. **Jobs.** `{"cmd": "job", …}` runs a list of steps from a closed set of operations
@@ -46,6 +46,23 @@ object Director {
     const val REPO = "JuanmiRodas/bitchord-logs"
     private const val UA = "BitChord-Library/1.0 (https://github.com/JuanmiRodas/Musichord)"
     val running = AtomicBoolean(false)
+
+    /** The job in hand: its own progress, so it can run beside a scan or a build (in live.json as "job2"). */
+    object Job {
+        @Volatile var id: String? = null
+        @Volatile var phase = ""
+        @Volatile var current = ""
+        @Volatile var total = 0
+        @Volatile var stop = false
+        val done = java.util.concurrent.atomic.AtomicInteger()
+        val failed = java.util.concurrent.atomic.AtomicInteger()
+        private val errors = ArrayDeque<String>()
+        fun begin(name: String) { id = name; phase = "empezando"; current = ""; total = 0; stop = false; done.set(0); failed.set(0); synchronized(errors) { errors.clear() } }
+        fun error(text: String) { failed.incrementAndGet(); synchronized(errors) { errors.addLast(text); while (errors.size > 30) errors.removeFirst() } }
+        fun end(summary: String) { id = null; phase = summary; current = "" }
+        fun json(): JSONObject = JSONObject().put("id", id ?: JSONObject.NULL).put("phase", phase).put("current", current)
+            .put("total", total).put("done", done.get()).put("failed", failed.get()).put("errors", JSONArray(synchronized(errors) { errors.toList() }))
+    }
     @Volatile var lastPoll = ""
     private val jobsDir get() = File(Live.dir, "jobs").apply { mkdirs() }
 
@@ -355,23 +372,24 @@ object Director {
         val done = (if (doneFile.isFile) doneFile.readLines() else emptyList()).toMutableSet()
         val result = JSONObject().put("id", id).put("dryRun", dryRun).put("started", System.currentTimeMillis())
         val steps = JSONArray()
-        Live.begin("Claude: $id", root)
+        Job.begin(id)
         ops.log("director", "job $id${if (dryRun) " (prueba)" else ""}: ${order.optJSONArray("steps")?.length() ?: 0} pasos")
         try {
             val arr = order.optJSONArray("steps") ?: JSONArray()
             for (s in 0 until arr.length()) {
-                if (Live.stop) break
+                if (Job.stop) break
                 val step = arr.getJSONObject(s)
                 val op = step.optString("op")
-                Live.phase = "paso ${s + 1}/${arr.length()}: $op"
+                Job.phase = "paso ${s + 1}/${arr.length()}: $op"
                 val r = runCatching { step(root, op, step, id, s, dryRun, done, doneFile, ops) }
                     .getOrElse { JSONObject().put("error", it.toString()) }
                 steps.put(r.put("op", op))
                 Live.write(force = true)
             }
         } finally {
-            result.put("steps", steps).put("stopped", Live.stop).put("finished", System.currentTimeMillis())
-            Live.end("Claude: $id terminado${if (Live.stop) " (parado)" else ""}")
+            result.put("steps", steps).put("stopped", Job.stop).put("finished", System.currentTimeMillis())
+            Job.end("$id terminado${if (Job.stop) " (parado)" else ""}")
+            Live.write(force = true)
             Inbox.answer(root, "$id.result", result.toString(1))
             ops.log("director", "job $id terminado")
             running.set(false)
@@ -382,7 +400,7 @@ object Director {
     private fun step(root: String, op: String, step: JSONObject, id: String, s: Int, dryRun: Boolean, done: MutableSet<String>, doneFile: File, ops: Ops): JSONObject {
         val r = JSONObject()
         val errors = JSONArray()
-        fun err(path: String, e: Any) { if (errors.length() < 500) errors.put(JSONObject().put("path", path).put("error", e.toString())); Live.error("$path: $e") }
+        fun err(path: String, e: Any) { if (errors.length() < 500) errors.put(JSONObject().put("path", path).put("error", e.toString())); Job.error("$path: $e") }
         fun mark(key: String) { if (!dryRun) synchronized(done) { done += key; doneFile.appendText(key + "\n") } }
         when (op) {
             "cli" -> r.put("output", Inbox.runCli(step.optJSONArray("args")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()).takeLast(400_000))
@@ -412,9 +430,9 @@ object Director {
                 val need = step.optJSONArray("requireCustom")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
                 val needStd = step.optJSONArray("requireTags")?.let { a -> (0 until a.length()).map { a.getString(it) } }.orEmpty()
                 var ok = 0; var noCover = 0
-                Live.total = files.size; Live.done.set(0)
+                Job.total = files.size; Job.done.set(0)
                 parallel(files, step.optInt("workers", 3)) { f ->
-                    Live.current = f.name
+                    Job.current = f.name
                     runCatching {
                         val af = AudioFileIO.read(f)
                         val tag = af.tag
@@ -427,7 +445,7 @@ object Director {
                         }
                         if (tag?.firstArtwork == null) synchronized(r) { noCover++ }
                     }.onFailure { err(f.path, it) }
-                    Live.done.incrementAndGet(); Live.write()
+                    Job.done.incrementAndGet(); Live.write()
                 }
                 r.put("files", files.size).put("ok", ok).put("withoutCover", noCover)
             }
@@ -437,14 +455,14 @@ object Director {
                 val base = step.optString("base")
                 var changed = 0; var same = 0
                 val todo = (0 until list.length()).map { list.getJSONObject(it) }.filter { "$s:" + it.getString("path") !in done }
-                Live.total = todo.size; Live.done.set(0)
+                Job.total = todo.size; Job.done.set(0)
                 val coverCache = HashMap<String, File>()
                 parallel(todo, step.optInt("workers", 3).coerceIn(1, 4)) { item ->
-                    if (Live.stop) return@parallel
+                    if (Job.stop) return@parallel
                     val rel = (if (base.isNotEmpty()) "$base/" else "") + item.getString("path")
-                    Live.current = rel.substringAfterLast('/')
+                    Job.current = rel.substringAfterLast('/')
                     val f = writable(root, rel)
-                    if (f == null || !isAudio(f)) { err(rel, "no existe"); Live.done.incrementAndGet(); return@parallel }
+                    if (f == null || !isAudio(f)) { err(rel, "no existe"); Job.done.incrementAndGet(); return@parallel }
                     runCatching {
                         val cover = item.optJSONObject("cover")?.let { c -> coverFor(root, c, coverCache, step.optInt("maxSide", 1000)) }
                         val ch = applyTags(f, item, dryRun, cover)
@@ -452,7 +470,7 @@ object Director {
                         if (dryRun && ch.isNotEmpty() && (r.optJSONArray("preview")?.length() ?: 0) < 50) synchronized(r) { r.append("preview", JSONObject().put("path", rel).put("changes", JSONArray(ch))) }
                         mark("$s:" + item.getString("path"))
                     }.onFailure { err(rel, it) }
-                    Live.done.incrementAndGet(); Live.write()
+                    Job.done.incrementAndGet(); Live.write()
                 }
                 r.put("items", list.length()).put("changed", changed).put("unchanged", same).put("skippedDone", list.length() - todo.size)
                 if (!dryRun) ops.log("director", "tags: $changed cambiados, $same sin cambios, ${errors.length()} errores")

@@ -216,6 +216,7 @@ object Live {
                 .put("done", done.get()).put("copied", copied.get()).put("moved", moved.get()).put("deleted", deleted.get()).put("failed", failed.get())
                 .put("started", started).put("summary", summary()).put("lastCommand", lastCommand)
                 .put("errors", JSONArray(synchronized(errors) { errors.toList() })).put("unmatched", JSONArray(unmatched.take(300)))
+                .put("job2", Director.Job.json())
             val tmp = File(dir, "live.json.tmp")
             tmp.writeText(o.put("library", r).toString(2))
             tmp.renameTo(File(dir, "live.json"))

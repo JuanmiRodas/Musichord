@@ -98,6 +98,8 @@ data class Track(
     val tags: Map<String, String>,
     /** null: not checked; true: a "320" with nothing above 16.5 kHz (made from something worse). */
     val fake320: Boolean? = null,
+    /** pCloud's content hash when the file was read: if pCloud says the same, the file hasn't changed. */
+    val hash: String? = null,
 ) {
     val ext get() = path.substringAfterLast('.', "").lowercase()
     val lossless get() = codec in setOf("flac", "alac", "pcm_s16le", "pcm_s24le", "pcm_s16be", "pcm_s24be") || ext in setOf("flac", "wav", "aiff", "aif")
@@ -114,7 +116,7 @@ data class Track(
 
     fun toJson(): JSONObject = JSONObject().put("p", path).put("s", size).put("m", modified).put("c", codec ?: "").put("k", kbps)
         .put("sr", sampleRate ?: 0).put("d", seconds ?: 0.0).put("pic", hasCover).put("t", JSONObject(tags as Map<*, *>))
-        .apply { fake320?.let { put("f", it) } }
+        .apply { fake320?.let { put("f", it) }; hash?.let { put("h", it) } }
 
     companion object {
         fun from(o: JSONObject) = Track(
@@ -122,6 +124,7 @@ data class Track(
             o.optInt("sr").takeIf { it > 0 }, o.optDouble("d").takeIf { it > 0 }, o.optBoolean("pic"),
             o.optJSONObject("t")?.let { t -> t.keys().asSequence().associateWith { t.getString(it) } }.orEmpty(),
             if (o.has("f")) o.getBoolean("f") else null,
+            o.optString("h").ifBlank { null },
         )
     }
 }
@@ -146,6 +149,69 @@ object Scanner {
             .onEnter { d -> !d.name.startsWith(".") && d.name != "_Archivo BitChord" }
             .filter { it.isFile && !it.name.startsWith("._") && it.extension.lowercase() in AUDIO }
             .toList()
+    }
+
+    /**
+     * Every audio file under [folders] with its size and pCloud's content hash, asked to pCloud's
+     * API (one call per folder) instead of walking pCloud Drive, which is slow and downloads
+     * listings folder by folder. Null when a folder isn't in pCloud Drive or there's no session.
+     */
+    fun apiFiles(folders: List<String>): List<Triple<String, Long, String?>>? {
+        val api = PCloudApi.saved() ?: return null
+        val out = ArrayList<Triple<String, Long, String?>>()
+        for (folder in folders) {
+            val mount = folder.substringBefore("/pCloud Drive", "")
+            if (mount.isEmpty()) return null
+            val remote = "/" + folder.substringAfter("/pCloud Drive").trim('/')
+            val o = runCatching { api.call("listfolder", mapOf("path" to remote, "recursive" to "1")).getJSONObject("metadata") }.getOrNull() ?: return null
+            fun walk(m: JSONObject, dir: String) {
+                val list = m.optJSONArray("contents") ?: return
+                for (k in 0 until list.length()) {
+                    val x = list.getJSONObject(k)
+                    val n = x.getString("name")
+                    if (n.startsWith(".")) continue
+                    if (x.optBoolean("isfolder")) { if (n != "_Archivo BitChord") walk(x, "$dir/$n") }
+                    else if (n.substringAfterLast('.').lowercase() in AUDIO && !n.startsWith("._")) out += Triple("$dir/$n", x.optLong("size"), x.opt("hash")?.toString())
+                }
+            }
+            walk(o, folder.trimEnd('/'))
+        }
+        return out
+    }
+
+    /**
+     * Like [scan], but asks pCloud what is there (see [apiFiles]) and reads only what is new or
+     * changed: seconds instead of minutes when little changed — whoever changed it (this app,
+     * Claude, Gemini or the phone). Falls back to [scan] off pCloud.
+     */
+    suspend fun scanFast(folders: List<String>, progress: (Int, Int) -> Unit): List<Track> = withContext(Dispatchers.IO) {
+        val (cloud, disk) = folders.partition { it.contains("/pCloud Drive/") }
+        val listed = (if (cloud.isEmpty()) emptyList() else apiFiles(cloud) ?: return@withContext scan(folders, progress)) +
+            files(disk).map { Triple(it.path, it.length(), null as String?) }
+        val done = AtomicInteger()
+        val gate = Semaphore(8)
+        val out = coroutineScope {
+            listed.map { (path, size, hash) ->
+                async {
+                    val n = Words.nfc(path)
+                    val known = index[path] ?: index[n]
+                    val same = known != null && known.size == size && when {
+                        hash != null -> known.hash == null || known.hash == hash
+                        else -> known.modified == File(path).lastModified()
+                    }
+                    val t = if (same) { if (known!!.path == path && known.hash == (hash ?: known.hash)) known else known.copy(path = path, hash = hash ?: known.hash) }
+                        else gate.withPermit { probe(File(path)).copy(hash = hash) }
+                    if (n != path) index.remove(n)
+                    index[path] = t
+                    progress(done.incrementAndGet(), listed.size)
+                    t
+                }
+            }.awaitAll()
+        }
+        val present = listed.mapTo(HashSet()) { it.first }
+        index.keys.filter { k -> folders.any { k.startsWith(it) } && k !in present }.forEach { index.remove(it) }
+        saveIndex()
+        out
     }
 
     /** A file the app wrote itself: known without reading it. */
