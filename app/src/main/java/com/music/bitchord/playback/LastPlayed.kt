@@ -22,7 +22,38 @@ object LastPlayed {
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        heard = context.getSharedPreferences("bitchord_heard", Context.MODE_PRIVATE)
     }
+
+    // ---- BitChord Audio: what has been heard, and when ---------------------------------
+    // The queue snapshot can lag the music by hours (a speaker took over the queue, the app
+    // died between writes); restored as it was, it played again the songs heard since —
+    // the same queue as that morning. Each song started is noted here (its own small file,
+    // which [clear] leaves alone), and a restored queue drops what was heard after it was saved.
+
+    private var heard: SharedPreferences? = null
+
+    private fun noteHeard(id: String) {
+        val h = heard ?: return
+        val now = System.currentTimeMillis()
+        val all = h.all
+        val edit = h.edit().putLong(id, now)
+        if (all.size > MAX_HEARD) {
+            all.entries.sortedBy { (it.value as? Long) ?: 0L }.take(all.size - MAX_HEARD)
+                .forEach { edit.remove(it.key) }
+        }
+        edit.apply()
+    }
+
+    /** Ids started after [since] (ms). */
+    fun heardSince(since: Long): Set<String> =
+        heard?.all?.filter { ((it.value as? Long) ?: 0L) > since }?.keys.orEmpty()
+
+    /** When [id] was last started (0: not noted). */
+    fun heardAt(id: String): Long = (heard?.all?.get(id) as? Long) ?: 0L
+
+    /** When the queue snapshot was last written (0: unknown). */
+    fun queueSavedAt(): Long = if (this::prefs.isInitialized) prefs.getLong(KEY_QUEUE_AT, 0L) else 0L
 
     internal fun window(size: Int, index: Int): IntRange {
         if (size <= 0) return IntRange.EMPTY
@@ -48,6 +79,7 @@ object LastPlayed {
         prefs.edit()
             .putString(KEY_QUEUE, encoded)
             .putInt(KEY_INDEX, safeIndex - bounds.first)
+            .putLong(KEY_QUEUE_AT, System.currentTimeMillis())
             .apply()
     }
 
@@ -73,6 +105,7 @@ object LastPlayed {
             .putString(KEY_QUEUE, encoded)
             .putInt(KEY_INDEX, safeIndex - bounds.first)
             .putLong(KEY_POSITION, positionMs.coerceAtLeast(0L))
+            .putLong(KEY_QUEUE_AT, System.currentTimeMillis())
             .commit()
     }
 
@@ -116,6 +149,7 @@ object LastPlayed {
     /** The song now playing: written once per track (a few hundred bytes), synchronously. */
     fun saveResumeSong(song: Song, entryId: String?) {
         if (!this::prefs.isInitialized) return
+        noteHeard(song.videoId)
         prefs.edit()
             .putString(KEY_RESUME_SONG, songToJson(song))
             .putString(KEY_RESUME_ENTRY, entryId)
@@ -250,4 +284,6 @@ object LastPlayed {
     private const val KEY_RESUME_SONG = "resume_song"
     private const val KEY_RESUME_ENTRY = "resume_entry"
     private const val KEY_RESUME_POSITION = "resume_position"
+    private const val KEY_QUEUE_AT = "queue_at"
+    private const val MAX_HEARD = 600
 }

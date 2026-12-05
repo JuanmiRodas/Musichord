@@ -2055,7 +2055,11 @@ class PlaybackService : MediaLibraryService() {
         } else {
             restoreBoundedQueueOrLast(exoPlayer)
         }
-        if (restored) putBackOnResumePoint(exoPlayer)
+        if (restored) {
+            dropStaleRestoredRows(exoPlayer)
+            putBackOnResumePoint(exoPlayer)
+            scheduleBoundedContextTopUp()
+        }
         if (restored) {
             publishWidgetState()
         } else {
@@ -3904,16 +3908,28 @@ class PlaybackService : MediaLibraryService() {
             }
         val repeatAll = exoPlayer.repeatMode == Player.REPEAT_MODE_ALL &&
             BoundedQueuePlanner.canRepeat(snapshot.continuationState)
-        val additions = BoundedQueuePlanner.topUpEntries(
-            window = window,
-            materialized = existingEntries,
-            repeatAll = repeatAll,
-        )
-        if (additions.isEmpty()) return
+        // BitChord Audio: a Liked Music song un-liked since the list was taken stays out
+        // (left out of the window, so the next songs in it take its place).
+        var kept: List<QueueWindowEntry> = emptyList()
+        var left = 0
+        for (round in 0 until 8) {
+            val additions = BoundedQueuePlanner.topUpEntries(
+                window = window,
+                materialized = existingEntries,
+                repeatAll = repeatAll,
+            )
+            val (gone, ok) = additions.partition { goneFromLiked(snapshot.songs[it.canonicalIndex]) }
+            gone.forEach { window.exclude(it) }
+            left += gone.size
+            kept = ok
+            if (gone.isEmpty() || ok.isNotEmpty()) break
+        }
+        if (left > 0) TrackLog.d("BitChord", "queue top-up: $left songs no longer liked left out")
+        if (kept.isEmpty()) return
         val autoplayIndex = (now + 1 until exoPlayer.mediaItemCount)
             .firstOrNull { exoPlayer.getMediaItemAt(it).queueTier == QueueTier.AUTOPLAY }
             ?: exoPlayer.mediaItemCount
-        val items = additions.map { entry ->
+        val items = kept.map { entry ->
             boundedMediaItem(snapshot.songs[entry.canonicalIndex], entry.canonicalIndex, entry.cycleId)
         }
         exoPlayer.addMediaItems(autoplayIndex, items)
@@ -7356,6 +7372,55 @@ class PlaybackService : MediaLibraryService() {
         if (at != current || kotlin.math.abs(player.currentPosition - resume.positionMs) > 1_500) {
             player.seekTo(at, resume.positionMs)
             TrackLog.d("BitChord", "resume: '${resume.song.title}' at ${resume.positionMs / 1000}s (queue said ${current - at} songs off)", about = wanted)
+        }
+    }
+
+    /**
+     * BitChord Audio: a Liked Music row for a song un-liked since the list was taken.
+     * The list is a copy of Liked Music from when it was started, so a song un-liked
+     * later (even while it played) stayed in it, came back in later sessions and showed
+     * its heart full again. Your files stand for the liked song they are linked to.
+     */
+    private fun goneFromLiked(song: Song): Boolean {
+        if (song.playbackSourceId !in com.music.bitchord.data.LikedMusicCache.IDS) return false
+        val id = song.videoId
+        return com.music.bitchord.data.LikedMusicCache.wasUnliked(id) ||
+            com.music.bitchord.data.LocalLikes.youTubeOf(id)?.let(com.music.bitchord.data.LikedMusicCache::wasUnliked) == true
+    }
+
+    /**
+     * BitChord Audio: takes out of a restored queue, after the song it restored onto, the
+     * rows that are behind the music: songs started after the queue was saved (or after
+     * that song itself played), and Liked Music songs un-liked since. The saved queue can
+     * lag by hours (a speaker had the queue, the app went away between writes); restored
+     * as it was, the songs heard since played again in the same order — this morning's
+     * queue tonight. Songs you queued yourself stay. The list tops the queue up again.
+     */
+    private fun dropStaleRestoredRows(player: ExoPlayer) {
+        val count = player.mediaItemCount
+        val current = player.currentMediaItemIndex
+        if (count == 0 || current !in 0 until count) return
+        val currentId = player.getMediaItemAt(current).mediaId
+        val since = listOf(LastPlayed.queueSavedAt(), LastPlayed.heardAt(currentId))
+            .filter { it > 0L }.minOrNull()
+        val heard = since?.let(LastPlayed::heardSince).orEmpty() - currentId
+        var heardDropped = 0
+        var unlikedDropped = 0
+        for (i in count - 1 downTo current + 1) {
+            val item = player.getMediaItemAt(i)
+            if (item.queueTier == QueueTier.USER_QUEUE) continue
+            val song = item.toSong()
+            when {
+                item.mediaId in heard -> { player.removeMediaItem(i); heardDropped++ }
+                goneFromLiked(song) -> { player.removeMediaItem(i); unlikedDropped++ }
+            }
+        }
+        if (heardDropped + unlikedDropped > 0) {
+            TrackLog.d(
+                "BitChord",
+                "restore: $heardDropped songs already heard since the queue was saved and " +
+                    "$unlikedDropped no longer liked taken out of the restored queue",
+            )
         }
     }
 

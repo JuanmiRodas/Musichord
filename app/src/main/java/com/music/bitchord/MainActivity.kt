@@ -1050,6 +1050,7 @@ private fun BitChordApp(
     // rating: the file has no identity there to rate. One rule for every
     // surface that draws a heart — the player and the track menu alike.
     val offlineLiked by OfflinePlaylists.liked.collectAsStateWithLifecycle()
+    val likedMusicIds by com.music.bitchord.data.LikedMusicCache.likedIds.collectAsStateWithLifecycle()
     val offlinePlaylists by OfflinePlaylists.playlists.collectAsStateWithLifecycle()
     val offlinePlaylistGroups = remember(offlinePlaylists) { offlinePlaylists.map { it.toGroup() } }
     // BitChord Audio: a download of a YouTube (or pCloud, JioSaavn) song is
@@ -1065,8 +1066,12 @@ private fun BitChordApp(
             uri != null && deviceOnly(song) -> if (uri in offlineLiked) LikeStatus.LIKE else LikeStatus.INDIFFERENT
             uri != null && uri in offlineLiked -> LikeStatus.LIKE
             else -> likeStatuses[song.videoId]
-                // BitChord Audio: anything playing from Liked Music is liked.
-                ?: if (song.playbackSourceId in com.music.bitchord.data.LikedMusicCache.IDS) LikeStatus.LIKE
+                // BitChord Audio: anything playing from Liked Music is liked — while it still
+                // is: the list is a copy taken when it started, and a song un-liked since
+                // (or gone from Liked Music elsewhere) showed its heart full again in it.
+                ?: if (song.playbackSourceId in com.music.bitchord.data.LikedMusicCache.IDS &&
+                    stillInLikedMusic(song.videoId, likedMusicIds)
+                ) LikeStatus.LIKE
                 else LikeStatus.INDIFFERENT
         }
     }
@@ -7317,3 +7322,15 @@ private suspend fun LazyListState.scrollToTopEased() {
 
 /** Safely converts a nullable Float to non-null, defaulting to 0f for null. */
 private fun Float?.orZero(): Float = this ?: 0f
+
+/**
+ * BitChord Audio: whether a song of a Liked Music queue is still liked — not un-liked here
+ * since, itself or the liked song it stands for (a file of yours, another upload). A song
+ * the loaded list holds is liked whatever was recorded before.
+ */
+private fun stillInLikedMusic(id: String, liked: Set<String>): Boolean {
+    val cache = com.music.bitchord.data.LikedMusicCache
+    val yt = com.music.bitchord.data.LocalLikes.youTubeOf(id)
+    if (id in liked || (yt != null && yt in liked)) return true
+    return !cache.wasUnliked(id) && yt?.let(cache::wasUnliked) != true
+}

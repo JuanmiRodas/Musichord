@@ -67,9 +67,19 @@ object LikedMusicCache {
         return at > 0L && System.currentTimeMillis() - at < UNLIKE_MS
     }
 
+    /**
+     * BitChord Audio: un-liked here at some point and not liked again since — kept until a
+     * like in the app clears it, or YouTube lists the song again past the catch-up window
+     * (liked again somewhere else). What the heart of a Liked Music queue song goes by: a
+     * list saved before the un-like still holds the song, and showed it liked again.
+     */
+    fun wasUnliked(id: String): Boolean = unliked?.contains(id) == true
+
     /** [songs] without the ones un-liked here; those still listed are reported. */
     fun alive(songs: List<Song>): List<Song> {
         if (unliked?.all.isNullOrEmpty()) return songs
+        // Listed by YouTube after the catch-up window: liked again elsewhere.
+        songs.filter { wasUnliked(it.videoId) && !isUnliked(it.videoId) }.forEach { clearUnliked(it.videoId) }
         val (gone, kept) = songs.partition { isUnliked(it.videoId) }
         if (gone.isNotEmpty()) onStillLiked?.invoke(gone)
         return kept
