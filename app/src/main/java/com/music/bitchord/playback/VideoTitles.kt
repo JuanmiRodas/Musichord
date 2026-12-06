@@ -37,6 +37,15 @@ internal object VideoTitles {
     )
     private val TRAILING = Regex("""\s*(\||｜|//|•)\s.*$""")
     private val LOOSE_NOTE = Regex("""\s+(official\s+(music\s+)?video|lyric\s+video|lyrics?|official\s+audio|mv|m/v)\s*$""", RegexOption.IGNORE_CASE)
+    /** "-Music Clip-", "~MV~", "— Official Video": a note set off by dashes or tildes at the end. */
+    private val DASHED_NOTE = Regex(
+        """\s*[-–—~～]\s*(music\s*clip|video\s*clip|music\s*video|official\s+video|mv|m/v|pv|short\s+ver(sion)?\.?)\s*[-–—~～]?\s*$""",
+        RegexOption.IGNORE_CASE,
+    )
+
+    /** 「Title」 / 『Title』: how a Japanese video title quotes the song's name. */
+    private val QUOTED = Regex("""[「『]([^」』]+)[」』]""")
+
     private val CHANNEL_NOISE = Regex("""\s*(-\s*topic|vevo|official|oficial|music|tv|channel|youtube)\s*$""", RegexOption.IGNORE_CASE)
 
     fun cleanArtist(artist: String): String {
@@ -50,7 +59,7 @@ internal object VideoTitles {
     fun cleanTitle(title: String, artist: String): String {
         var t = title.replace(TRAILING, "")
         repeat(3) { t = t.replace(VIDEO_NOTE, "") }
-        t = t.replace(LOOSE_NOTE, "").trim()
+        t = t.replace(LOOSE_NOTE, "").replace(DASHED_NOTE, "").trim()
         // "Artist - Title": drop the artist in front.
         if (" - " in t) {
             val (left, right) = t.split(" - ", limit = 2)
@@ -72,8 +81,10 @@ internal object VideoTitles {
      */
     fun titleOptions(title: String, artist: String): List<String> {
         val clean = cleanTitle(title, artist)
+        // "L'Arc-en-Ciel「Blurry Eyes」-Music Clip-": the quoted name is the song.
+        val quoted = QUOTED.findAll(clean).map { it.groupValues[1].trim() }.filter { it.isNotBlank() }.toList()
         val parts = clean.split(SPLIT).map { it.trim().trim('「', '」', '『', '』', '"', '\'') }.filter { it.isNotBlank() }
-        return (listOf(clean) + parts.reversed()).distinctBy { FileName.key(it) }.filter { FileName.key(it).isNotEmpty() }
+        return (quoted + listOf(clean) + parts.reversed()).distinctBy { FileName.key(it) }.filter { FileName.key(it).isNotEmpty() }
     }
 
     /** The catalogue song for [video], or null when nothing is close enough. */

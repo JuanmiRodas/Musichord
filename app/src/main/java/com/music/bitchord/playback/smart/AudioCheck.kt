@@ -198,6 +198,15 @@ object AudioCheck {
 
     fun verdict(songId: String, copy: String): Verdict? = verdicts[key(songId, copy)]?.first
 
+    /**
+     * BitChord Audio: the download at [uri] was heard to be another recording than the song
+     * it is filed under (a live take, the video's own cut, another song by its name).
+     */
+    fun otherRecording(uri: String): Boolean {
+        val tail = "|download:$uri"
+        return verdicts.entries.any { (k, v) -> v.first == Verdict.DIFFERENT && k.endsWith(tail) }
+    }
+
     /** Heard to be the same recording. */
     fun confirmed(songId: String, copy: String) = verdict(songId, copy) == Verdict.SAME
 

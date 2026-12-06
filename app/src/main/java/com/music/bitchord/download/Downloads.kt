@@ -429,6 +429,18 @@ object Downloads {
         return ids.firstOrNull { it in saved }?.let(::verifiedSavedUri)
     }
 
+    /**
+     * BitChord Audio: the download to play for [videoId] — [localCopyOf], except one heard to
+     * be another recording than the song (see AudioCheck): online the song is streamed
+     * instead; with no connection the download still plays rather than nothing.
+     */
+    fun playableCopyOf(videoId: String): String? {
+        val uri = localCopyOf(videoId) ?: return null
+        val other = runCatching { com.music.bitchord.playback.smart.AudioCheck.otherRecording(uri) }.getOrDefault(false)
+        val online = AppSettings.meteredConnection.value != null
+        return if (other && online) null else uri
+    }
+
     fun verifiedSavedUri(videoId: String): String? {
         val recorded = _saved.value[videoId] ?: return null
         if (!isMissingLocalFile(recorded)) return recorded

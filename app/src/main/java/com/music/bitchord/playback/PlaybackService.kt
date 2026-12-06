@@ -1641,7 +1641,7 @@ class PlaybackService : MediaLibraryService() {
             // the Saavn copy, the audio of a video), would otherwise go to the network.
             if (dataSpec.uri.scheme == "http" || dataSpec.uri.scheme == "https" || dataSpec.uri.authority == "source" || dataSpec.uri.scheme == "webdav") {
                 val id = mediaIdIn(dataSpec.uri)
-                val local = id?.let { runCatching { Downloads.localCopyOf(it) }.getOrNull() }
+                val local = id?.let { runCatching { Downloads.playableCopyOf(it) }.getOrNull() }
                 if (local != null) {
                     TrackLog.d("BitChord", "playing the download instead of the network", about = id)
                     return@Resolver dataSpec.buildUpon().setUri(Uri.parse(local)).setHttpRequestHeaders(emptyMap()).build()
@@ -7020,7 +7020,7 @@ class PlaybackService : MediaLibraryService() {
         if (!localPath.isNullOrBlank()) {
             return true
         }
-        if (Downloads.localCopyOf(mediaId) != null) {
+        if (Downloads.playableCopyOf(mediaId) != null) {
             return true
         }
         return false
@@ -7109,7 +7109,7 @@ class PlaybackService : MediaLibraryService() {
             return Uri.fromFile(java.io.File(localPath))
         }
 
-        val downloadedUri = Downloads.localCopyOf(mediaId)
+        val downloadedUri = Downloads.playableCopyOf(mediaId)
         if (downloadedUri != null) {
             return Uri.parse(downloadedUri)
         }

@@ -274,6 +274,30 @@ object SmartShuffle {
         return pool.none { it.videoId == s.videoId }
     }
 
+    /** BitChord Audio: how many suggested videos are looked up for their song per refill. */
+    private const val VIDEO_LOOKUPS = 6
+
+    /** BitChord Audio: a song's names, cleaned of a video's notes, each with its artist. */
+    private fun nameKeys(song: Song): List<String> {
+        val artist = com.music.bitchord.data.remote.FileName.key(VideoTitles.cleanArtist(artistsOf(song).firstOrNull() ?: song.artist))
+        if (artist.isEmpty()) return emptyList()
+        return VideoTitles.titleOptions(song.title, song.artist)
+            .map { com.music.bitchord.data.remote.FileName.key(it) }
+            .filter { it.length >= 2 }
+            .map { "$it|$artist" }
+    }
+
+    private fun nameKeysOf(songs: Collection<Song>): Set<String> =
+        songs.flatMapTo(HashSet()) { runCatching { nameKeys(it) }.getOrDefault(emptyList()) }
+
+    /** BitChord Audio: the song release of the video [s] (YouTube's pairing, or by its cleaned name). */
+    private suspend fun songVersionOf(s: Song): Song? {
+        val official = runCatching { YtMusicRepository.resolveAudio(s) }.getOrNull()
+            ?.takeIf { it.videoId != s.videoId && !it.isVideo }
+        val audio = official ?: runCatching { VideoTitles.findRelease(s) }.getOrNull()
+        return audio?.takeIf { it.videoId != s.videoId && !it.isVideo }?.copy(isVideoOrigin = true)
+    }
+
     private fun refill(player: Player) {
         if (refilling?.isActive == true) return
         val idx = player.currentMediaItemIndex
@@ -307,7 +331,26 @@ object SmartShuffle {
                     runCatching { YtMusicRepository.radio(seed).getOrNull().orEmpty() }.getOrDefault(emptyList())
                         .drop(1).take(10).let(out::addAll)
                 }
-                out
+                // BitChord Audio: a video suggested is swapped for its song version up front
+                // (a few per refill, they are lookups), and a song you already like under
+                // another id — the song for its video, the video for its song — is not
+                // suggested at all.
+                val likedNames = nameKeysOf(LikedMusicCache.likedSongs.value + LocalLikes.liked.value.values +
+                    queue.mapNotNull { runCatching { it.toSong() }.getOrNull() })
+                var looked = 0
+                val songs = out.distinctBy { it.videoId }.map { s ->
+                    if (looked >= VIDEO_LOOKUPS || !com.music.bitchord.data.SongVersions.looksLikeVideo(s)) return@map s
+                    looked++
+                    songVersionOf(s)?.also {
+                        TrackLog.d(TAG, "suggestion '${s.title}' (a video) offered as its song '${it.title}'", about = s.videoId)
+                    } ?: s
+                }
+                val (known, fresh) = songs.partition { nameKeys(it).any(likedNames::contains) }
+                if (known.isNotEmpty()) {
+                    TrackLog.d(TAG, "suggestions: ${known.size} left out, already liked as another version " +
+                        "(${known.take(3).joinToString { "'" + it.title + "'" }})")
+                }
+                fresh
             }
             found.shuffled().filter { ok(it, inList) }.distinctBy { it.videoId }.forEach { pool.addLast(it) }
             while (pool.size > 30) pool.removeFirst()

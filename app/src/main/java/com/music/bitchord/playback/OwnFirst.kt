@@ -92,7 +92,7 @@ internal class OwnFirst(
             null -> Unit
         }
         // BitChord Audio: downloaded — it plays from the phone; no stand-in from the network.
-        if (song.localUri != null || com.music.bitchord.download.Downloads.localCopyOf(song.videoId) != null) return null
+        if (song.localUri != null || com.music.bitchord.download.Downloads.playableCopyOf(song.videoId) != null) return null
         if (enabled) fileFor(song)?.let { return it }
         if (!saavnEnabled) return null
         val copy = SourceMap.saavnSongFor(song) ?: return null

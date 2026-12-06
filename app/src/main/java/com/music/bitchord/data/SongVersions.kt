@@ -23,7 +23,7 @@ object SongVersions {
         "(?i)(" +
             "\\bp\\.?v\\b|\\bm\\.?v\\b|\\bm/v\\b|" +
             "music\\s*video|official\\s+video|offical\\s+video|lyric\\s+video|official\\s+visuali[sz]er|" +
-            "video\\s*clip|videoclip|v[ií]deo\\s+oficial|clip\\s+officiel|offizielles\\s+video|" +
+            "video\\s*clip|videoclip|music\\s*clip|v[ií]deo\\s+oficial|clip\\s+officiel|offizielles\\s+video|" +
             "ミュージック[・ ]?ビデオ|ﾐｭｰｼﾞｯｸﾋﾞﾃﾞｵ|뮤직\\s*비디오|官方\\s*MV|完整版MV" +
             ")",
     )

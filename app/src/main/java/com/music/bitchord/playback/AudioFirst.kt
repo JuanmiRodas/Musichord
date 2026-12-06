@@ -75,7 +75,7 @@ internal class AudioFirst(
             } &&
             song.localUri == null &&
             // BitChord Audio: downloaded — it plays from the phone as it is.
-            com.music.bitchord.download.Downloads.localCopyOf(song.videoId) == null &&
+            com.music.bitchord.download.Downloads.playableCopyOf(song.videoId) == null &&
             song.videoId !in keepVideo &&
             song.videoId !in noAudio
 

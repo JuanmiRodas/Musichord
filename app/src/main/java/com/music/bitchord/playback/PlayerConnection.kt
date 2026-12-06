@@ -846,7 +846,7 @@ fun Song.toMediaItem(): MediaItem {
         // BitChord Audio: a download always plays first — offline or not, under any of the
         // song's ids. A better copy (your file, a higher rung) replaces the download itself
         // in the background (DownloadUpgrader), never the playing.
-        ?: Downloads.localCopyOf(videoId)
+        ?: Downloads.playableCopyOf(videoId)
     val uriString = offlineUri ?: when {
         videoId.startsWith("content://") || videoId.startsWith("file://") -> videoId
         // Title, artist and runtime ride along in the URI because they are what
