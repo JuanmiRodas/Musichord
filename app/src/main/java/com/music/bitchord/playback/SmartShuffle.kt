@@ -274,8 +274,8 @@ object SmartShuffle {
         return pool.none { it.videoId == s.videoId }
     }
 
-    /** BitChord Audio: how many suggested videos are looked up for their song per refill. */
-    private const val VIDEO_LOOKUPS = 6
+    /** BitChord Audio: the pause between looking up suggested videos for their song. */
+    private const val VIDEO_LOOKUP_PAUSE_MS = 400L
 
     /** BitChord Audio: a song's names, cleaned of a video's notes, each with its artist. */
     private fun nameKeys(song: Song): List<String> {
@@ -337,14 +337,18 @@ object SmartShuffle {
                 // suggested at all.
                 val likedNames = nameKeysOf(LikedMusicCache.likedSongs.value + LocalLikes.liked.value.values +
                     queue.mapNotNull { runCatching { it.toSong() }.getOrNull() })
-                var looked = 0
-                val songs = out.distinctBy { it.videoId }.map { s ->
-                    if (looked >= VIDEO_LOOKUPS || !com.music.bitchord.data.SongVersions.looksLikeVideo(s)) return@map s
-                    looked++
+                // Every suggested video is looked up (one at a time, a short pause between —
+                // they are YouTube Music requests); one with no song release is not offered.
+                // Capped before, the videos past the cap went into the queue as videos.
+                var noSong = 0
+                val songs = out.distinctBy { it.videoId }.mapNotNull { s ->
+                    if (!com.music.bitchord.data.SongVersions.looksLikeVideo(s)) return@mapNotNull s
+                    kotlinx.coroutines.delay(VIDEO_LOOKUP_PAUSE_MS)
                     songVersionOf(s)?.also {
                         TrackLog.d(TAG, "suggestion '${s.title}' (a video) offered as its song '${it.title}'", about = s.videoId)
-                    } ?: s
+                    } ?: run { noSong++; null }
                 }
+                if (noSong > 0) TrackLog.d(TAG, "suggestions: $noSong videos with no song release left out")
                 val (known, fresh) = songs.partition { nameKeys(it).any(likedNames::contains) }
                 if (known.isNotEmpty()) {
                     TrackLog.d(TAG, "suggestions: ${known.size} left out, already liked as another version " +
