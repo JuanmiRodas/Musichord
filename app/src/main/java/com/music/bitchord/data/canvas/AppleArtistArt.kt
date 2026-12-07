@@ -42,6 +42,8 @@ data class AppleArtistArt(
     val keyColor: Int?,
     /** BitChord Audio: false when the art is fanart.tv's (Apple has none): no Apple colours then. */
     val keyed: Boolean = true,
+    /** BitChord Audio: where [videoUrl] starts (a series page's opening, at a random moment). */
+    val videoStartMs: Long = 0L,
 )
 
 /** Apple's colours for this artist, in the form the palette takes. */
@@ -97,6 +99,17 @@ object AppleArtistArtRepository {
      * nothing, which is the same thing to a caller that is only deciding what
      * to draw first.
      */
+    private val _changes = MutableStateFlow(0)
+
+    /** BitChord Audio: bumped when a page's art is set from elsewhere ([put]). */
+    val changes: StateFlow<Int> = _changes
+
+    /** BitChord Audio: [art] is [browseId]'s header — a series page's own, from the catalog. */
+    fun put(browseId: String, art: AppleArtistArt?) {
+        synchronized(cache) { cache[browseId] = Entry(art) }
+        _changes.value++
+    }
+
     fun cached(browseId: String): AppleArtistArt? =
         synchronized(cache) { cache[browseId] }?.art
 

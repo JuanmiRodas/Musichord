@@ -2188,4 +2188,23 @@
     <string name="service_keys_lastfm_keys">API key and secret</string>
     <string name="album_disc">Disc %1$d</string>
     <string name="missing_track_not_found">Could not find “%1$s” anywhere to play</string>
+    <!-- BitChord Audio: series, games and artists of the library catalog -->
+    <string name="series_page_missing">This page is not in your library catalog yet.</string>
+    <string name="series_page_empty">None of this page songs can be played yet: no file of yours and no YouTube Music link.</string>
+    <string name="series_in_library">Your library</string>
+    <string name="series_kind_anime">Anime series</string>
+    <string name="series_kind_game">Video game</string>
+    <string name="series_kind_artist">Artist</string>
+    <string name="series_shelf_openings">Openings</string>
+    <string name="series_shelf_endings">Endings</string>
+    <string name="series_shelf_movies">Movies</string>
+    <string name="series_shelf_insert">Insert songs and more</string>
+    <string name="series_shelf_albums_singles">Albums and singles</string>
+    <string name="series_shelf_singles">Singles</string>
+    <string name="series_shelf_albums">Albums</string>
+    <string name="series_shelf_soundtracks">Soundtracks</string>
+    <string name="series_shelf_character">Character songs</string>
+    <string name="series_shelf_localized">Other languages</string>
+    <string name="series_shelf_games">Games</string>
+    <string name="series_shelf_videos">Videos</string>
 </resources>

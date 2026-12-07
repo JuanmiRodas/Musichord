@@ -357,8 +357,8 @@ internal fun AndroidCanvasArtworkPlayer(
         mimeTypeOf(url)?.let { item.setMimeType(it) }
         // From where a still of this clip was taken, if there is one, so the
         // first frame painted is that still and takes over from it unseen.
-        val startAt = currentStartPositionMs
-        gate.holdingStill = startAt > 0L
+        val startAt = currentStartPositionMs.takeIf { it > 0L } ?: canvas.startMs
+        gate.holdingStill = currentStartPositionMs > 0L
         if (nowPlaying) {
             runCatching {
                 player.setMediaItem(item.build(), startAt)

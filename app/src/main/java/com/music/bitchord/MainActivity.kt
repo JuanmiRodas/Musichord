@@ -3717,7 +3717,13 @@ private fun BitChordApp(
                                 },
                                 onSectionItemClick = { item ->
                                     val video = shelfSong(item)?.takeIf { item.browseId == null }
-                                    if (video != null) {
+                                    // BitChord Audio: a song on a series page plays the page's songs from it.
+                                    val seriesSongs = (page.songs as? UiState.Success)?.data
+                                        ?.takeIf { com.music.bitchord.data.catalog.SeriesCatalog.isPage(page.browseId) }
+                                    val seriesIndex = seriesSongs?.indexOfFirst { it.videoId == item.videoId } ?: -1
+                                    if (seriesSongs != null && seriesIndex >= 0) {
+                                        playDetailSongs(seriesSongs, seriesIndex)
+                                    } else if (video != null) {
                                         // An artist's Videos shelf plays, from the page it is on.
                                         playRadio(video, QueueSource(page.title, PlaybackSourceType.BROWSE, page.browseId))
                                     } else {

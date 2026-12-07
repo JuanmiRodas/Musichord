@@ -3398,6 +3398,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // the ones it holds without any of them having to be a
                 // separate row to pick between.
                 // BitChord Audio: your own music searched at the same time, not after YouTube.
+                // BitChord Audio: the series, games and artists of your library's catalog.
+                val seriesAsync = viewModelScope.async(Dispatchers.IO) {
+                    runCatching {
+                        withTimeoutOrNull(3_000) { com.music.bitchord.data.catalog.SeriesCatalog.refresh() }
+                        com.music.bitchord.data.catalog.SeriesCatalog.search(request.query)
+                    }.getOrDefault(emptyList())
+                }
                 val ownAsync = viewModelScope.async(Dispatchers.Default) {
                     runCatching {
                         val downloaded = com.music.bitchord.download.Downloads.savedMetadataSongs()
@@ -3416,8 +3423,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // already; and on its own when YouTube can't be reached.
                 val own = kotlinx.coroutines.withTimeoutOrNull(4_000) { ownAsync.await() }.also { if (it == null) ownAsync.cancel() }
                 if (request.requestId != newestRequestId.get()) return@collectLatest
+                val series = if (request.filter == SearchFilter.ALL || request.filter == SearchFilter.ARTISTS) {
+                    kotlinx.coroutines.withTimeoutOrNull(1_000) { seriesAsync.await() }.orEmpty()
+                } else emptyList()
+                val seriesRows = series.map { e ->
+                    SearchResult.Browse(
+                        com.music.bitchord.data.model.BrowseItem(
+                            e.browseId, e.title, seriesLabel("kind:${e.kind}") + " · " + text(R.string.series_in_library),
+                            e.image, BrowseType.ARTIST,
+                        ),
+                    )
+                }
                 fun ownRows(yt: List<SearchResult>): List<SearchResult> {
-                    own ?: return emptyList()
+                    if (own == null) return seriesRows
                     // BitChord Audio: "All" is SearchFilter.ALL, not null — your music was left out of it.
                     val all = request.filter == SearchFilter.ALL
                     val wantSongs = all || request.filter == SearchFilter.SONGS
@@ -3426,7 +3444,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val albums = if (wantAlbums) own.albums.map {
                         SearchResult.Browse(com.music.bitchord.data.model.BrowseItem(it.browseId!!, it.title, it.subtitle, it.thumbnailUrl, BrowseType.ALBUM))
                     } else emptyList()
-                    return albums + songs
+                    return seriesRows + albums + songs
                 }
                 _results.value = result.fold(
                     onSuccess = { page ->
@@ -3837,6 +3855,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             openSpotifyPage(browseId, title, subtitle, thumbnailUrl)
             return
         }
+        if (com.music.bitchord.data.catalog.SeriesCatalog.isPage(browseId)) {
+            openSeriesPage(browseId, title, subtitle, thumbnailUrl)
+            return
+        }
         val resolved = browseTypeOf(browseId, type)
         _detailStack.value += DetailPage(
             browseId = browseId,
@@ -4151,6 +4173,87 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * then arrive in order and swap the rows in place, so the page is usable
      * before the last song has been found.
      */
+    /** BitChord Audio: the opening last shown in each series page's header, so the next visit shows another. */
+    private val lastSeriesVideo = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    /**
+     * BitChord Audio: a series, game or artist page of your library's catalog (see
+     * [com.music.bitchord.data.catalog.SeriesCatalog]): its header (background, logo and, on
+     * Wi-Fi, one of its openings from a random moment), its shelves and all its songs.
+     */
+    private fun openSeriesPage(browseId: String, title: String, subtitle: String, thumbnailUrl: String?) {
+        _detailStack.value += DetailPage(
+            browseId = browseId,
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = thumbnailUrl,
+            songs = UiState.Loading,
+            type = BrowseType.ARTIST,
+        )
+        viewModelScope.launch {
+            val (kind, slug) = browseId.removePrefix(com.music.bitchord.data.catalog.SeriesCatalog.PREFIX).split('/', limit = 2)
+                .let { it.getOrElse(0) { "" } to it.getOrElse(1) { "" } }
+            fun update(f: (DetailPage) -> DetailPage) {
+                _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) f(it) else it }
+            }
+            val json = com.music.bitchord.data.catalog.SeriesCatalog.page(kind, slug)
+            if (json == null) {
+                update { it.copy(songs = UiState.Error(text(R.string.series_page_missing))) }
+                return@launch
+            }
+            val built = withContext(Dispatchers.Default) {
+                com.music.bitchord.data.catalog.SeriesPages.build(
+                    com.music.bitchord.data.catalog.SeriesCatalog.entryOf(browseId), kind, slug, json, ::seriesLabel,
+                )
+            }
+            com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, built.art)
+            update {
+                it.copy(
+                    title = built.title,
+                    subtitle = built.subtitle,
+                    thumbnailUrl = built.art?.heroUrl ?: it.thumbnailUrl,
+                    songs = if (built.songs.isEmpty()) UiState.Error(text(R.string.series_page_empty)) else UiState.Success(built.songs),
+                    sections = built.sections,
+                    description = built.description,
+                )
+            }
+            // The header's opening: on Wi-Fi only (as the catalog asks), one not shown last time.
+            val art = built.art ?: return@launch
+            if (built.videos.isEmpty() || (built.wifiOnly && AppSettings.meteredConnection.value != false)) return@launch
+            val pick = built.videos.filterNot { it.videoId == lastSeriesVideo[browseId] }.ifEmpty { built.videos }.random()
+            val stream = withContext(Dispatchers.IO) {
+                runCatching { com.music.bitchord.data.innertube.InnerTubeXResolver.extractVideo(pick.videoId, 1080) }.getOrNull()
+            } ?: run {
+                com.music.bitchord.data.TrackLog.d("BitChord", "series page '${built.title}': no stream for the opening ${pick.videoId}")
+                return@launch
+            }
+            val start = pick.startWindowSec?.let { w -> w.random() * 1000L } ?: 0L
+            lastSeriesVideo[browseId] = pick.videoId
+            com.music.bitchord.data.TrackLog.d("BitChord", "series page '${built.title}': header plays '${pick.title ?: pick.videoId}' from ${start / 1000}s")
+            com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, art.copy(videoUrl = stream.url, videoStartMs = start))
+        }
+    }
+
+    private fun seriesLabel(key: String): String = when (key) {
+        "kind:anime" -> text(R.string.series_kind_anime)
+        "kind:games" -> text(R.string.series_kind_game)
+        "kind:artists" -> text(R.string.series_kind_artist)
+        "albums" -> text(R.string.series_shelf_albums)
+        "shelf:openings" -> text(R.string.series_shelf_openings)
+        "shelf:endings" -> text(R.string.series_shelf_endings)
+        "shelf:movies" -> text(R.string.series_shelf_movies)
+        "shelf:insertAndOther" -> text(R.string.series_shelf_insert)
+        "shelf:albumsAndSingles" -> text(R.string.series_shelf_albums_singles)
+        "shelf:singles" -> text(R.string.series_shelf_singles)
+        "shelf:albums" -> text(R.string.series_shelf_albums)
+        "shelf:soundtracks" -> text(R.string.series_shelf_soundtracks)
+        "shelf:characterSongs" -> text(R.string.series_shelf_character)
+        "shelf:localizedVersions" -> text(R.string.series_shelf_localized)
+        "shelf:games" -> text(R.string.series_shelf_games)
+        "shelf:videos" -> text(R.string.series_shelf_videos)
+        else -> key.substringAfter(':').replace(Regex("([a-z])([A-Z])"), "$1 $2").replaceFirstChar { it.uppercase() }
+    }
+
     private fun openSpotifyPage(browseId: String, title: String, subtitle: String, thumbnailUrl: String?) {
         _detailStack.value += DetailPage(
             browseId = browseId,

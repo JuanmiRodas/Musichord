@@ -423,7 +423,9 @@ fun DetailScreen(
         mutableStateOf(if (isArtist) AppleArtistArtRepository.cached(page.browseId) else null)
     }
     val songsLoading = page.songs is UiState.Loading
-    LaunchedEffect(page.browseId, page.title, songsLoading) {
+    // BitChord Audio: a series page's header is set by the page itself, maybe after it opens.
+    val artChanges by AppleArtistArtRepository.changes.collectAsStateWithLifecycle()
+    LaunchedEffect(page.browseId, page.title, songsLoading, artChanges) {
         if (isArtist && !songsLoading) {
             appleArt = AppleArtistArtRepository.artFor(page.browseId, page.title) { page.appleCatalogue() } ?: appleArt
         }
@@ -552,7 +554,7 @@ fun DetailScreen(
     // An artist's clip comes with the same Apple lookup as its photograph.
     val artistVideo = appleArt?.videoUrl
     LaunchedEffect(artistVideo, canvasEnabled) {
-        if (isArtist) canvas = artistVideo?.takeIf { canvasEnabled }?.let { CanvasArtwork(url = it) }
+        if (isArtist) canvas = artistVideo?.takeIf { canvasEnabled }?.let { CanvasArtwork(url = it, startMs = appleArt?.videoStartMs ?: 0L) }
     }
     val visibleCanvas = canvas?.takeIf { !disableSpotifyCanvas || it.source != CanvasSource.SPOTIFY }
 

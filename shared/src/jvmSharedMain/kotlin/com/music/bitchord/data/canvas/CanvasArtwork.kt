@@ -36,6 +36,8 @@ data class CanvasArtwork(
      * else keeps the square [url].
      */
     val portraitUrl: String? = null,
+    /** BitChord Audio: where the clip starts (a series page's opening, at a random moment). */
+    val startMs: Long = 0L,
 ) {
     /**
      * Whether this clip really belongs to the track we asked about.
