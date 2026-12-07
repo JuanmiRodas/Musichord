@@ -470,7 +470,8 @@ object VideoMode {
         // ending, credits and all) leads only when the song is that — a TV-size cut or a
         // song named an opening/ending, or as short as one; for the full song it stays a
         // fallback behind YouTube's videos.
-        val themeLeads = theme != null && isThemeCut(song)
+        // BitChord Audio: while AnimeThemes is resting after a "busy" answer, its video goes last.
+        val themeLeads = theme != null && isThemeCut(song) && !AnimeThemes.resting()
         val youTubeRefs = ordered.map { VideoRef(VideoRef.Site.YOUTUBE, it.videoId) }
         // BitChord Audio: VK Video (your sign-in) when YouTube has nothing for the song.
         val vk = if (linked == null && youTubeRefs.isEmpty() && VkVideo.signedIn()) vkFor(song) else emptyList()

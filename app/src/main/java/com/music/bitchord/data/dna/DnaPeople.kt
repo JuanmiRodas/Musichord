@@ -78,7 +78,13 @@ object DnaPeople {
     /** A song of your library the person is credited on, with their roles there. */
     data class LibrarySong(val dna: SongDna.Dna, val roles: List<String>)
 
-    private val cache = ConcurrentHashMap<String, Person>()
+    // BitChord Audio: kept compressed (see PackedMap): a few hundred KB each as objects.
+    private val cache = PackedMap<Person, Unit>(
+        encode = { toJson(it) },
+        decode = { fromJson(it) },
+        slim = { },
+        freshUntil = { p -> p.fetchedAt + if (p.failed.isNotEmpty()) retryAfter(p.tries) else FRESH_MS },
+    )
     private val inFlight = ConcurrentHashMap<String, Deferred<Person>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var file: File? = null
@@ -96,7 +102,7 @@ object DnaPeople {
         // BitChord Audio: read person by person, never the whole file as one text.
         val f = file?.takeIf { it.isFile } ?: return
         val before = com.music.bitchord.data.StreamJson.usedMb()
-        if (!com.music.bitchord.data.StreamJson.readEntries(f, "people", { k, o -> cache[k] = fromJson(o) })) return
+        if (!com.music.bitchord.data.StreamJson.readEntries(f, "people", { k, o -> cache.putJson(k, o) })) return
         _changes.value++
         com.music.bitchord.data.TrackLog.d("DnaPeople", "song dna: ${cache.size} people known · file ${f.length() / 1024} KB · memory ${before} → ${com.music.bitchord.data.StreamJson.usedMb()} MB")
     }
@@ -109,7 +115,7 @@ object DnaPeople {
                 val f = file ?: return@runCatching
                 com.music.bitchord.data.StreamJson.writeEntries(
                     f, JSONObject(), "people",
-                    cache.entries.asSequence().map { (k, v) -> k to toJson(v) },
+                    cache.jsonEntries(),
                 )
             }
         }
@@ -218,7 +224,7 @@ object DnaPeople {
         val people = SongDna.all().flatMap { it.credits }
             .filter { DnaRoles.group(it.role) != DnaRoles.Group.OTHER }
             .groupBy { SongDna.personKey(it.name) }
-            .filter { (k, _) -> cache[k]?.let(::fresh) != true }
+            .filter { (k, _) -> cache.freshUntil(k) <= System.currentTimeMillis() }
             .values.sortedByDescending { it.size }
             .map { list ->
                 list.reduce { a, b ->

@@ -307,6 +307,17 @@ object AnimeThemes {
     /** A saved theme as a video-mode reference: the WebM and its Ogg, together. */
     fun encode(t: Theme): String = t.video + "|" + t.audio
 
+    /** BitChord Audio: until when AnimeThemes' file server is left alone after it answered "busy". */
+    @Volatile private var busyUntil = 0L
+
+    /** BitChord Audio: AnimeThemes answered "busy" (503/429): its videos wait 20 minutes. */
+    fun busy() {
+        busyUntil = System.currentTimeMillis() + 20 * 60_000L
+    }
+
+    /** BitChord Audio: whether AnimeThemes' videos are to be left for now. */
+    fun resting(): Boolean = System.currentTimeMillis() < busyUntil
+
     fun videoOf(id: String): String = id.substringBefore('|')
     fun audioOf(id: String): String? = id.substringAfter('|', "").ifBlank { null }
 }

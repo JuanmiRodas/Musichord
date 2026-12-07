@@ -175,11 +175,28 @@ object SongDna {
     fun personKey(name: String): String = OwnFileMatcher.key(name).ifEmpty { name.trim().lowercase() }
 
     /** Everything known, for the people pages (who worked on what in your library). */
-    fun all(): Collection<Dna> = cache.values
+    fun all(): Collection<Dna> = cache.slims()
 
     fun keyOf(song: Song): String = OwnFileMatcher.key(bareTitle(song.title)) + "|" + OwnFileMatcher.key(firstArtist(song.artist))
 
-    private val cache = ConcurrentHashMap<String, Dna>()
+    // BitChord Audio: kept compressed (see PackedMap); all() gives each song's credits only.
+    private val cache = PackedMap<Dna, Dna>(
+        encode = { toJson(it) },
+        decode = { fromJson(it) },
+        slim = { d ->
+            d.copy(
+                facts = emptyList(), relations = emptyList(), covers = d.covers.take(1), uses = emptyList(),
+                stats = emptyMap(), links = emptyList(), sources = emptyList(), failed = emptyList(),
+            )
+        },
+        freshUntil = { d ->
+            if (d.version != VERSION) 0L else d.fetchedAt + when {
+                d.failed.isNotEmpty() -> retryAfter(d.tries)
+                d.empty -> FRESH_EMPTY_MS
+                else -> FRESH_MS
+            }
+        },
+    )
     private val inFlight = ConcurrentHashMap<String, Deferred<Dna>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var file: File? = null
@@ -209,7 +226,7 @@ object SongDna {
         // BitChord Audio: read song by song, never the whole file as one text.
         val f = file?.takeIf { it.isFile } ?: return
         val before = com.music.bitchord.data.StreamJson.usedMb()
-        val ok = com.music.bitchord.data.StreamJson.readEntries(f, "songs", { k, o -> cache[k] = fromJson(o) })
+        val ok = com.music.bitchord.data.StreamJson.readEntries(f, "songs", { k, o -> cache.putJson(k, o) })
         if (!ok) return
         _changes.value++
         TrackLog.d(TAG, "song dna: ${cache.size} songs known · file ${f.length() / 1024} KB · memory ${before} → ${com.music.bitchord.data.StreamJson.usedMb()} MB")
@@ -224,7 +241,7 @@ object SongDna {
                 val f = file ?: return@runCatching
                 com.music.bitchord.data.StreamJson.writeEntries(
                     f, JSONObject().put("version", VERSION), "songs",
-                    cache.entries.asSequence().map { (k, v) -> k to toJson(v) },
+                    cache.jsonEntries(),
                 )
             }.onFailure { TrackLog.w(TAG, "song dna: could not save: ${it.message}") }
         }
@@ -333,7 +350,8 @@ object SongDna {
                     )
                     .filter { !it.isVideo && it.title.isNotBlank() }
                     .distinctBy { keyOf(it) }
-                val todo = pool.filter { s -> cache[keyOf(s)]?.let(::fresh) != true }
+                val now = System.currentTimeMillis()
+                val todo = pool.filter { s -> cache.freshUntil(keyOf(s)) <= now }
                 if (todo.isEmpty()) {
                     if (AppSettings.meteredConnection.value == false) {
                         val people = DnaPeople.fillSome(300) { BackgroundHours.now() && AppSettings.meteredConnection.value == false }

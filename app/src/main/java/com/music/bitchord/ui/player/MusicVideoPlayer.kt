@@ -287,7 +287,22 @@ object MusicVideoEngine {
             val status = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
             TrackLog.w(TAG, "video: playback failed at ${loadedCap}p (${error.errorCodeName}${status?.let { ", HTTP $it" } ?: ""})", about = id)
             streams.remove(id)
-            // BitChord Audio: a file elsewhere (AnimeThemes, pCloud) turned away for now (too
+            // BitChord Audio: AnimeThemes busy (503, 429 — it answers that for minutes on end,
+            // and asking again only kept the picture away longer): another video of the song
+            // plays for now, AnimeThemes is left alone for a while, and its video comes back later.
+            val ref = loadedRef
+            val forId = loadedFor
+            if (ref?.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES && forId != null &&
+                (status == null || status == 429 || status >= 500)
+            ) {
+                com.music.bitchord.data.video.AnimeThemes.busy()
+                TrackLog.w(TAG, "video: AnimeThemes busy (${status ?: error.errorCodeName}) — another video for now", about = id)
+                noPicture += id
+                unload()
+                com.music.bitchord.data.video.VideoMode.failed(forId, ref, transient = true)
+                return
+            }
+            // BitChord Audio: a file elsewhere (pCloud) turned away for now (too
             // many requests, a busy server): asked again, twice, after a pause.
             if (!com.music.bitchord.data.LocalLikes.isYouTubeId(id) && (status == null || status == 429 || status >= 500)) {
                 val tries = fileRetries.merge(id, 1, Int::plus) ?: 1
