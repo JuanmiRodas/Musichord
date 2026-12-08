@@ -292,6 +292,17 @@ object MusicVideoEngine {
             // plays for now, AnimeThemes is left alone for a while, and its video comes back later.
             val ref = loadedRef
             val forId = loadedFor
+            // BitChord Audio: AnimeThemes' file turned away outright (Cloudflare's 403 outside a
+            // browser): said once, the song's next video plays, and that file isn't asked again.
+            if (ref?.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES && forId != null && status == 403) {
+                com.music.bitchord.data.video.AnimeThemes.busy()
+                TrackLog.w(TAG, "video: AnimeThemes refused its file (HTTP 403) — the song's next video plays; not asked again", about = id)
+                com.music.bitchord.data.video.VideoMode.notice(com.music.bitchord.R.string.video_animethemes_refused)
+                noPicture += id
+                unload()
+                com.music.bitchord.data.video.VideoMode.failed(forId, ref)
+                return
+            }
             if (ref?.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES && forId != null &&
                 (status == null || status == 429 || status >= 500)
             ) {

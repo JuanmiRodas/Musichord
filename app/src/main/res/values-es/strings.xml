@@ -2226,4 +2226,13 @@
     <string name="series_shelf_localized">En otros idiomas</string>
     <string name="series_shelf_games">Videojuegos</string>
     <string name="series_shelf_videos">Vídeos</string>
+    <!-- BitChord Audio: páginas de series del catálogo v3 -->
+    <string name="series_all">Todas</string>
+    <string name="series_versions">%1$d versiones</string>
+    <string name="series_section_unavailable">No se ha podido leer esta parte de la página (pCloud no responde y aún no hay copia en el móvil).</string>
+    <string name="series_video_no_song">La canción de este vídeo no está en tu biblioteca ni en YouTube Music.</string>
+    <string name="series_switch_version">Cambiar versión</string>
+    <string name="series_related_games">Videojuegos</string>
+    <string name="series_related_anime">Anime</string>
+    <string name="video_animethemes_refused">AnimeThemes no ha enviado su vídeo (HTTP 403); suena el siguiente vídeo de la canción.</string>
 </resources>

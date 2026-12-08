@@ -2207,4 +2207,13 @@
     <string name="series_shelf_localized">Other languages</string>
     <string name="series_shelf_games">Games</string>
     <string name="series_shelf_videos">Videos</string>
+    <!-- BitChord Audio: catalog v3 series pages -->
+    <string name="series_all">All</string>
+    <string name="series_versions">%1$d versions</string>
+    <string name="series_section_unavailable">This part of the page could not be read (pCloud out of reach and no copy on the phone yet).</string>
+    <string name="series_video_no_song">This video\'s song is not in your library or in YouTube Music.</string>
+    <string name="series_switch_version">Change version</string>
+    <string name="series_related_games">Video games</string>
+    <string name="series_related_anime">Anime</string>
+    <string name="video_animethemes_refused">AnimeThemes would not send its video here (HTTP 403); playing the next video of the song.</string>
 </resources>

@@ -3424,12 +3424,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val own = kotlinx.coroutines.withTimeoutOrNull(4_000) { ownAsync.await() }.also { if (it == null) ownAsync.cancel() }
                 if (request.requestId != newestRequestId.get()) return@collectLatest
                 val series = if (request.filter == SearchFilter.ALL || request.filter == SearchFilter.ARTISTS) {
-                    kotlinx.coroutines.withTimeoutOrNull(1_000) { seriesAsync.await() }.orEmpty()
+                    kotlinx.coroutines.withTimeoutOrNull(2_500) { seriesAsync.await() }.orEmpty()
                 } else emptyList()
                 val seriesRows = series.map { e ->
                     SearchResult.Browse(
                         com.music.bitchord.data.model.BrowseItem(
-                            e.browseId, e.title, seriesLabel("kind:${e.kind}") + " · " + text(R.string.series_in_library),
+                            e.browseId, e.title,
+                            // BitChord Audio: the native name, years and seasons, as an artist's row has its own line.
+                            listOfNotNull(seriesLabel("kind:${e.kind}"), e.detail ?: text(R.string.series_in_library)).joinToString(" · "),
                             e.image, BrowseType.ARTIST,
                         ),
                     )
@@ -4182,6 +4184,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * Wi-Fi, one of its openings from a random moment), its shelves and all its songs.
      */
     private fun openSeriesPage(browseId: String, title: String, subtitle: String, thumbnailUrl: String?) {
+        // BitChord Audio: an album of a catalog v3 page ("series:anime/pokemon#album/rel:…").
+        if ("#album/" in browseId) {
+            openSeriesAlbum(browseId, title, subtitle, thumbnailUrl)
+            return
+        }
         _detailStack.value += DetailPage(
             browseId = browseId,
             title = title,
@@ -4195,6 +4202,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 .let { it.getOrElse(0) { "" } to it.getOrElse(1) { "" } }
             fun update(f: (DetailPage) -> DetailPage) {
                 _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) f(it) else it }
+            }
+            // BitChord Audio: the catalog v3 page (SERIES_PAGES_SPEC.md) when the series has one;
+            // its v2 page (anime/<id>.json) until then.
+            runCatching { com.music.bitchord.data.catalog.CatalogStore.sync() }
+            val v3 = if (kind == "anime" || kind == "games") {
+                runCatching { com.music.bitchord.data.catalog.SeriesV3.page(kind, slug) }.getOrNull()
+            } else null
+            if (v3 != null) {
+                openSeriesV3(browseId, v3)
+                return@launch
             }
             val json = com.music.bitchord.data.catalog.SeriesCatalog.page(kind, slug)
             if (json == null) {
@@ -4231,6 +4248,160 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             lastSeriesVideo[browseId] = pick.videoId
             com.music.bitchord.data.TrackLog.d("BitChord", "series page '${built.title}': header plays '${pick.title ?: pick.videoId}' from ${start / 1000}s")
             com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, art.copy(videoUrl = stream.url, videoStartMs = start))
+        }
+    }
+
+    /** BitChord Audio: a catalog v3 page as it is shown — its tabs' contents, the tab and the season chosen. */
+    data class SeriesView(
+        val page: com.music.bitchord.data.catalog.SeriesV3.Page,
+        val tab: String,
+        /** The season chosen; null for all of them. */
+        val show: String?,
+        val content: Map<String, UiState<List<com.music.bitchord.data.catalog.SeriesV3.Item>>>,
+    ) {
+        /** What the chosen tab lists for the chosen season. */
+        val visible: List<com.music.bitchord.data.catalog.SeriesV3.Item>
+            get() = (content[tab] as? UiState.Success)?.data
+                ?.let { com.music.bitchord.data.catalog.SeriesV3.filtered(it, show) }.orEmpty()
+    }
+
+    private val _seriesViews = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SeriesView>>(emptyMap())
+    /** BitChord Audio: the catalog v3 pages open, by browse id. */
+    val seriesViews: kotlinx.coroutines.flow.StateFlow<Map<String, SeriesView>> = _seriesViews
+
+    private fun updateSeriesView(browseId: String, f: (SeriesView) -> SeriesView) {
+        val view = _seriesViews.value[browseId] ?: return
+        _seriesViews.value = _seriesViews.value + (browseId to f(view))
+        // The page's Play and Shuffle play what the tab shows.
+        val songs = _seriesViews.value[browseId]?.visible.orEmpty()
+            .mapNotNull { (it as? com.music.bitchord.data.catalog.SeriesV3.Item.Track)?.song }
+        _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) it.copy(songs = UiState.Success(songs)) else it }
+    }
+
+    private fun openSeriesV3(browseId: String, page: com.music.bitchord.data.catalog.SeriesV3.Page) {
+        val first = page.sections.firstOrNull()?.id.orEmpty()
+        _seriesViews.value = _seriesViews.value + (browseId to SeriesView(page, first, null, emptyMap()))
+        com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, page.art)
+        _detailStack.value = _detailStack.value.map {
+            if (it.browseId != browseId) it else it.copy(
+                title = page.title,
+                subtitle = (page.otherNames + listOfNotNull(page.years)).joinToString(" · "),
+                thumbnailUrl = page.art?.heroUrl ?: it.thumbnailUrl,
+                songs = UiState.Success(emptyList()),
+                sections = emptyList(),
+            )
+        }
+        com.music.bitchord.data.TrackLog.d("BitChord", "series page '${page.title}' (v3): ${page.shows.size} seasons, tabs ${page.sections.joinToString { "${it.id} ${it.count}" }}")
+        if (first.isNotEmpty()) loadSeriesSection(browseId, first)
+        // The header: one of your videos of the series, muted, from a random moment — on Wi-Fi only.
+        val art = page.art ?: return
+        if (page.heroVideos.isEmpty() || AppSettings.meteredConnection.value != false) return
+        val pick = page.heroVideos.filter { "creditless" in it.lowercase() }.ifEmpty { page.heroVideos }
+            .filterNot { it == lastSeriesVideo[browseId] }.ifEmpty { page.heroVideos }.random()
+        lastSeriesVideo[browseId] = pick
+        val start = (5..40).random() * 1000L
+        com.music.bitchord.data.TrackLog.d("BitChord", "series page '${page.title}': header plays ${java.net.URLDecoder.decode(pick.substringAfterLast('/'), "UTF-8")} from ${start / 1000}s")
+        com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, art.copy(videoUrl = pick, videoStartMs = start))
+    }
+
+    /** BitChord Audio: a tab of a catalog v3 page chosen; its files read the first time. */
+    fun selectSeriesTab(browseId: String, tab: String) {
+        val view = _seriesViews.value[browseId] ?: return
+        updateSeriesView(browseId) { it.copy(tab = tab) }
+        if (view.content[tab] == null) loadSeriesSection(browseId, tab)
+    }
+
+    /** BitChord Audio: a season of a catalog v3 page chosen (null: all of them). */
+    fun selectSeriesShow(browseId: String, show: String?) = updateSeriesView(browseId) { it.copy(show = show) }
+
+    private fun loadSeriesSection(browseId: String, tab: String) {
+        val view = _seriesViews.value[browseId] ?: return
+        val section = view.page.sections.firstOrNull { it.id == tab } ?: return
+        updateSeriesView(browseId) { it.copy(content = it.content + (tab to UiState.Loading)) }
+        viewModelScope.launch {
+            val items = withContext(Dispatchers.IO) {
+                runCatching { com.music.bitchord.data.catalog.SeriesV3.section(view.page, section) }.getOrNull()
+            }
+            updateSeriesView(browseId) {
+                it.copy(content = it.content + (tab to (items?.let { list -> UiState.Success(list) } ?: UiState.Error(text(R.string.series_section_unavailable)))))
+            }
+            // Likes of this series' files renamed in pCloud follow them (the old file answering 404).
+            val songs = items.orEmpty().mapNotNull { (it as? com.music.bitchord.data.catalog.SeriesV3.Item.Track)?.song }
+            if (songs.isNotEmpty()) withContext(Dispatchers.IO) {
+                runCatching {
+                    com.music.bitchord.data.LocalLikes.relinkGone(songs) { url ->
+                        com.music.bitchord.data.webdav.WebDavClient.readHead(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 1)
+                            .fold(onSuccess = { true }, onFailure = { e -> e.message?.contains("404") != true })
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * BitChord Audio: a video of a catalog v3 page's gallery tapped: its song (found in the
+     * page's sections, read as needed) with that video linked to it, for [play]; null when the
+     * song is in neither your library nor YouTube Music.
+     */
+    fun seriesVideo(browseId: String, item: com.music.bitchord.data.catalog.SeriesV3.Item.Video, play: (Song) -> Unit) {
+        val view = _seriesViews.value[browseId] ?: return
+        viewModelScope.launch {
+            val rec = item.rec
+            var song = rec?.let { com.music.bitchord.data.catalog.CatalogSongs.songOfRec(it) }
+            if (song == null && rec != null) {
+                for (id in listOf("openings", "endings", "movies", "inserts", "characters", "dubs")) {
+                    if (view.content[id] is UiState.Success) continue
+                    if (view.page.sections.none { it.id == id }) continue
+                    loadSeriesSection(browseId, id)
+                    withTimeoutOrNull(15_000) {
+                        _seriesViews.first { v -> v[browseId]?.content?.get(id).let { it != null && it !is UiState.Loading } }
+                    }
+                    song = com.music.bitchord.data.catalog.CatalogSongs.songOfRec(rec)
+                    if (song != null) break
+                }
+            }
+            val ref = com.music.bitchord.data.video.VideoRef.decode(item.ref)?.let { com.music.bitchord.data.catalog.SeriesV3.playable(it) }
+            val found = song
+            if (found == null || ref == null) {
+                android.widget.Toast.makeText(getApplication(), text(R.string.series_video_no_song), android.widget.Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            com.music.bitchord.data.video.VideoMode.link(found, ref)
+            play(found)
+        }
+    }
+
+    /** BitChord Audio: an album of a catalog v3 page, its tracks from its files (each disc a part). */
+    private fun openSeriesAlbum(browseId: String, title: String, subtitle: String, thumbnailUrl: String?) {
+        _detailStack.value += DetailPage(
+            browseId = browseId,
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = thumbnailUrl,
+            songs = UiState.Loading,
+            type = BrowseType.ALBUM,
+        )
+        viewModelScope.launch {
+            val (pagePart, release) = browseId.removePrefix(com.music.bitchord.data.catalog.SeriesCatalog.PREFIX).split("#album/", limit = 2)
+                .let { it.getOrElse(0) { "" } to it.getOrElse(1) { "" } }
+            val (kind, slug) = pagePart.split('/', limit = 2).let { it.getOrElse(0) { "" } to it.getOrElse(1) { "" } }
+            val got = withContext(Dispatchers.IO) {
+                runCatching { com.music.bitchord.data.catalog.SeriesV3.album(kind, slug, release) }.getOrNull()
+            }
+            _detailStack.value = _detailStack.value.map { page ->
+                if (page.browseId != browseId) page else if (got == null) {
+                    page.copy(songs = UiState.Error(text(R.string.series_section_unavailable)))
+                } else {
+                    val (o, songs) = got
+                    page.copy(
+                        title = o.optString("title").ifBlank { page.title },
+                        subtitle = listOfNotNull(o.optString("date").take(4).takeIf { it.isNotBlank() }, o.optString("type").takeIf { it.isNotBlank() })
+                            .joinToString(" · ").ifBlank { page.subtitle },
+                        thumbnailUrl = com.music.bitchord.data.catalog.SeriesCatalog.anyUrl(o.optString("cover").takeIf { it.isNotBlank() }) ?: page.thumbnailUrl,
+                        songs = if (songs.isEmpty()) UiState.Error(text(R.string.series_page_empty)) else UiState.Success(songs),
+                    )
+                }
+            }
         }
     }
 

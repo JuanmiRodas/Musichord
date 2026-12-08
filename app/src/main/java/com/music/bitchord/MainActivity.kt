@@ -3693,6 +3693,8 @@ private fun BitChordApp(
                             val reordering = reorderTarget?.takeIf { it.browseId == page.browseId }
                             DetailScreen(
                                 page = page,
+                                // BitChord Audio: a catalog v3 series page's seasons, tabs and lists.
+                                series = com.music.bitchord.ui.screens.rememberSeriesBody(viewModel, page.browseId, ::playDetailSongs),
                                 currentSong = player.song,
                                 isPlaying = player.isPlaying,
                                 listState = pageDetailListState,
@@ -5079,6 +5081,19 @@ private fun BitChordApp(
                     },
                 chooseSourceValue = com.music.bitchord.data.MergedLibrary.versionsOf(song)
                     .firstOrNull { it.song.videoId == song.videoId }?.origin?.label,
+                // BitChord Audio: another version of a series page's song, in place of the playing one.
+                onSwitchVersion = if (fromPlayer && !fromQueue) { target ->
+                    songActions = null
+                    controller?.swapToVersion(
+                        target.copy(
+                            queueTier = song.queueTier,
+                            queueEntryId = song.queueEntryId,
+                            playbackSource = song.playbackSource,
+                            playbackSourceType = song.playbackSourceType,
+                            playbackSourceId = song.playbackSourceId,
+                        ),
+                    )
+                } else null,
                 onRollbackToOriginal = if (fromPlayer &&
                     song.hasYouTubeOriginal() &&
                     // Nothing to revert *from*: the listener is hearing a
@@ -6371,6 +6386,11 @@ private fun BitChordApp(
             com.music.bitchord.ui.components.ArtistPicker.open = { id ->
                 dismissPlayer()
                 viewModel.openDetail(id, "", "", null, BrowseType.ARTIST)
+            }
+            com.music.bitchord.data.catalog.SongSeries.open = { tag ->
+                dismissPlayer()
+                val entry = com.music.bitchord.data.catalog.SeriesCatalog.entryOf(tag.page)
+                viewModel.openDetail(tag.page, tag.title, entry?.detail.orEmpty(), entry?.image, BrowseType.ARTIST)
             }
         }
         com.music.bitchord.ui.components.LibraryReviewHost()

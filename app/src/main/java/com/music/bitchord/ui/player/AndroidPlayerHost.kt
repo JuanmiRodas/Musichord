@@ -202,6 +202,13 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         return true
     }
 
+    // BitChord Audio: the series the song belongs to (the player's top-right button).
+    override suspend fun seriesOf(song: com.music.bitchord.data.model.Song): Pair<String, String>? =
+        runCatching { com.music.bitchord.data.catalog.SongSeries.of(song) }.getOrNull()?.let { it.page to it.title }
+    override fun openSeries(page: String, title: String) {
+        com.music.bitchord.data.catalog.SongSeries.open?.invoke(com.music.bitchord.data.catalog.SongSeries.Tag(page, title))
+    }
+
     // BitChord Audio: the song's DNA page under the player.
     override val songDnaSupported: Boolean get() = true
     override val songDnaOpenRequests: StateFlow<Int> get() = com.music.bitchord.ui.components.SongDnaActions.openRequests

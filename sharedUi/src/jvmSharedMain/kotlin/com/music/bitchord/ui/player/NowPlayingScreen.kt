@@ -3569,6 +3569,9 @@ fun NowPlayingScreen(
                         // composition until its final frame gives the caption a real
                         // fade on both entry and exit, but removes its click target
                         // entirely once lyrics or the queue owns the player.
+                        // BitChord Audio: room kept either side of the caption for the series button.
+                        var seriesButtonWidth by remember { mutableStateOf(0.dp) }
+                        val captionGutter = if (seriesButtonWidth > 0.dp) PLAYER_GUTTER + seriesButtonWidth + 6.dp else PLAYER_GUTTER
                         // BitChord Audio: with LastWave, "Playing from…" moves to the line at the foot.
                         if (!hideSongStatus && lastWaveLook == null) {
                             WhileShown({ !collapseAlmostDone }) {
@@ -3576,12 +3579,23 @@ fun NowPlayingScreen(
                                     text = playbackOriginText(song, playedBy),
                                     onClick = openPlaybackOrigin,
                                     textAlign = TextAlign.Center,
-                                    contentPadding = PaddingValues(start = PLAYER_GUTTER, end = PLAYER_GUTTER, bottom = 1.dp),
+                                    contentPadding = PaddingValues(start = captionGutter, end = captionGutter, bottom = 1.dp),
                                     modifier = Modifier
                                         .align(Alignment.BottomCenter)
                                         .graphicsLayer { alpha = (1f - p()) * spotifyChromeAlpha },
                                 )
                             }
+                        }
+                        // BitChord Audio: the series the song belongs to, at the top right; opens its page.
+                        WhileShown({ !collapseAlmostDone }) {
+                            SeriesButton(
+                                song = song,
+                                alpha = { (1f - p()) * spotifyChromeAlpha },
+                                onWidth = { seriesButtonWidth = it },
+                                modifier = Modifier
+                                    .align(Alignment.CenterEnd)
+                                    .padding(end = PLAYER_GUTTER),
+                            )
                         }
                     }
 

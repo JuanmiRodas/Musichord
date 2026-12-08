@@ -152,6 +152,11 @@ fun SongActionsMenu(
     onChooseSource: (() -> Unit)? = null,
     chooseSourceValue: String? = null,
     /**
+     * BitChord Audio: plays another version of this series page's song in its place (TV size,
+     * karaoke, a dub…) — offered when the catalog lists more than one.
+     */
+    onSwitchVersion: ((Song) -> Unit)? = null,
+    /**
      * The way back from a revert: available only for a player item the listener
      * has pinned to YouTube's own upload, where nothing will go looking for a
      * better copy again until they ask.
@@ -216,6 +221,36 @@ fun SongActionsMenu(
     // A local file or a finished download has no YouTube identity behind it to
     // rate, save, queue into a playlist, fetch again, or share a link for.
     val isOffline = song.localUri != null
+    // BitChord Audio: the versions of a series page's opening or ending, to switch between.
+    val catalogVersions = remember(song.videoId) { com.music.bitchord.data.catalog.CatalogSongs.versionsOf(song) }
+        .takeIf { it.size > 1 && onSwitchVersion != null }.orEmpty()
+    var pickingVersion by remember { mutableStateOf(false) }
+    if (pickingVersion && onSwitchVersion != null) {
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { pickingVersion = false },
+            title = { Text(stringResource(R.string.series_switch_version)) },
+            text = {
+                Column {
+                    catalogVersions.forEach { v ->
+                        Text(
+                            text = listOfNotNull(v.title, v.durationText).joinToString(" · "),
+                            color = if (v.videoId == song.videoId) palette.accent else androidx.compose.ui.graphics.Color.Unspecified,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    pickingVersion = false
+                                    if (v.videoId != song.videoId) onSwitchVersion(v)
+                                }
+                                .padding(vertical = 10.dp),
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                androidx.compose.material3.TextButton(onClick = { pickingVersion = false }) { Text(stringResource(R.string.cancel)) }
+            },
+        )
+    }
 
     val rows: @Composable ColumnScope.() -> Unit = {
         // Groups are drawn as they turn out to have something in them, and the
@@ -310,7 +345,7 @@ fun SongActionsMenu(
         // a substituted copy, the other for a track held on YouTube's own —
         // and between them they are the whole of the choice, which is why they
         // sit in the same group.
-        if (onRollbackToOriginal != null || onUpgradeQuality != null || onToggleAudioVersion != null || onChooseSource != null || onToggleVideoSound != null) {
+        if (onRollbackToOriginal != null || onUpgradeQuality != null || onToggleAudioVersion != null || onChooseSource != null || onToggleVideoSound != null || catalogVersions.isNotEmpty()) {
             if (startsGroup()) IosMenuSeparator()
             (onRollbackToOriginal ?: onUpgradeQuality)?.let {
                 ActionRow(
@@ -359,6 +394,15 @@ fun SongActionsMenu(
                     value = stringResource(if (videoSoundOn) R.string.video_mode_on else R.string.video_mode_off),
                     accent = palette.accent,
                     onClick = it,
+                )
+            }
+            if (catalogVersions.isNotEmpty()) {
+                ActionRow(
+                    icon = SfIcons.MusicNote,
+                    label = stringResource(R.string.series_switch_version),
+                    value = "${catalogVersions.size}",
+                    accent = palette.accent,
+                    onClick = { pickingVersion = true },
                 )
             }
             onChooseSource?.let {

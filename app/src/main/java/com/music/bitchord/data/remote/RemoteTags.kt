@@ -47,6 +47,8 @@ object RemoteTags {
          * Not stored.
          */
         val audioOffset: Long? = null,
+        /** BitChord Audio: the library's id for the recording (TXXX / iTunes "BITCHORD_ID"), shared with the catalog. */
+        val bitchordId: String? = null,
     ) {
         val isEmpty: Boolean get() = title == null && artist == null && album == null
 
@@ -195,6 +197,7 @@ object RemoteTags {
             trackNumber = b.trackNumber ?: a.trackNumber,
             altTitles = (b.altTitles + a.altTitles).distinct(),
             altArtists = (b.altArtists + a.altArtists).distinct(),
+            bitchordId = b.bitchordId ?: a.bitchordId,
         )
     }
 
@@ -249,6 +252,7 @@ object RemoteTags {
             codec = "MP3",
             altTitles = alt.filter { it.isNotBlank() }.distinct(),
             altArtists = altArtist.filter { it.isNotBlank() }.distinct(),
+            bitchordId = txxx["BITCHORD_ID"]?.trim()?.takeIf { it.isNotBlank() },
         )
         return tags to (10 + size + if (flags and 0x10 != 0) 10 else 0)
     }
@@ -383,6 +387,7 @@ object RemoteTags {
             trackNumber = v("TRACKNUMBER")?.substringBefore('/')?.trim()?.toIntOrNull() ?: into.trackNumber,
             altTitles = (into.altTitles + ALT_TITLE_KEYS.flatMap { values[it].orEmpty() }).filter { it.isNotBlank() }.distinct(),
             altArtists = (into.altArtists + ALT_ARTIST_KEYS.flatMap { values[it].orEmpty() }).filter { it.isNotBlank() }.distinct(),
+            bitchordId = v("BITCHORD_ID") ?: into.bitchordId,
         )
     }
 
@@ -413,6 +418,17 @@ object RemoteTags {
             val size = u32(b, at)
             if (size < 8 || at + size > ilst.second) break
             val name = String(b, at + 4, 4, Charsets.ISO_8859_1)
+            // BitChord Audio: a freeform atom ("----": mean, name, data) — the library's BITCHORD_ID.
+            if (name == "----") {
+                val key = findBox(b, at + 8, at + size, "name")?.let { (s, e) -> if (e - s > 4) String(b, s + 4, e - s - 4, Charsets.UTF_8) else null }
+                if (key != null && key.equals("BITCHORD_ID", ignoreCase = true)) {
+                    findBox(b, at + 8, at + size, "data")?.let { (s, e) ->
+                        if (e - s > 8) text["bitchord_id"] = String(b, s + 8, e - s - 8, Charsets.UTF_8).trim()
+                    }
+                }
+                at += size
+                continue
+            }
             findBox(b, at + 8, at + size, "data")?.let { (s, e) ->
                 // data: 4 bytes type, 4 bytes locale, then the value.
                 if (name == "trkn" && e - s >= 12) {
@@ -428,6 +444,7 @@ object RemoteTags {
             artist = text["©ART"],
             album = text["©alb"],
             albumArtist = text["aART"],
+            bitchordId = text["bitchord_id"]?.takeIf { it.isNotBlank() },
         )
     }
 

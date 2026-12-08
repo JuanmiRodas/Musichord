@@ -367,6 +367,56 @@ object LocalLikes {
         }
     }
 
+    /** BitChord Audio: files of liked songs found still there ([relinkGone]), not asked again this session. */
+    private val stillThere = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * BitChord Audio: likes of files in the folders of a series page's [songs] (its files in pCloud,
+     * as the catalog names them now) whose file is gone — [exists] says so, by asking pCloud — moved
+     * onto the same song among [songs], in the same folder first. The library listing only knows
+     * the files it lists ([relink]); a series' files renamed by the Mac were left behind otherwise.
+     */
+    suspend fun relinkGone(songs: List<Song>, exists: suspend (String) -> Boolean) {
+        fun dec(u: String) = runCatching { java.net.URLDecoder.decode(u.replace("+", "%2B"), "UTF-8") }.getOrDefault(u)
+        val files = songs.filter { it.videoId.startsWith("webdav:") }
+        if (files.isEmpty()) return
+        val here = files.mapTo(HashSet()) { dec(it.videoId) }
+        // The series' top folders in the library ("…/Biblioteca/Pokémon/").
+        val roots = here.mapNotNull { p ->
+            val i = p.indexOf("/Biblioteca/")
+            if (i < 0) null else p.substring(0, p.indexOf('/', i + "/Biblioteca/".length).takeIf { it > 0 } ?: return@mapNotNull null) + "/"
+        }.toSet()
+        val candidates = _liked.value.values.filter { s ->
+            val d = dec(s.videoId)
+            s.videoId.startsWith("webdav:") && d !in here && s.videoId !in stillThere && roots.any { d.startsWith(it) }
+        }
+        if (candidates.isEmpty()) return
+        val taken = _liked.value.keys.mapTo(HashSet()) { dec(it) }
+        var moved = 0
+        for (old in candidates) {
+            val url = WebDavConfig.fileUrlOf(old.videoId) ?: continue
+            if (exists(url)) { stillThere += old.videoId; continue }
+            val folder = dec(old.videoId).substringBeforeLast('/')
+            val match = files.filter { dec(it.videoId) !in taken && sameSong(old, it) }
+                .minByOrNull { if (dec(it.videoId).substringBeforeLast('/') == folder) 0 else 1 } ?: continue
+            val anchor = anchors[old.videoId]
+            val kept = match.copy(thumbnailUrl = match.thumbnailUrl ?: old.thumbnailUrl, durationText = match.durationText ?: old.durationText)
+            anchors.remove(old.videoId)
+            anchor?.let { anchors[kept.videoId] = it }
+            _liked.value = _liked.value - old.videoId + (kept.videoId to kept)
+            prefs?.edit()
+                ?.remove(LIKED + old.videoId)
+                ?.putString(LIKED + kept.videoId, songJson(kept, anchor))
+                ?.remove(GONE + kept.videoId)
+                ?.apply()
+            taken += dec(kept.videoId)
+            moved++
+            TrackLog.d("BitChord", "likes: '${old.title}' renamed in pCloud — the like follows it to ${dec(kept.videoId).substringAfterLast('/')}")
+        }
+        if (moved > 0) CloudBackup.soon(PREFS)
+        TrackLog.d("BitChord", "likes: ${candidates.size} liked file(s) of a series page not where its catalog has them; $moved moved onto their renamed file")
+    }
+
     fun setLocal(song: Song, like: Boolean) {
         val id = song.videoId
         if (like) {

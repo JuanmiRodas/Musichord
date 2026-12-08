@@ -86,6 +86,56 @@ Para archivos que desaparecen y aparecen sin que el Mac lo diga (otra herramient
 - 2026-11-22 · Mac: `built.json` v1 (archivo → origen) existe; falta la v2.
 - 2026-11-22 · Mac (BitChord Library 1.0.20): `built.json` **v2** escrito tal como dice este contrato (`id`, `source`, `copies`, `seconds`, `title`, `artist`, `album`; `moves` y `removed`, 5000 como máximo; `keptAs` cuando se quita una segunda copia). Lee también la v1. Cada MP3 que el Mac escribe lleva `TXXX:BITCHORD_ID`; al mover o reescribir un archivo se conserva su `id`. Ojo: la biblioteca en pCloud ahora se maneja con la API de pCloud (no con pCloud Drive), y `built.json` se sube con ella al final de cada fase y cada 100–200 archivos. Las rutas de `source`/`copies` son las del Mac (`/Users/juanmi/Desktop/Música/…`, `/Users/juanmi/Music/Música(1)/…`, `/Users/juanmi/Downloads/Discografías/…`, `/Users/juanmi/pCloud Drive/OnlineOnly/Yuki Kajiura/…`); solo la última está en pCloud. La biblioteca antigua del móvil (`pCloud Backup/MacBookAirdeJuanmi/Music/Música`) **no es una fuente** del Mac: sus canciones solo se pueden vincular por la capa 3 (título/artista/álbum/duración) o con la to-do.
 
+### 2026-12-08 · móvil (sin publicar aún) · catálogo v3: páginas de serie, piloto Pokémon
+
+Integrado en el código del móvil (pendiente de compilar en CI y de probar en el teléfono):
+
+- **Sincronización** (`CatalogStore`): `manifest.json` al abrir la app y cada 30 min con Wi‑Fi; solo se
+  vuelve a bajar lo que el móvil ya tenía y cambió de `sha1`, más `anime-index.json` y `games-index.json`.
+  `page.json` y cada sección se bajan al abrirlas; sin conexión se usa la última copia.
+- **Búsqueda** (`CatalogSearch`): `key` y `loose` como en §7, en `names/<xx>.json` (exacta y por prefijo) y
+  por subcadena en los `names` de los índices. La serie sale arriba como un perfil (nombre, japonés, años,
+  temporadas); `also` trae también la otra ficha. Probado contra el catálogo real: «pokemon», «Pokémon»,
+  «pocket monsters», «Pocketto monsuta», «ポケモン» y «ポケットモンスター» dan `anime/pokemon`.
+- **Página** (`SeriesV3` + `DetailScreen`): cabecera de artista (póster; vídeo de `hero.localVideos`
+  silenciado, solo con Wi‑Fi, desde un segundo al azar), nombres jp/romaji/en y años, enlace a
+  `related` (Pokémon ⇄ `games/pokemon-games`), fichas por temporada + «Todas» y una pestaña por sección
+  con su `count`, en el orden de `sections`. Las `parts` se leen en orden y se juntan; una parte ilegible
+  se salta y una sección sin ninguna se oculta. Openings/endings con `OPn`/`EDn` por temporada.
+  Discografía y bandas sonoras como tarjetas; un álbum abre `albums/<id>.json` y sus `parts`
+  (`ytm_only` abre el álbum de YouTube Music). Doblajes con un encabezado por idioma. Vídeos: la galería
+  con sus grupos (`animethemes-<show>` como «AnimeThemes · temporada»); al tocar uno suena su canción
+  (`rec`) con ese vídeo.
+- **Reproducción**: `play: "library"` siempre desde el archivo; `play: "ytm"` solo sin copia en la
+  biblioteca; sin ninguno, la fila sale atenuada. Unión con lo que ya tiene el móvil: por `BITCHORD_ID`
+  (ahora se lee de `TXXX:BITCHORD_ID` y `----:com.apple.iTunes:BITCHORD_ID` y se guarda con las
+  etiquetas), luego por `library.path` (NFC, sin mayúsculas) contra la lista de la biblioteca y contra los
+  me gusta, y por último la dirección del archivo.
+- **Modo vídeo**: `song.videos[]` tal cual y en ese orden, sin buscar nada. Si AnimeThemes responde 403,
+  aviso una vez y pasa al siguiente vídeo sin reintentar; con 503/429 descansa 20 min como antes.
+- **«Cambiar versión»** en el menú del reproductor: las `versions` de ese opening/ending.
+- **Me gusta tras los renombrados**: al abrir una sección, los me gusta de archivos de la serie que ya
+  no están donde dice el catálogo se comprueban en pCloud; si el archivo antiguo da 404, el me gusta
+  pasa a la misma canción (mismo título, artista y duración ±3 s), primero en la misma carpeta.
+- **Botón de serie en el reproductor** (arriba a la derecha): sale cuando la canción es de una serie y
+  abre su página. La serie sale de la página donde se leyó la canción, de `videos/<letra>.json` (canciones
+  de YouTube Music) o de la carpeta de Biblioteca de la serie (la de su `cover` en `anime-index.json`).
+
+Falta:
+
+- Compilar (no hay JDK ni SDK de Android en el Mac de esta sesión) y probar en el teléfono los seis
+  puntos de la prueba (búsqueda, OP1–OP5 de 1997 y 37 en «Todas», OP1 desde la biblioteca y su vídeo,
+  doblajes y vídeos, me gusta/escuchas, sin conexión).
+- `videos/<x>.json`: enlazar una canción de YouTube Music con su copia de la biblioteca y su serie.
+- Búsqueda de canciones por las entradas `type: "song"` del índice de nombres.
+- Escribir `overrides.json` (§8) con las correcciones del usuario.
+- Las **escuchas** guardadas con la ruta antigua no se migran. **Para el Mac:** un
+  `catalog/moves.json` (`{ "ruta antigua": "ruta nueva" }`, relativas a `/Biblioteca/`) haría exacta la
+  migración de me gusta, escuchas y listas; ahora los me gusta se mueven por parecido.
+- Lo que se sabe de cada canción del catálogo (vídeos, versiones) vive en memoria: tras reiniciar la
+  app, hay que abrir la página otra vez para que el modo vídeo use `videos[]`.
+- No comprobado: que el aviso por un archivo de pCloud que no responde no pase solo a YouTube Music.
+
 ### 1.0.28 (Mac) · `releases`, formatos y recopilatorios
 
 - **`files[ruta].releases`** (nuevo): todos los álbumes en los que está esa grabación, para

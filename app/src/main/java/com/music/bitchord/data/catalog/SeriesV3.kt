@@ -1,0 +1,475 @@
+package com.music.bitchord.data.catalog
+
+import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.canvas.AppleArtistArt
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.remote.RemoteTagStore
+import com.music.bitchord.data.video.PcloudVideos
+import com.music.bitchord.data.video.VideoRef
+import com.music.bitchord.data.webdav.WebDavConfig
+import com.music.bitchord.data.webdav.WebDavRepository
+import org.json.JSONArray
+import org.json.JSONObject
+import java.text.Normalizer
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+/**
+ * BitChord Audio: a series or game page of the catalog v3 (SERIES_PAGES_SPEC.md): `page.json`
+ * (names, hero, shows, sections) and each section's files, read as the page needs them.
+ *
+ * Every `song` becomes a [Song] that plays as the page says ([§4.2]): `play: "library"` from
+ * your file in pCloud — the same row the library already has (joined by its BITCHORD_ID tag,
+ * else by its path), so likes, plays and playlists stay on it — and `play: "ytm"` only for a
+ * song that isn't in the library. One with neither is listed dimmed. YouTube Music's ids of a
+ * song you have are a reference and are never played.
+ */
+object SeriesV3 {
+
+    private const val TAG = "BitChord"
+
+    class Show(val id: String, val title: String, val detail: String, val poster: String?)
+
+    class Section(val id: String, val title: String, val count: Int, val files: List<String>)
+
+    class Page(
+        val kind: String,
+        val id: String,
+        val title: String,
+        /** Japanese, romaji and English names, those that differ from [title]. */
+        val otherNames: List<String>,
+        val years: String?,
+        val art: AppleArtistArt?,
+        /** The header's videos (yours in pCloud), as full addresses. */
+        val heroVideos: List<String>,
+        val shows: List<Show>,
+        val sections: List<Section>,
+        /** Pages this one links to: ("games", "pokemon-games"). */
+        val related: List<Pair<String, String>>,
+    ) {
+        val browseId: String get() = "${SeriesCatalog.PREFIX}$kind/$id"
+        fun showTitle(id: String?): String? = shows.firstOrNull { it.id == id }?.title
+    }
+
+    /** What a section lists, in order. */
+    sealed class Item {
+        abstract val show: String?
+
+        data class Heading(val text: String, override val show: String?) : Item()
+
+        data class Track(
+            val key: String,
+            val slot: String?,
+            override val show: String?,
+            /** Null when it is neither in the library nor in YouTube Music: shown dimmed. */
+            val song: Song?,
+            val title: String,
+            val subtitle: String,
+            val cover: String?,
+            val versions: Int,
+        ) : Item()
+
+        data class Album(
+            val id: String,
+            val title: String,
+            val subtitle: String,
+            val cover: String?,
+            override val show: String?,
+            /** Only in YouTube Music: its album page there opens instead. */
+            val ytmBrowseId: String? = null,
+        ) : Item()
+
+        data class Video(
+            val ref: String,
+            val title: String,
+            val subtitle: String,
+            val rec: String?,
+            override val show: String?,
+            val thumb: String?,
+        ) : Item()
+    }
+
+    // ── The page ───────────────────────────────────────────────────────────
+
+    /** `page.json` of [kind]/[id] ("anime"/"pokemon"), or null when the series has no v3 page yet. */
+    suspend fun page(kind: String, id: String): Page? {
+        val path = "$kind/$id/page.json"
+        if (CatalogStore.isV3 && !CatalogStore.has(path) && CatalogStore.paths("$kind/$id/").isEmpty()) return null
+        val o = CatalogStore.json(path) ?: return null
+        return runCatching { parsePage(kind, id, o) }.onFailure {
+            TrackLog.w(TAG, "series page $kind/$id: page.json unreadable (${it.message})")
+        }.getOrNull()
+    }
+
+    private fun parsePage(kind: String, id: String, o: JSONObject): Page {
+        val names = o.optJSONObject("names")
+        val title = names?.optString("canonical")?.takeIf { it.isNotBlank() }?.let(::shortTitle)
+            ?: names?.optString("en")?.takeIf { it.isNotBlank() } ?: id
+        val other = listOfNotNull(
+            names?.optString("jp"),
+            names?.optJSONArray("romaji")?.optString(0) ?: names?.optString("romaji"),
+            names?.optString("en"),
+        ).filter { it.isNotBlank() && it != title }.distinct()
+        val years = o.optJSONArray("years")?.let { a ->
+            val from = a.optInt(0, 0)
+            val to = a.optInt(1, 0)
+            when {
+                from <= 0 -> null
+                to <= 0 || to == from -> "$from"
+                else -> "$from–$to"
+            }
+        }
+        val hero = o.optJSONObject("hero")
+        val poster = hero?.optString("poster")?.takeIf { it.isNotBlank() }
+        val background = hero?.optString("background")?.takeIf { it.isNotBlank() } ?: hero?.optString("backgroundFile")?.takeIf { it.isNotBlank() }
+        val logo = hero?.optString("logo")?.takeIf { it.isNotBlank() } ?: hero?.optString("logoFile")?.takeIf { it.isNotBlank() }
+        val heroUrl = SeriesCatalog.anyUrl(background ?: poster)
+        val art = heroUrl?.let { url ->
+            AppleArtistArt(
+                heroUrl = url,
+                logoUrl = SeriesCatalog.anyUrl(logo),
+                logoAspect = hero?.optDouble("logoAspect", 2.5)?.toFloat()?.takeIf { it > 0f } ?: 2.5f,
+                videoUrl = null,
+                background = 0xFF000000.toInt(),
+                accent = 0,
+                keyColor = null,
+                keyed = false,
+            )
+        }
+        val heroVideos = hero?.optJSONArray("localVideos").strings().mapNotNull { r ->
+            VideoRef.decode(r)?.let(::playable)?.takeIf { it.site == VideoRef.Site.PCLOUD }?.id
+        }
+        // A game page lists its games ("entries") where a series lists its seasons.
+        val shows = (o.optJSONArray("shows") ?: o.optJSONArray("entries")).objects().map { s ->
+            val sn = s.optJSONObject("names")
+            val showYears = s.optJSONArray("years")?.let { a -> listOf(a.optInt(0, 0), a.optInt(1, 0)).filter { it > 0 }.distinct().joinToString("–") }
+            Show(
+                id = s.optString("id"),
+                title = sn?.optString("en")?.takeIf { it.isNotBlank() } ?: sn?.optString("canonical")?.takeIf { it.isNotBlank() } ?: s.optString("id"),
+                detail = listOfNotNull(showYears?.takeIf { it.isNotBlank() }, s.optString("episodes").takeIf { it.isNotBlank() }?.let { "ep. $it" }).joinToString(" · "),
+                poster = SeriesCatalog.anyUrl(s.optString("poster").takeIf { it.isNotBlank() }),
+            )
+        }.filter { it.id.isNotBlank() }
+        val lang = Locale.getDefault().language
+        val sections = o.optJSONArray("sections").objects().mapNotNull { s ->
+            val sid = s.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val files = s.optJSONArray("parts").strings().ifEmpty { listOfNotNull(s.optString("file").takeIf { it.isNotBlank() }) }
+            if (files.isEmpty()) return@mapNotNull null
+            val t = s.optJSONObject("title")
+            val name = t?.optString(lang)?.takeIf { it.isNotBlank() } ?: t?.optString("en")?.takeIf { it.isNotBlank() }
+                ?: sid.replaceFirstChar { it.uppercase() }
+            Section(sid, name, s.optInt("count", 0), files.map { "$kind/$id/$it" })
+        }
+        val related = ArrayList<Pair<String, String>>()
+        o.optJSONObject("related")?.let { r ->
+            r.optJSONArray("games").strings().forEach { related += "games" to it }
+            r.optJSONArray("anime").strings().forEach { related += "anime" to it }
+        }
+        return Page(kind, id, title, other, years, art, heroVideos, shows, sections, related)
+    }
+
+    /** "Pokémon (ポケットモンスター)" → "Pokémon": the Latin name, the native one goes under it. */
+    private fun shortTitle(canonical: String): String {
+        val m = Regex("^(.*\\S)\\s*\\(([^()]*)\\)$").find(canonical) ?: return canonical
+        val inner = m.groupValues[2]
+        return if (inner.any { Character.UnicodeScript.of(it.code) in NATIVE }) m.groupValues[1] else canonical
+    }
+
+    private val NATIVE = setOf(Character.UnicodeScript.HIRAGANA, Character.UnicodeScript.KATAKANA, Character.UnicodeScript.HAN, Character.UnicodeScript.HANGUL)
+
+    // ── Sections ───────────────────────────────────────────────────────────
+
+    /**
+     * The items of [section], its parts read in order and put together. Null when none of its
+     * files could be read (the tab is then hidden); a part that can't be read is left out.
+     */
+    suspend fun section(page: Page, section: Section): List<Item>? {
+        val library = LibraryJoin()
+        val out = ArrayList<Item>()
+        var read = 0
+        var lastLang: String? = null
+        var lastShow: String? = null
+        for (file in section.files) {
+            val o = CatalogStore.json(file) ?: continue
+            read++
+            runCatching {
+                // A dub's parts: one heading per language.
+                o.optString("lang").takeIf { it.isNotBlank() && it != lastLang }?.let { l ->
+                    lastLang = l
+                    out += Item.Heading(languageName(l), null)
+                }
+                parse(page, o, out, library, lastShow).also { lastShow = it }
+            }.onFailure { TrackLog.w(TAG, "series page ${page.id}: $file unreadable (${it.message})") }
+        }
+        if (read == 0) return null
+        val tracks = out.count { it is Item.Track }
+        val playable = out.count { it is Item.Track && it.song != null }
+        TrackLog.d(TAG, "series page ${page.id}: ${section.id} — $read of ${section.files.size} files, $tracks songs ($playable to play, ${library.byTag} joined by BITCHORD_ID, ${library.byPath} by path, ${library.byAddress} by address)")
+        return out
+    }
+
+    /** Returns the last show it listed, so the next part doesn't repeat its heading. */
+    private fun parse(page: Page, o: JSONObject, out: MutableList<Item>, library: LibraryJoin, lastShow: String?): String? {
+        var shown = lastShow
+        o.optJSONArray("entries").objects().forEach { e ->
+            val show = e.optString("show").takeIf { it.isNotBlank() } ?: o.optString("show").takeIf { it.isNotBlank() }
+            if (show != null && show != shown) {
+                shown = show
+                out += Item.Heading(page.showTitle(show) ?: show, show)
+            }
+            val songJson = e.optJSONObject("song") ?: return@forEach
+            val main = build(songJson, library, page.kind + "/" + page.id)
+            val versions = e.optJSONArray("versions").objects().mapNotNull { build(it, library, page.kind + "/" + page.id)?.second }
+            main?.second?.let { s -> CatalogSongs.versions(listOf(s) + versions) }
+            val slot = e.optString("slot").takeIf { it.isNotBlank() }
+            val movie = e.optJSONObject("movie")?.optJSONObject("names")?.let { n ->
+                n.optString("en").takeIf { it.isNotBlank() } ?: n.optString("canonical")
+            }
+            out += track(songJson, main?.second, slot, show, listOfNotNull(movie, e.optString("theme").takeIf { it.isNotBlank() }), versions.size)
+        }
+        o.optJSONArray("groups").objects().forEach { g ->
+            val heading = g.optJSONObject("release")?.optString("title")?.takeIf { it.isNotBlank() }
+                ?: g.optString("title").takeIf { it.isNotBlank() }
+                ?: g.optString("id").takeIf { it.isNotBlank() }?.let(::groupName)
+            val show = g.optString("show").takeIf { it.isNotBlank() }
+                ?: g.optString("id").removePrefix("animethemes-").takeIf { g.optString("id").startsWith("animethemes-") }
+            heading?.let { out += Item.Heading(if (g.optString("id").startsWith("animethemes-")) "AnimeThemes · " + (page.showTitle(show) ?: show) else it, show) }
+            g.optJSONArray("songs").objects().forEach { s ->
+                val built = build(s, library, page.kind + "/" + page.id)
+                out += track(s, built?.second, null, show, emptyList(), 0)
+            }
+            g.optJSONArray("items").objects().forEach { item -> out += itemOf(page, item, show) }
+        }
+        o.optJSONArray("items").objects().forEach { item -> out += itemOf(page, item, null) }
+        o.optJSONArray("tracks").objects().forEach { s ->
+            val built = build(s, library, page.kind + "/" + page.id)
+            out += track(s, built?.second, null, null, emptyList(), 0)
+        }
+        return shown
+    }
+
+    private fun itemOf(page: Page, item: JSONObject, groupShow: String?): Item {
+        val show = item.optString("show").takeIf { it.isNotBlank() } ?: groupShow
+        val ref = item.optString("ref")
+        if (ref.isNotBlank()) {
+            val title = item.optString("title").ifBlank { item.optString("slot") }
+            val detail = listOfNotNull(
+                item.optString("slot").takeIf { it.isNotBlank() && it !in title },
+                page.showTitle(show),
+                item.optString("kind").takeIf { it == "creditless" }?.let { "creditless" },
+                item.optInt("res", 0).takeIf { it > 0 }?.let { "${it}p" },
+                item.optString("episodes").takeIf { it.isNotBlank() }?.let { "ep. $it" },
+            ).joinToString(" · ")
+            val thumb = VideoRef.decode(ref)?.let(::playable)?.takeIf { it.site == VideoRef.Site.PCLOUD }?.let { PcloudVideos.thumbUrl(it.id) }
+                ?: page.shows.firstOrNull { it.id == show }?.poster
+            return Item.Video(ref, title, detail, item.optString("rec").takeIf { it.isNotBlank() }, show, thumb)
+        }
+        val id = item.optString("id")
+        val year = item.optString("date").take(4).takeIf { it.isNotBlank() }
+        val subtitle = listOfNotNull(
+            year,
+            item.optString("type").takeIf { it.isNotBlank() }?.replaceFirstChar { it.uppercase() },
+            item.optInt("tracks", 0).takeIf { it > 0 }?.let { "$it ♪" },
+            if (item.optString("availability") == "ytm_only") "YouTube Music" else null,
+        ).joinToString(" · ")
+        val ytmOnly = item.optString("availability") == "ytm_only"
+        return Item.Album(
+            id, item.optString("title").ifBlank { id }, subtitle, SeriesCatalog.anyUrl(item.optString("cover").takeIf { it.isNotBlank() }), show,
+            ytmBrowseId = item.optString("ytmBrowseId").takeIf { ytmOnly && it.startsWith("MPRE") },
+        )
+    }
+
+    private fun track(o: JSONObject, song: Song?, slot: String?, show: String?, extra: List<String>, versions: Int): Item.Track {
+        val title = titleOf(o)
+        val artist = artistOf(o)
+        val subtitle = (listOf(artist) + extra + listOfNotNull(o.optString("version").takeIf { it.isNotBlank() && it != "original" }?.replace('_', ' ')))
+            .filter { it.isNotBlank() }.joinToString(" · ")
+        return Item.Track(
+            key = o.optString("rec").ifBlank { title + artist },
+            slot = slot,
+            show = show,
+            song = song,
+            title = title,
+            subtitle = subtitle,
+            cover = song?.thumbnailUrl ?: coverOf(o),
+            versions = versions,
+        )
+    }
+
+    /**
+     * [items] for one season ([show]; null: all of them). A section whose items have no season
+     * (dubs, character songs) is shown whole whatever is chosen.
+     */
+    fun filtered(items: List<Item>, show: String?): List<Item> {
+        if (show == null || items.none { it.show != null }) return items
+        return items.filter { it.show == show }
+    }
+
+    // ── Albums ─────────────────────────────────────────────────────────────
+
+    /** An album of the page ([releaseId] "rel:…"): its tracks, from `albums/<id>.json` and its parts. */
+    suspend fun album(kind: String, pageId: String, releaseId: String): Pair<JSONObject, List<Song>>? {
+        val base = "$kind/$pageId/albums/${releaseId.removePrefix("rel:")}"
+        val o = CatalogStore.json("$base.json") ?: return null
+        val library = LibraryJoin()
+        val songs = ArrayList<Song>()
+        fun add(tracks: JSONArray?) = tracks.objects().forEach { t -> build(t, library, "$kind/$pageId")?.second?.let(songs::add) }
+        add(o.optJSONArray("tracks"))
+        for (part in o.optJSONArray("parts").strings()) add(CatalogStore.json("$kind/$pageId/$part")?.optJSONArray("tracks"))
+        return o to songs
+    }
+
+    // ── Songs ──────────────────────────────────────────────────────────────
+
+    /** The page's song as one to play, with its rec; null when it can't play (neither file nor YouTube Music). */
+    private fun build(o: JSONObject, library: LibraryJoin, series: String): Pair<String, Song>? {
+        val rec = o.optString("rec").takeIf { it.isNotBlank() } ?: return null
+        val title = titleOf(o)
+        val artist = artistOf(o)
+        val album = o.optJSONObject("release")?.optString("title")?.takeIf { it.isNotBlank() }
+        val cover = coverOf(o)
+        val seconds = o.optDouble("seconds", 0.0).takeIf { it > 0 }
+        val duration = seconds?.let { val s = it.toInt(); "${s / 60}:${"%02d".format(s % 60)}" }
+        val lib = o.optJSONObject("library")
+        val ytm = o.optJSONObject("ytm")
+        val play = o.optString("play").takeIf { it.isNotBlank() && it != "null" } ?: if (lib != null) "library" else null
+        val song = when {
+            play == "library" && lib != null -> library.songFor(lib)?.let { s ->
+                s.copy(
+                    title = title,
+                    artist = artist.ifBlank { s.artist },
+                    albumName = album ?: s.albumName,
+                    thumbnailUrl = cover ?: s.thumbnailUrl,
+                    durationText = s.durationText ?: duration,
+                )
+            }
+            play == "ytm" -> ytm?.optString("videoId")?.takeIf { it.length == 11 }?.let { id ->
+                Song(videoId = id, title = title, artist = artist, thumbnailUrl = cover ?: "https://i.ytimg.com/vi/$id/hqdefault.jpg", durationText = duration, albumName = album)
+            }
+            else -> null
+        } ?: return null
+        CatalogSongs.put(rec, song, o.optString("work").takeIf { it.isNotBlank() }, o.optJSONArray("videos").objects().mapNotNull { v ->
+            VideoRef.decode(v.optString("ref"))?.let(::playable)
+        }, series)
+        return rec to song
+    }
+
+    private fun titleOf(o: JSONObject): String {
+        val n = o.optJSONObject("names")
+        return n?.optString("canonical")?.takeIf { it.isNotBlank() } ?: n?.optString("en")?.takeIf { it.isNotBlank() }
+            ?: o.optString("title").ifBlank { "?" }
+    }
+
+    private fun artistOf(o: JSONObject): String = o.optJSONArray("artists").objects().mapNotNull { a ->
+        val name = a.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+        a.optString("character").takeIf { it.isNotBlank() && it != "null" }?.let { "$name ($it)" } ?: name
+    }.joinToString(", ")
+
+    private fun coverOf(o: JSONObject): String? =
+        SeriesCatalog.anyUrl(o.optJSONObject("release")?.optString("cover")?.takeIf { it.isNotBlank() })
+
+    /** A catalog video as the player takes it: a pCloud path made a full address. */
+    fun playable(ref: VideoRef): VideoRef? = when (ref.site) {
+        VideoRef.Site.PCLOUD -> if (ref.id.startsWith("http")) ref else {
+            PcloudVideos.serverRoot()?.let { root -> VideoRef(VideoRef.Site.PCLOUD, root + SeriesCatalog.encodePath(ref.id.trimStart('/'))) }
+        }
+        VideoRef.Site.VK -> null
+        else -> ref
+    }
+
+    private fun languageName(code: String): String =
+        runCatching { Locale.forLanguageTag(code).getDisplayName(Locale.getDefault()).replaceFirstChar { it.uppercase() } }
+            .getOrNull()?.takeIf { it.isNotBlank() } ?: code
+
+    private fun groupName(id: String): String = id.replace('_', ' ').replace('-', ' ').replaceFirstChar { it.uppercase() }
+
+    /**
+     * Joins a catalog song to your library: by its BITCHORD_ID tag (as read from the file),
+     * else by its path, else the file's address — so a song keeps its likes and plays.
+     */
+    private class LibraryJoin {
+        var byTag = 0
+        var byPath = 0
+        var byAddress = 0
+        private val library: List<Song> by lazy { runCatching { WebDavRepository.library() }.getOrDefault(emptyList()) }
+        private val byId: Map<String, Song> by lazy { library.associateBy { it.videoId } }
+        private val rootPath: String? by lazy {
+            SeriesCatalog.libraryUrl()?.let { root -> runCatching { decode(java.net.URI(root.replace(" ", "%20")).rawPath) }.getOrNull() }
+        }
+        private fun keyed(songs: Collection<Song>): Map<String, Song> {
+            val rp = rootPath ?: return emptyMap()
+            val nfcRoot = Normalizer.normalize(rp, Normalizer.Form.NFC)
+            val out = HashMap<String, Song>()
+            for (s in songs) {
+                val url = WebDavConfig.fileUrlOf(s.videoId) ?: continue
+                val path = runCatching { decode(java.net.URI(url.replace(" ", "%20")).rawPath) }.getOrNull()
+                    ?.let { Normalizer.normalize(it, Normalizer.Form.NFC) } ?: continue
+                if (path.startsWith(nfcRoot)) out[pathKey(path.removePrefix(nfcRoot))] = s
+            }
+            return out
+        }
+        private val byKey: Map<String, Song> by lazy { keyed(library) }
+        /** Liked files by their path: a file the library list hasn't got keeps the id it was liked under. */
+        private val likedByKey: Map<String, Song> by lazy { keyed(com.music.bitchord.data.LocalLikes.liked.value.values) }
+
+        fun songFor(lib: JSONObject): Song? {
+            val path = lib.optString("path").takeIf { it.isNotBlank() } ?: return null
+            lib.optString("bitchordId").takeIf { it.isNotBlank() }?.let { id ->
+                RemoteTagStore.urlOfBitchordId(id)?.let { url ->
+                    val s = byId[WebDavConfig.idFor(url)]
+                    if (s != null) { byTag++; return s }
+                }
+            }
+            byKey[pathKey(path)]?.let { byPath++; return it }
+            likedByKey[pathKey(path)]?.let { byPath++; return it }
+            val url = SeriesCatalog.libraryFileUrl(path) ?: return null
+            byAddress++
+            return byId[WebDavConfig.idFor(url)] ?: WebDavConfig.songFor(url, null)
+        }
+
+        private fun decode(s: String) = android.net.Uri.decode(s)
+        private fun pathKey(p: String) = Normalizer.normalize(p.trim().trimStart('/'), Normalizer.Form.NFC).lowercase(Locale.ROOT)
+    }
+
+    private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
+    private fun JSONArray?.strings(): List<String> = if (this == null) emptyList() else (0 until length()).mapNotNull { optString(it).takeIf { s -> s.isNotBlank() } }
+}
+
+/**
+ * BitChord Audio: what the catalog says about the songs of the series pages opened: each
+ * one's videos (used by video mode as they are, in order — nothing searched), its other
+ * versions ("Cambiar versión") and which song a `rec` is.
+ */
+object CatalogSongs {
+    private const val MAX = 5000
+
+    private class Info(val rec: String, val work: String?, val videos: List<VideoRef>, val series: String?)
+
+    private val byId = ConcurrentHashMap<String, Info>()
+    private val byRec = ConcurrentHashMap<String, Song>()
+    private val versionsById = ConcurrentHashMap<String, List<Song>>()
+
+    fun put(rec: String, song: Song, work: String?, videos: List<VideoRef>, series: String? = null) {
+        if (byId.size > MAX) { byId.clear(); byRec.clear(); versionsById.clear() }
+        byId[song.videoId] = Info(rec, work, videos, series)
+        byRec[rec] = song
+    }
+
+    /** The versions of one opening or ending (the original, TV size, karaoke…), for each of them. */
+    fun versions(list: List<Song>) {
+        val distinct = list.distinctBy { it.videoId }
+        if (distinct.size < 2) return
+        distinct.forEach { versionsById[it.videoId] = distinct }
+    }
+
+    /** The catalog's videos for [mediaId], best first; empty when it isn't a catalog song. */
+    fun videosFor(mediaId: String): List<VideoRef> = byId[mediaId]?.videos.orEmpty()
+
+    /** [song]'s other versions, itself included; empty when there are none. */
+    fun versionsOf(song: Song): List<Song> = versionsById[song.videoId].orEmpty()
+
+    fun songOfRec(rec: String): Song? = byRec[rec]
+
+    /** The page ("anime/pokemon") the song [mediaId] was read from, or null. */
+    fun seriesOf(mediaId: String): String? = byId[mediaId]?.series
+}

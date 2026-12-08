@@ -133,6 +133,15 @@ interface PlayerHost {
     /** BitChord Audio: as [albumPageOf], after looking the album up if need be (the whole album). */
     suspend fun albumPageResolved(song: com.music.bitchord.data.model.Song): String? = albumPageOf(song)
 
+    /**
+     * BitChord Audio: the series [song] belongs to — its page and its name — for the button at
+     * the top right of the player; null when it belongs to none.
+     */
+    suspend fun seriesOf(song: com.music.bitchord.data.model.Song): Pair<String, String>? = null
+
+    /** BitChord Audio: the series button tapped: closes the player and opens [page]. */
+    fun openSeries(page: String, title: String) = Unit
+
     /** BitChord Audio: the artist line tapped — one artist opens, several ask which. False: not handled. */
     fun goToArtist(song: com.music.bitchord.data.model.Song): Boolean = false
 

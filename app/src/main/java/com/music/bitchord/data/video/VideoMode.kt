@@ -382,6 +382,20 @@ object VideoMode {
     private suspend fun resolve(song: Song): VideoRef? {
         var searchFailed = false
         val linked = linked(song)?.takeUnless { it.key in unplayable || isWrong(song, it) }
+        // BitChord Audio: a song of a series page brings its own videos (SERIES_PAGES_SPEC §5): yours in
+        // pCloud, then AnimeThemes' creditless, then TV — used as they are, in that order, nothing
+        // searched. One that won't play gives way to the next ([failed]); AnimeThemes goes last
+        // while it is resting after a "busy" answer.
+        if (linked == null) {
+            val catalog = com.music.bitchord.data.catalog.CatalogSongs.videosFor(song.videoId)
+                .filterNot { it.key in unplayable || isWrong(song, it) }
+                .sortedBy { if (it.site == VideoRef.Site.ANIMETHEMES && AnimeThemes.resting()) 1 else 0 }
+            if (catalog.isNotEmpty()) {
+                alternatives[song.videoId] = catalog.drop(1).toMutableList()
+                TrackLog.d(TAG, "videos for '${song.title}' from its series page: ${catalog.joinToString { it.site.name.lowercase() }}")
+                return catalog.first()
+            }
+        }
         // BitChord Audio: your pCloud videos and bilibili are for choosing by hand (the
         // video picker); found by themselves they took over from YouTube's own video.
         if (song.isVideo && LocalLikes.isYouTubeId(song.videoId) && song.videoId !in unplayable) {
@@ -682,6 +696,10 @@ object VideoMode {
                 else list.withIndex().sortedWith(compareByDescending<IndexedValue<Song>> { officialScore(it.value, song) }.thenBy { it.index }).map { it.value }
             }
     }
+
+    /** BitChord Audio: a short notice from the video player (once per kind of trouble a session). */
+    private val noticed = ConcurrentHashMap.newKeySet<Int>()
+    fun notice(text: Int) { if (noticed.add(text)) say(text) }
 
     private fun say(text: Int) {
         val ctx = app ?: return

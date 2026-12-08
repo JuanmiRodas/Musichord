@@ -70,6 +70,20 @@ object RemoteTagStore {
     fun put(url: String, stamp: Stamp, tags: RemoteTags.Tags) {
         ensureLoaded()
         entries[url] = Entry(stamp, tags)
+        tags.bitchordId?.let { byBitchordId?.put(it, url) }
+    }
+
+    /** BitChord Audio: BITCHORD_ID → the file's address, from the tags read; built on first use. */
+    @Volatile private var byBitchordId: ConcurrentHashMap<String, String>? = null
+
+    /** BitChord Audio: the address of the file tagged [id] (BITCHORD_ID), when its tags have been read. */
+    fun urlOfBitchordId(id: String): String? {
+        ensureLoaded()
+        val map = byBitchordId ?: ConcurrentHashMap<String, String>().also { m ->
+            entries.forEach { (url, e) -> e.tags.bitchordId?.let { m[it] = url } }
+            byBitchordId = m
+        }
+        return map[id]
     }
 
     /** Writes the store out; called once a batch of reads is done, not per file. */
@@ -111,6 +125,7 @@ object RemoteTagStore {
         t.kbps?.let { put("kbps", it) }
         if (t.altTitles.isNotEmpty()) put("altTitles", JSONArray(t.altTitles))
         if (t.altArtists.isNotEmpty()) put("altArtists", JSONArray(t.altArtists))
+        t.bitchordId?.let { put("bc", it) }
     }
 
     private fun JSONObject.str(k: String) = if (has(k) && !isNull(k)) getString(k) else null
@@ -132,5 +147,6 @@ object RemoteTagStore {
         codec = o.str("codec"),
         altTitles = o.strings("altTitles"),
         altArtists = o.strings("altArtists"),
+        bitchordId = o.str("bc"),
     )
 }
