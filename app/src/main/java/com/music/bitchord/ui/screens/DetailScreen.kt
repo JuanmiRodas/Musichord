@@ -384,6 +384,8 @@ fun DetailScreen(
     /** BitChord Audio: an artist page's "Liked songs" row — opens them. */
     onOpenLikedByArtist: ((name: String, artistBrowseId: String, count: Int) -> Unit)? = null,
 ) {
+    // BitChord Audio: a series page opened on a song goes to that song's row.
+    SeriesFocusScroll(series, listState)
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
     // A folder keeps its own sort — the one its top bar menu sets — rather
     // than the per-page one a release takes.
@@ -2744,7 +2746,36 @@ class SeriesBody(
     val onVideo: (com.music.bitchord.data.catalog.SeriesV3.Item.Video) -> Unit,
     /** Another page it links to: ("games", "pokemon-games"). */
     val onRelated: (String, String) -> Unit,
+    /** The page has been taken to the song it was opened on. */
+    val onFocusShown: () -> Unit = {},
 )
+
+/**
+ * BitChord Audio: a series page opened on a song (the player's series button) is taken to that
+ * song's row once its tab has been read. The list starts right after the tabs row (and the
+ * seasons' chips, when shown), so the row is found from where the tabs are.
+ */
+@Composable
+private fun SeriesFocusScroll(series: SeriesBody?, listState: LazyListState) {
+    val view = series?.view ?: return
+    val rows = (view.content[view.tab] as? UiState.Success)?.data
+    val index = view.focusIndex
+    LaunchedEffect(view.page.browseId, view.focus, view.tab, view.show, rows != null, index) {
+        if (view.focus == null || rows == null) return@LaunchedEffect
+        if (index < 0) { series.onFocusShown(); return@LaunchedEffect }
+        var tabs: Int? = null
+        for (attempt in 0 until 12) {
+            tabs = listState.layoutInfo.visibleItemsInfo.firstOrNull { it.key == "series-tabs" }?.index
+            if (tabs != null) break
+            val last = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: break
+            listState.scrollToItem(last)
+            androidx.compose.runtime.withFrameNanos { }
+        }
+        val start = tabs?.let { t -> t + 1 + if (view.page.shows.isNotEmpty() && rows.any { it.show != null }) 1 else 0 }
+        if (start != null) listState.animateScrollToItem((start + index - 2).coerceAtLeast(0))
+        series.onFocusShown()
+    }
+}
 
 /**
  * BitChord Audio: a catalog v3 series page (SERIES_PAGES_SPEC.md §10): its names, the pages it

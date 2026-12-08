@@ -4258,11 +4258,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         /** The season chosen; null for all of them. */
         val show: String?,
         val content: Map<String, UiState<List<com.music.bitchord.data.catalog.SeriesV3.Item>>>,
+        /** The song the page was opened on (from the player's series button), until a tab or season is chosen. */
+        val focus: SeriesFocus? = null,
     ) {
+        /** Where [focus] is in [visible]: its row by `rec`, else by its slot (OP1) in its season; -1 when not there. */
+        val focusIndex: Int
+            get() {
+                val f = focus ?: return -1
+                val rows = visible
+                f.rec?.let { rec -> rows.indexOfFirst { it is com.music.bitchord.data.catalog.SeriesV3.Item.Track && it.key == rec }.takeIf { it >= 0 }?.let { return it } }
+                val slot = f.slot ?: return -1
+                return rows.indexOfFirst { it is com.music.bitchord.data.catalog.SeriesV3.Item.Track && it.slot == slot && (f.show == null || it.show == f.show) }
+            }
         /** What the chosen tab lists for the chosen season. */
         val visible: List<com.music.bitchord.data.catalog.SeriesV3.Item>
             get() = (content[tab] as? UiState.Success)?.data
                 ?.let { com.music.bitchord.data.catalog.SeriesV3.filtered(it, show) }.orEmpty()
+    }
+
+    /** BitChord Audio: a song to open a series page on — its `rec`, slot and season. */
+    data class SeriesFocus(val rec: String?, val slot: String?, val show: String?)
+
+    /** Pages about to open on a song: its section and the song itself, by browse id. */
+    private val pendingSeriesFocus = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, SeriesFocus>>()
+
+    /**
+     * BitChord Audio: a series page opened on a song (the player's series button): the song's
+     * tab and season chosen, and the list taken to its row.
+     */
+    fun openSeriesAt(tag: com.music.bitchord.data.catalog.SongSeries.Tag) {
+        pendingSeriesFocus[tag.page] = tag.section to SeriesFocus(tag.rec, tag.slot, tag.show)
+        val entry = com.music.bitchord.data.catalog.SeriesCatalog.entryOf(tag.page)
+        openDetail(tag.page, tag.title, entry?.detail.orEmpty(), entry?.image, BrowseType.ARTIST)
     }
 
     private val _seriesViews = kotlinx.coroutines.flow.MutableStateFlow<Map<String, SeriesView>>(emptyMap())
@@ -4279,8 +4306,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private fun openSeriesV3(browseId: String, page: com.music.bitchord.data.catalog.SeriesV3.Page) {
-        val first = page.sections.firstOrNull()?.id.orEmpty()
-        _seriesViews.value = _seriesViews.value + (browseId to SeriesView(page, first, null, emptyMap()))
+        // Opened on a song (the player's series button): its tab and season, else the first tab.
+        val (wanted, focus) = pendingSeriesFocus.remove(browseId) ?: (null to null)
+        val first = wanted?.takeIf { w -> page.sections.any { it.id == w } } ?: page.sections.firstOrNull()?.id.orEmpty()
+        val show = focus?.show?.takeIf { s -> page.shows.any { it.id == s } }
+        _seriesViews.value = _seriesViews.value + (browseId to SeriesView(page, first, show, emptyMap(), focus))
         com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, page.art)
         _detailStack.value = _detailStack.value.map {
             if (it.browseId != browseId) it else it.copy(
@@ -4307,12 +4337,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** BitChord Audio: a tab of a catalog v3 page chosen; its files read the first time. */
     fun selectSeriesTab(browseId: String, tab: String) {
         val view = _seriesViews.value[browseId] ?: return
-        updateSeriesView(browseId) { it.copy(tab = tab) }
+        updateSeriesView(browseId) { it.copy(tab = tab, focus = null) }
         if (view.content[tab] == null) loadSeriesSection(browseId, tab)
     }
 
     /** BitChord Audio: a season of a catalog v3 page chosen (null: all of them). */
-    fun selectSeriesShow(browseId: String, show: String?) = updateSeriesView(browseId) { it.copy(show = show) }
+    fun selectSeriesShow(browseId: String, show: String?) = updateSeriesView(browseId) { it.copy(show = show, focus = null) }
+
+    /** BitChord Audio: the page has been taken to the song it was opened on. */
+    fun seriesFocusShown(browseId: String) {
+        val view = _seriesViews.value[browseId] ?: return
+        if (view.focus != null) _seriesViews.value = _seriesViews.value + (browseId to view.copy(focus = null))
+    }
 
     private fun loadSeriesSection(browseId: String, tab: String) {
         val view = _seriesViews.value[browseId] ?: return

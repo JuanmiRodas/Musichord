@@ -118,11 +118,10 @@ Integrado en el código del móvil (pendiente de compilar en CI y de probar en e
   no están donde dice el catálogo se comprueban en pCloud; si el archivo antiguo da 404, el me gusta
   pasa a la misma canción (mismo título, artista y duración ±3 s), primero en la misma carpeta.
 - **Botón de serie en el reproductor** (arriba a la derecha): sale cuando la canción es de una serie y
-  abre su página. Primero se busca en el mapeo de la serie (`<Serie>/00 - <Serie> Bitchord Mapping.json`:
-  `ytm_video_id`, `bitchord_id` y `path`); el móvil lo baja solo cuando cambia su tamaño o fecha, lo lee
-  por partes y guarda un índice pequeño. Si el mapeo no tiene la canción: la página donde se leyó,
-  `videos/<letra>.json` o la carpeta de Biblioteca de la serie (la de su `cover` en `anime-index.json`).
-  **Mac:** el móvil sigue leyendo este mapeo; no lo borréis sin que el catálogo lleve lo mismo.
+  abre su página justo en esa canción (su pestaña, su temporada y su fila). Solo con el catálogo (§7):
+  el `BITCHORD_ID` del archivo en `recs/<x>.json`; sin la etiqueta leída, `sha1` de la ruta en
+  `paths/<x>.json` → id → `recs`; canciones de YouTube Music en `videos/<x>.json`; y `folders.json` como
+  último recurso. Los `00 - <Serie> Bitchord Mapping.json` no se leen.
 
 Falta:
 

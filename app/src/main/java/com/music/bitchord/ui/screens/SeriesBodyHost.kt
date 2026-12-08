@@ -36,5 +36,6 @@ fun rememberSeriesBody(viewModel: MainViewModel, browseId: String, play: (List<S
             val entry = SeriesCatalog.entryOf(SeriesCatalog.PREFIX + "$kind/$id")
             viewModel.openDetail(SeriesCatalog.PREFIX + "$kind/$id", entry?.title ?: id, entry?.detail.orEmpty(), entry?.image, BrowseType.ARTIST)
         },
+        onFocusShown = { viewModel.seriesFocusShown(browseId) },
     )
 }

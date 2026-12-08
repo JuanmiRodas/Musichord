@@ -218,8 +218,8 @@ object SeriesV3 {
                 out += Item.Heading(page.showTitle(show) ?: show, show)
             }
             val songJson = e.optJSONObject("song") ?: return@forEach
-            val main = build(songJson, library, page.kind + "/" + page.id)
-            val versions = e.optJSONArray("versions").objects().mapNotNull { build(it, library, page.kind + "/" + page.id)?.second }
+            val main = build(songJson, library)
+            val versions = e.optJSONArray("versions").objects().mapNotNull { build(it, library)?.second }
             main?.second?.let { s -> CatalogSongs.versions(listOf(s) + versions) }
             val slot = e.optString("slot").takeIf { it.isNotBlank() }
             val movie = e.optJSONObject("movie")?.optJSONObject("names")?.let { n ->
@@ -235,14 +235,14 @@ object SeriesV3 {
                 ?: g.optString("id").removePrefix("animethemes-").takeIf { g.optString("id").startsWith("animethemes-") }
             heading?.let { out += Item.Heading(if (g.optString("id").startsWith("animethemes-")) "AnimeThemes · " + (page.showTitle(show) ?: show) else it, show) }
             g.optJSONArray("songs").objects().forEach { s ->
-                val built = build(s, library, page.kind + "/" + page.id)
+                val built = build(s, library)
                 out += track(s, built?.second, null, show, emptyList(), 0)
             }
             g.optJSONArray("items").objects().forEach { item -> out += itemOf(page, item, show) }
         }
         o.optJSONArray("items").objects().forEach { item -> out += itemOf(page, item, null) }
         o.optJSONArray("tracks").objects().forEach { s ->
-            val built = build(s, library, page.kind + "/" + page.id)
+            val built = build(s, library)
             out += track(s, built?.second, null, null, emptyList(), 0)
         }
         return shown
@@ -313,7 +313,7 @@ object SeriesV3 {
         val o = CatalogStore.json("$base.json") ?: return null
         val library = LibraryJoin()
         val songs = ArrayList<Song>()
-        fun add(tracks: JSONArray?) = tracks.objects().forEach { t -> build(t, library, "$kind/$pageId")?.second?.let(songs::add) }
+        fun add(tracks: JSONArray?) = tracks.objects().forEach { t -> build(t, library)?.second?.let(songs::add) }
         add(o.optJSONArray("tracks"))
         for (part in o.optJSONArray("parts").strings()) add(CatalogStore.json("$kind/$pageId/$part")?.optJSONArray("tracks"))
         return o to songs
@@ -322,7 +322,7 @@ object SeriesV3 {
     // ── Songs ──────────────────────────────────────────────────────────────
 
     /** The page's song as one to play, with its rec; null when it can't play (neither file nor YouTube Music). */
-    private fun build(o: JSONObject, library: LibraryJoin, series: String): Pair<String, Song>? {
+    private fun build(o: JSONObject, library: LibraryJoin): Pair<String, Song>? {
         val rec = o.optString("rec").takeIf { it.isNotBlank() } ?: return null
         val title = titleOf(o)
         val artist = artistOf(o)
@@ -350,7 +350,7 @@ object SeriesV3 {
         } ?: return null
         CatalogSongs.put(rec, song, o.optString("work").takeIf { it.isNotBlank() }, o.optJSONArray("videos").objects().mapNotNull { v ->
             VideoRef.decode(v.optString("ref"))?.let(::playable)
-        }, series)
+        })
         return rec to song
     }
 
@@ -443,15 +443,15 @@ object SeriesV3 {
 object CatalogSongs {
     private const val MAX = 5000
 
-    private class Info(val rec: String, val work: String?, val videos: List<VideoRef>, val series: String?)
+    private class Info(val rec: String, val work: String?, val videos: List<VideoRef>)
 
     private val byId = ConcurrentHashMap<String, Info>()
     private val byRec = ConcurrentHashMap<String, Song>()
     private val versionsById = ConcurrentHashMap<String, List<Song>>()
 
-    fun put(rec: String, song: Song, work: String?, videos: List<VideoRef>, series: String? = null) {
+    fun put(rec: String, song: Song, work: String?, videos: List<VideoRef>) {
         if (byId.size > MAX) { byId.clear(); byRec.clear(); versionsById.clear() }
-        byId[song.videoId] = Info(rec, work, videos, series)
+        byId[song.videoId] = Info(rec, work, videos)
         byRec[rec] = song
     }
 
@@ -469,7 +469,4 @@ object CatalogSongs {
     fun versionsOf(song: Song): List<Song> = versionsById[song.videoId].orEmpty()
 
     fun songOfRec(rec: String): Song? = byRec[rec]
-
-    /** The page ("anime/pokemon") the song [mediaId] was read from, or null. */
-    fun seriesOf(mediaId: String): String? = byId[mediaId]?.series
 }

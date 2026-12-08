@@ -1,99 +1,146 @@
 package com.music.bitchord.data.catalog
 
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.remote.RemoteTagStore
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import org.json.JSONObject
+import java.security.MessageDigest
 import java.text.Normalizer
-import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 
 /**
- * BitChord Audio: the series a song belongs to, for the button at the top right of the player.
+ * BitChord Audio: the series a song belongs to, for the button at the top right of the player
+ * (SERIES_PAGES_SPEC.md §7, "Canción → serie"). The catalog is the only source, in this order:
  *
- * First the series' own mapping ([SeriesMappings]: by YouTube Music video, BITCHORD_ID or
- * path). When it doesn't list the song: a song read from a series page ([CatalogSongs]); a YouTube Music song
- * listed in the catalog's `videos/<first letter>.json`; a file of your library inside a
- * series' own folder of Biblioteca ("Pokémon/…"), as the series' cover in `anime-index.json`
- * names it.
+ * 1. A file of the library: its BITCHORD_ID (as read from its tags) in `recs/<1st char>.json`,
+ *    which gives the series and where the song is listed (`in`: section, slot, season).
+ * 2. Its tags not read yet: the path under Biblioteca (NFC), its sha1, and
+ *    `paths/<1st hex char>.json` gives the id; then as 1.
+ * 3. A YouTube Music song: `videos/<1st char>.json`.
+ * 4. Last of all, `folders.json` (a folder of Biblioteca → its series).
+ *
+ * Each of those files is small and listed in the manifest: only the one needed is fetched,
+ * and fetched again only when its sha1 changes ([CatalogStore]).
  */
 object SongSeries {
 
-    /** [page]: the series page to open ("series:anime/pokemon"); [title]: its name. */
-    data class Tag(val page: String, val title: String)
+    /**
+     * [page]: the series page to open ("series:anime/pokemon"); [title]: its name; [section],
+     * [show], [slot] and [rec]: where the song is listed in it, to open the page right there.
+     */
+    data class Tag(
+        val page: String,
+        val title: String,
+        val section: String? = null,
+        val show: String? = null,
+        val slot: String? = null,
+        val rec: String? = null,
+    )
 
-    private class Box(val tag: Tag?)
-    private val cache = ConcurrentHashMap<String, Box>()
-    @Volatile private var folders: Map<String, String>? = null
-    @Volatile private var foldersOf: Int = 0
+    private val cache = ConcurrentHashMap<String, Tag>()
 
     /** Set by the activity: closes the player and opens the page. */
     @Volatile var open: ((Tag) -> Unit)? = null
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     suspend fun of(song: Song): Tag? = withContext(Dispatchers.IO) {
         if (!CatalogStore.isV3) return@withContext null
-        cache[song.videoId]?.let { return@withContext it.tag }
-        scope.launch { runCatching { SeriesMappings.refresh() } }
-        val key = SeriesMappings.seriesOf(song)
-            ?: CatalogSongs.seriesOf(song.videoId) ?: ytm(song.videoId) ?: folder(song.videoId)
-        val tag = key?.let { k ->
-            val page = SeriesCatalog.PREFIX + k
-            Tag(page, SeriesCatalog.entryOf(page)?.title ?: k.substringAfter('/'))
+        cache[song.videoId]?.let { return@withContext it }
+        val url = WebDavConfig.fileUrlOf(song.videoId)
+        val tag = if (url != null) {
+            val path = libraryPath(url)
+            val id = RemoteTagStore.bitchordIdOf(url) ?: path?.let { idOfPath(it) }
+            id?.let { rec(it) } ?: path?.let { folder(it) }
+        } else {
+            ytm(song.videoId)
         }
-        // Only what was found is kept: a song not known yet may be read from a page later.
+        // Only what was found is kept: the catalog may list the song after its next sync.
         if (tag != null) {
             if (cache.size > 2000) cache.clear()
-            cache[song.videoId] = Box(tag)
+            cache[song.videoId] = tag
         }
         tag
     }
 
-    private suspend fun ytm(id: String): String? {
+    /** recs/<1st char>.json: the series of the song [id] (a BITCHORD_ID) and where it's listed. */
+    private suspend fun rec(id: String): Tag? {
+        val bare = id.removePrefix("bc:").trim().lowercase()
+        if (bare.isEmpty()) return null
+        val o = shard("recs/${bare.first()}.json")?.optJSONObject(bare) ?: return null
+        val series = o.optString("series").takeIf { it.isNotBlank() } ?: return null
+        val kind = kindOf(o.optString("type"))
+        val ins = o.optJSONArray("in")
+        val places = (0 until (ins?.length() ?: 0)).mapNotNull { ins?.optJSONObject(it) }
+            .filter { it.optString("series").ifBlank { series } == series }
+        // A song's own place on the page (an opening with its OP number) before the album it's on.
+        val at = places.firstOrNull { it.optString("slot").isNotBlank() }
+            ?: places.firstOrNull { it.optString("section") != "album" }
+        return tag(
+            "$kind/$series",
+            section = at?.optString("section")?.takeIf { it.isNotBlank() && it != "album" },
+            show = at?.optString("show")?.takeIf { it.isNotBlank() },
+            slot = at?.optString("slot")?.takeIf { it.isNotBlank() },
+            rec = "bc:$bare",
+        )
+    }
+
+    /** paths/<1st hex char of sha1(path)>.json: the BITCHORD_ID of the file at [path]. */
+    private suspend fun idOfPath(path: String): String? {
+        val sha = MessageDigest.getInstance("SHA-1").digest(path.toByteArray(Charsets.UTF_8))
+        val first = "%02x".format(sha[0]).first()
+        return shard("paths/$first.json")?.optString(path)?.takeIf { it.isNotBlank() }
+    }
+
+    /** videos/<1st char>.json: a YouTube Music song the catalog lists. */
+    private suspend fun ytm(id: String): Tag? {
         if (id.length != 11 || ':' in id) return null
-        val path = "videos/${id.first().lowercaseChar()}.json"
-        if (!CatalogStore.has(path)) return null
-        val e = CatalogStore.json(path)?.optJSONObject(id) ?: return null
+        val e = shard("videos/${id.first().lowercaseChar()}.json")?.optJSONObject(id) ?: return null
         val series = e.optString("series").takeIf { it.isNotBlank() } ?: return null
-        val kind = when (e.optString("kind").ifBlank { e.optString("type") }) {
-            "game", "games" -> "games"
-            else -> "anime"
+        // The song it stands for, when the catalog has it: the page opens right on it.
+        val section = e.optString("section").takeIf { it.isNotBlank() && it != "album" }
+        e.optString("rec").takeIf { it.isNotBlank() }?.let { rec ->
+            rec(rec)?.let { return if (it.section == null) it.copy(section = section) else it }
         }
-        return "$kind/$series"
+        val kind = kindOf(e.optString("type").ifBlank { e.optString("kind") })
+        return tag("$kind/$series", section = section, rec = e.optString("rec").takeIf { it.isNotBlank() })
     }
 
-    private fun folder(id: String): String? {
-        val url = WebDavConfig.fileUrlOf(id) ?: return null
-        val root = SeriesCatalog.libraryUrl() ?: return null
-        val rootPath = pathOf(root) ?: return null
-        val path = pathOf(url) ?: return null
-        if (!path.startsWith(rootPath)) return null
-        val top = path.removePrefix(rootPath).trimStart('/').substringBefore('/').takeIf { it.isNotBlank() } ?: return null
-        return folderMap()[key(top)]
+    /** folders.json, last of all: the deepest folder of Biblioteca holding [path]. */
+    private suspend fun folder(path: String): Tag? {
+        val folders = shard("folders.json")?.optJSONObject("folders") ?: return null
+        var best: String? = null
+        folders.keys().forEach { f ->
+            val k = nfc(f).trimEnd('/')
+            if (path.startsWith("$k/") && (best == null || k.length > best!!.length)) best = f
+        }
+        val o = best?.let { folders.optJSONObject(it) } ?: return null
+        val id = o.optString("id").takeIf { it.isNotBlank() } ?: return null
+        return tag("${kindOf(o.optString("type"))}/$id")
     }
 
-    /** A series' top folder in Biblioteca → "anime/<id>", from where each series' cover is. */
-    private fun folderMap(): Map<String, String> {
-        val index = CatalogStore.localJson("anime-index.json") ?: return emptyMap()
-        val items = index.optJSONArray("items") ?: return emptyMap()
-        folders?.takeIf { foldersOf == items.length() }?.let { return it }
-        val out = HashMap<String, String>()
-        for (i in 0 until items.length()) {
-            val item = items.optJSONObject(i) ?: continue
-            val id = item.optString("id").takeIf { it.isNotBlank() } ?: continue
-            val cover = item.optString("cover")
-            if (cover.isBlank() || cover.startsWith("covers/") || cover.startsWith("assets/") || '/' !in cover) continue
-            out.putIfAbsent(key(cover.substringBefore('/')), "anime/$id")
-        }
-        folders = out
-        foldersOf = items.length()
-        return out
+    private fun tag(key: String, section: String? = null, show: String? = null, slot: String? = null, rec: String? = null): Tag {
+        val page = SeriesCatalog.PREFIX + key
+        return Tag(page, SeriesCatalog.entryOf(page)?.title ?: key.substringAfter('/'), section, show, slot, rec)
+    }
+
+    private suspend fun shard(path: String): JSONObject? =
+        if (CatalogStore.has(path)) CatalogStore.json(path) else null
+
+    /** The file's path under Biblioteca, in NFC ("Pokémon/Singles/…/01 - ….m4a"). */
+    private fun libraryPath(url: String): String? {
+        val root = SeriesCatalog.libraryUrl()?.let(::pathOf) ?: return null
+        val path = pathOf(url)?.takeIf { it.startsWith(root) } ?: return null
+        return path.removePrefix(root).trimStart('/').takeIf { it.isNotBlank() }
     }
 
     private fun pathOf(url: String): String? =
-        runCatching { android.net.Uri.decode(java.net.URI(url.replace(" ", "%20")).rawPath) }.getOrNull()
-            ?.let { Normalizer.normalize(it, Normalizer.Form.NFC) }
+        runCatching { android.net.Uri.decode(java.net.URI(url.replace(" ", "%20")).rawPath) }.getOrNull()?.let(::nfc)
 
-    private fun key(s: String) = Normalizer.normalize(s.trim(), Normalizer.Form.NFC).lowercase(Locale.ROOT)
+    private fun nfc(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC)
+
+    private fun kindOf(type: String) = when (type) {
+        "game", "games" -> "games"
+        else -> "anime"
+    }
 }

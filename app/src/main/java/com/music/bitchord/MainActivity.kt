@@ -6389,8 +6389,7 @@ private fun BitChordApp(
             }
             com.music.bitchord.data.catalog.SongSeries.open = { tag ->
                 dismissPlayer()
-                val entry = com.music.bitchord.data.catalog.SeriesCatalog.entryOf(tag.page)
-                viewModel.openDetail(tag.page, tag.title, entry?.detail.orEmpty(), entry?.image, BrowseType.ARTIST)
+                viewModel.openSeriesAt(tag)
             }
         }
         com.music.bitchord.ui.components.LibraryReviewHost()
