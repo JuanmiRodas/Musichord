@@ -3,6 +3,7 @@ package com.music.bitchord.data.catalog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.text.Normalizer
 import java.util.Locale
@@ -11,7 +12,8 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * BitChord Audio: the series a song belongs to, for the button at the top right of the player.
  *
- * Asked in this order: a song read from a series page ([CatalogSongs]); a YouTube Music song
+ * First the series' own mapping ([SeriesMappings]: by YouTube Music video, BITCHORD_ID or
+ * path). When it doesn't list the song: a song read from a series page ([CatalogSongs]); a YouTube Music song
  * listed in the catalog's `videos/<first letter>.json`; a file of your library inside a
  * series' own folder of Biblioteca ("Pokémon/…"), as the series' cover in `anime-index.json`
  * names it.
@@ -28,11 +30,14 @@ object SongSeries {
 
     /** Set by the activity: closes the player and opens the page. */
     @Volatile var open: ((Tag) -> Unit)? = null
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
 
     suspend fun of(song: Song): Tag? = withContext(Dispatchers.IO) {
         if (!CatalogStore.isV3) return@withContext null
         cache[song.videoId]?.let { return@withContext it.tag }
-        val key = CatalogSongs.seriesOf(song.videoId) ?: ytm(song.videoId) ?: folder(song.videoId)
+        scope.launch { runCatching { SeriesMappings.refresh() } }
+        val key = SeriesMappings.seriesOf(song)
+            ?: CatalogSongs.seriesOf(song.videoId) ?: ytm(song.videoId) ?: folder(song.videoId)
         val tag = key?.let { k ->
             val page = SeriesCatalog.PREFIX + k
             Tag(page, SeriesCatalog.entryOf(page)?.title ?: k.substringAfter('/'))

@@ -73,6 +73,12 @@ object RemoteTagStore {
         tags.bitchordId?.let { byBitchordId?.put(it, url) }
     }
 
+    /** BitChord Audio: the BITCHORD_ID read from the file at [url], if its tags have been read. */
+    fun bitchordIdOf(url: String): String? {
+        ensureLoaded()
+        return entries[url]?.tags?.bitchordId
+    }
+
     /** BitChord Audio: BITCHORD_ID → the file's address, from the tags read; built on first use. */
     @Volatile private var byBitchordId: ConcurrentHashMap<String, String>? = null
 

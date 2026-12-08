@@ -58,6 +58,7 @@ object SeriesCatalog {
         dir = File(context.filesDir, "series_catalog").apply { mkdirs() }
         runCatching { entries = readLocalIndexes() }
         CatalogStore.init(context)
+        SeriesMappings.init(context)
     }
 
     fun isPage(browseId: String): Boolean = browseId.startsWith(PREFIX)

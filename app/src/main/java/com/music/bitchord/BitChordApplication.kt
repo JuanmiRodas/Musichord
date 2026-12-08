@@ -266,6 +266,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         CoroutineScope(Dispatchers.IO).launch {
             kotlinx.coroutines.delay(20_000)
             runCatching { com.music.bitchord.data.catalog.SeriesCatalog.refresh() }
+            // BitChord Audio: then each series' mapping, read again only when it changed.
+            runCatching { com.music.bitchord.data.catalog.SeriesMappings.refresh() }
         }
         com.music.bitchord.playback.smart.AudioCheck.init(this)
         com.music.bitchord.data.cleanup.LibraryCleanup.init(this)
