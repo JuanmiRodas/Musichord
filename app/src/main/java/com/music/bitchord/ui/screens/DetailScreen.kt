@@ -11,6 +11,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
@@ -386,6 +387,14 @@ fun DetailScreen(
 ) {
     // BitChord Audio: a series page opened on a song goes to that song's row.
     SeriesFocusScroll(series, listState)
+    val shuffleVm: com.music.bitchord.ui.MainViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
+    var shuffleOptions by remember(page.browseId) { mutableStateOf(false) }
+    if (shuffleOptions) ShuffleOptionsSheet(shuffleVm, page.browseId) { shuffleOptions = false }
+    if (series != null) {
+        SeriesStringsInit()
+        // Searching a series page looks through every tab.
+        LaunchedEffect(searching) { if (searching) series.onLoadAll() }
+    }
     val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
     // A folder keeps its own sort — the one its top bar menu sets — rather
     // than the per-page one a release takes.
@@ -683,11 +692,16 @@ fun DetailScreen(
 
             val description = page.description
 
-            if (songs.isNotEmpty() && isArtist) {
+            if ((songs.isNotEmpty() || series != null) && isArtist) {
                 item(key = "actions") {
                     ActionRow(
-                        onPlay = { onPlay(songs) },
-                        onShuffle = { onShuffle(songs) },
+                        onPlay = { if (songs.isNotEmpty()) onPlay(songs) else series?.onShuffle?.invoke() },
+                        // BitChord Audio: Shuffle leaves out what it is set to (held down) on this page;
+                        // on a series page it shuffles every tab.
+                        onShuffle = { if (series != null) series.onShuffle() else onShuffle(shuffleVm.forShuffle(page.browseId, songs)) },
+                        onShuffleLongPress = { shuffleOptions = true },
+                        // BitChord Audio: a series page searches its songs where the star was.
+                        onSearch = if (series != null) ({ onSearchingChange(!searching) }) else null,
                         subscription = page.subscription?.takeIf { onToggleSubscription != null },
                         onToggleSubscription = onToggleSubscription,
                         bottomSpace = 22.dp,
@@ -820,7 +834,7 @@ fun DetailScreen(
             if (!isArtist) aboutItem()
 
             if (series != null) {
-                seriesItems(series, palette, currentSong, isPlaying, downloadedTint, onSongClick, onSongLongPress, onSongSwipe)
+                seriesItems(series, if (searching) query else "", palette, currentSong, isPlaying, downloadedTint, onSongClick, onSongLongPress, onSongSwipe)
             } else when (val state = page.songs) {
                 is UiState.Loading -> detailSkeleton(isArtist)
                 is UiState.Error -> item { MessageState(state.message) }
@@ -1822,6 +1836,10 @@ private fun ActionRow(
     onPlay: () -> Unit,
     onShuffle: () -> Unit,
     bottomSpace: Dp = 22.dp,
+    /** BitChord Audio: Shuffle held down: what it leaves out. */
+    onShuffleLongPress: (() -> Unit)? = null,
+    /** BitChord Audio: a search button in the star's place (a series page). */
+    onSearch: (() -> Unit)? = null,
     /** The artist header's subscribe state, or null where it isn't offered. */
     subscription: SubscriptionState? = null,
     onToggleSubscription: (() -> Unit)? = null,
@@ -1841,6 +1859,7 @@ private fun ActionRow(
             onClick = onShuffle,
             haptic = Haptic.Resume,
             size = ARTIST_SIDE_BUTTON,
+            onLongClick = onShuffleLongPress,
         )
 
         PlayCircle(
@@ -1850,7 +1869,14 @@ private fun ActionRow(
             containerColor = playColor ?: Color.White,
         )
 
-        if (subscription != null) {
+        if (onSearch != null) {
+            CircleIconButton(
+                icon = BitChordIcons.Search,
+                contentDescription = stringResource(R.string.search_this_list),
+                onClick = onSearch,
+                size = ARTIST_SIDE_BUTTON,
+            )
+        } else if (subscription != null) {
             CircleIconButton(
                 icon = if (subscription.subscribed) Icons.Rounded.Star else Icons.Rounded.StarBorder,
                 contentDescription = stringResource(
@@ -1987,6 +2013,7 @@ private fun PlayCircle(
  * Play, on both the release and the artist page. A light veil with a hairline
  * edge, Apple's look for these, rather than the dark glass.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun CircleIconButton(
     icon: ImageVector,
@@ -2000,6 +2027,8 @@ private fun CircleIconButton(
      * Dimmed rather than dropped, so the row keeps its shape.
      */
     enabled: Boolean = true,
+    /** BitChord Audio: held down (Shuffle: what it leaves out). */
+    onLongClick: (() -> Unit)? = null,
 ) {
     val haptics = rememberHaptics()
     Box(
@@ -2012,7 +2041,10 @@ private fun CircleIconButton(
             // only: over the page's flat tint a blurred fill would look the same.
             .liquidGlassRim(CircleShape)
             .border(1.dp, Color.White.copy(alpha = TOP_RELEASE_EDGE_ALPHA), CircleShape)
-            .clickable(enabled = enabled) {
+            .combinedClickable(
+                enabled = enabled,
+                onLongClick = onLongClick?.let { l -> { haptics.play(Haptic.ToggleOn); l() } },
+            ) {
                 haptics.play(haptic)
                 onClick()
             },
@@ -2737,19 +2769,6 @@ private fun List<Song>.playtime(): String? {
 }
 
 
-/** BitChord Audio: what a catalog v3 series page shows under its header, and what its controls do. */
-class SeriesBody(
-    val view: com.music.bitchord.ui.MainViewModel.SeriesView,
-    val onTab: (String) -> Unit,
-    val onShow: (String?) -> Unit,
-    val onAlbum: (com.music.bitchord.data.catalog.SeriesV3.Item.Album) -> Unit,
-    val onVideo: (com.music.bitchord.data.catalog.SeriesV3.Item.Video) -> Unit,
-    /** Another page it links to: ("games", "pokemon-games"). */
-    val onRelated: (String, String) -> Unit,
-    /** The page has been taken to the song it was opened on. */
-    val onFocusShown: () -> Unit = {},
-)
-
 /**
  * BitChord Audio: a series page opened on a song (the player's series button) is taken to that
  * song's row once its tab has been read. The list starts right after the tabs row (and the
@@ -2759,7 +2778,7 @@ class SeriesBody(
 private fun SeriesFocusScroll(series: SeriesBody?, listState: LazyListState) {
     val view = series?.view ?: return
     val rows = (view.content[view.tab] as? UiState.Success)?.data
-    val index = view.focusIndex
+    val index = seriesFocusOffset(view)
     LaunchedEffect(view.page.browseId, view.focus, view.tab, view.show, rows != null, index) {
         if (view.focus == null || rows == null) return@LaunchedEffect
         if (index < 0) { series.onFocusShown(); return@LaunchedEffect }
@@ -2771,208 +2790,8 @@ private fun SeriesFocusScroll(series: SeriesBody?, listState: LazyListState) {
             listState.scrollToItem(last)
             androidx.compose.runtime.withFrameNanos { }
         }
-        val start = tabs?.let { t -> t + 1 + if (view.page.shows.isNotEmpty() && rows.any { it.show != null }) 1 else 0 }
+        val start = tabs?.let { t -> t + 1 }
         if (start != null) listState.animateScrollToItem((start + index - 2).coerceAtLeast(0))
         series.onFocusShown()
-    }
-}
-
-/**
- * BitChord Audio: a catalog v3 series page (SERIES_PAGES_SPEC.md §10): its names, the pages it
- * links to, a chip per season (and "All"), a tab per section with its count, and the chosen
- * tab's list — songs numbered per season (OP1, OP2…), album cards, the video gallery.
- */
-@OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
-private fun LazyListScope.seriesItems(
-    body: SeriesBody,
-    palette: ArtworkPalette,
-    currentSong: Song?,
-    isPlaying: Boolean,
-    downloadedTint: Color?,
-    onSongClick: (List<Song>, Int) -> Unit,
-    onSongLongPress: (Song) -> Unit,
-    onSongSwipe: (Song) -> Unit,
-) {
-    val view = body.view
-    val page = view.page
-    // Its names in Japanese, romaji and English, and its years.
-    val names = (page.otherNames + listOfNotNull(page.years)).joinToString(" · ")
-    if (names.isNotBlank()) {
-        item(key = "series-names") {
-            Text(
-                names,
-                color = palette.onBackgroundVariant,
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center,
-                modifier = Modifier.fillMaxWidth().padding(horizontal = ARTIST_CONTENT_GUTTER, vertical = 6.dp),
-            )
-        }
-    }
-    if (page.related.isNotEmpty()) {
-        item(key = "series-related") {
-            androidx.compose.foundation.lazy.LazyRow(
-                contentPadding = PaddingValues(horizontal = ARTIST_CONTENT_GUTTER),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 12.dp),
-            ) {
-                items(page.related) { (kind, id) ->
-                    val label = stringResource(if (kind == "games") R.string.series_related_games else R.string.series_related_anime)
-                    androidx.compose.material3.AssistChip(
-                        onClick = { body.onRelated(kind, id) },
-                        label = { Text("$label · ${com.music.bitchord.data.catalog.SeriesCatalog.entryOf(com.music.bitchord.data.catalog.SeriesCatalog.PREFIX + kind + "/" + id)?.title ?: id}") },
-                    )
-                }
-            }
-        }
-    }
-    val tabs = page.sections.filter { view.content[it.id] !is UiState.Error || it.id == view.tab }
-    item(key = "series-tabs") {
-        val selected = tabs.indexOfFirst { it.id == view.tab }.coerceAtLeast(0)
-        androidx.compose.material3.ScrollableTabRow(
-            selectedTabIndex = selected,
-            edgePadding = ARTIST_CONTENT_GUTTER,
-            containerColor = Color.Transparent,
-            contentColor = palette.onBackground,
-            modifier = Modifier.padding(top = 14.dp),
-        ) {
-            tabs.forEachIndexed { i, section ->
-                androidx.compose.material3.Tab(
-                    selected = i == selected,
-                    onClick = { body.onTab(section.id) },
-                    text = {
-                        Text(
-                            if (section.count > 0) "${section.title} ${section.count}" else section.title,
-                            color = if (i == selected) palette.onBackground else palette.onBackgroundVariant,
-                        )
-                    },
-                )
-            }
-        }
-    }
-    val all = (view.content[view.tab] as? UiState.Success)?.data
-    val seasonal = all == null || all.any { it.show != null }
-    if (page.shows.isNotEmpty() && seasonal) {
-        item(key = "series-shows") {
-            androidx.compose.foundation.lazy.LazyRow(
-                contentPadding = PaddingValues(horizontal = ARTIST_CONTENT_GUTTER),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
-            ) {
-                item {
-                    androidx.compose.material3.FilterChip(
-                        selected = view.show == null,
-                        onClick = { body.onShow(null) },
-                        label = { Text(stringResource(R.string.series_all)) },
-                    )
-                }
-                items(page.shows) { show ->
-                    androidx.compose.material3.FilterChip(
-                        selected = view.show == show.id,
-                        onClick = { body.onShow(show.id) },
-                        label = { Text(show.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    )
-                }
-            }
-        }
-    }
-    when (val state = view.content[view.tab]) {
-        null, is UiState.Loading -> item(key = "series-loading") {
-            Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
-                androidx.compose.material3.CircularProgressIndicator(color = palette.accent)
-            }
-        }
-        is UiState.Error -> item(key = "series-error") { MessageState(state.message) }
-        is UiState.Success -> {
-            val items = view.visible
-            val queue = items.mapNotNull { (it as? com.music.bitchord.data.catalog.SeriesV3.Item.Track)?.song }
-            val isCurrentRow = playingRowMatcher(queue, currentSong)
-            itemsIndexed(items, key = { i, _ -> "series-${view.tab}-${view.show}-$i" }) { _, item ->
-                when (item) {
-                    is com.music.bitchord.data.catalog.SeriesV3.Item.Heading -> SectionHeading(
-                        title = item.text,
-                        palette = palette,
-                        horizontalPadding = ARTIST_CONTENT_GUTTER,
-                    )
-                    is com.music.bitchord.data.catalog.SeriesV3.Item.Track -> {
-                        val versions = if (item.versions > 0) stringResource(R.string.series_versions, item.versions + 1) else null
-                        val subtitle = listOfNotNull(item.subtitle.takeIf { it.isNotBlank() }, versions).joinToString(" · ")
-                        val title = item.slot?.let { "$it · ${item.title}" } ?: item.title
-                        val song = item.song
-                        if (song != null) {
-                            val current = isCurrentRow(song)
-                            SongRow(
-                                song = song.copy(title = title, artist = subtitle),
-                                onClick = { onSongClick(queue, queue.indexOf(song).coerceAtLeast(0)) },
-                                onLongPress = { onSongLongPress(song) },
-                                onSwipeToQueue = { onSongSwipe(song) },
-                                rowBackground = Color.Transparent,
-                                subtitleColor = palette.onBackgroundVariant,
-                                downloadedTint = downloadedTint,
-                                isCurrent = current,
-                                isPlaying = current && isPlaying,
-                                activeTint = palette.accent,
-                                searchPlayingStyle = true,
-                                trailing = {
-                                    com.music.bitchord.ui.components.LikeStar(
-                                        song = song,
-                                        tint = palette.accent,
-                                        background = palette.background,
-                                    )
-                                },
-                            )
-                        } else {
-                            // Neither in the library nor in YouTube Music: listed, dimmed, so the list is whole.
-                            SeriesInfoRow(null, title, subtitle, palette, Modifier.graphicsLayer { alpha = 0.42f }, null)
-                        }
-                    }
-                    is com.music.bitchord.data.catalog.SeriesV3.Item.Album ->
-                        SeriesInfoRow(item.cover, item.title, item.subtitle, palette, Modifier, onClick = { body.onAlbum(item) })
-                    is com.music.bitchord.data.catalog.SeriesV3.Item.Video ->
-                        SeriesInfoRow(item.thumb, item.title, item.subtitle, palette, Modifier, onClick = { body.onVideo(item) }, wide = true)
-                }
-            }
-        }
-    }
-}
-
-/** BitChord Audio: a row of a series page that isn't a song to play: an album, a video, a missing song. */
-@Composable
-private fun SeriesInfoRow(
-    image: String?,
-    title: String,
-    subtitle: String,
-    palette: ArtworkPalette,
-    modifier: Modifier,
-    onClick: (() -> Unit)?,
-    wide: Boolean = false,
-) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = ARTIST_CONTENT_GUTTER, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Box(
-            Modifier
-                .size(width = if (wide) 96.dp else 56.dp, height = if (wide) 54.dp else 56.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(palette.elevated),
-        ) {
-            if (image != null) {
-                AsyncImage(
-                    model = image,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier.matchParentSize(),
-                )
-            }
-        }
-        Column(Modifier.padding(start = 12.dp).weight(1f)) {
-            Text(title, color = palette.onBackground, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            if (subtitle.isNotBlank()) {
-                Text(subtitle, color = palette.onBackgroundVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            }
-        }
     }
 }

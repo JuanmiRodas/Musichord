@@ -38,6 +38,9 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.LiveTv
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.border
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.MoreVert
@@ -331,7 +334,16 @@ fun SearchScreen(
                         } }
                     val isCurrentRow = playingRowMatcher(tracks, currentSong)
                     val topResult = results.data.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
-                    if (filter == SearchFilter.ALL && topResult != null) {
+                    // BitChord Audio: a series of your catalog whose name is what was typed is the top result.
+                    val topSeries = if (filter == SearchFilter.ALL) results.data.firstNotNullOfOrNull { row ->
+                        (row as? SearchResult.Browse)?.item?.takeIf { isSeriesItem(it) && seriesNameMatches(it.title, query) }
+                    } else null
+                    if (topSeries != null) {
+                        item(key = "search:top-series:${topSeries.browseId}") {
+                            TopSeriesCard(topSeries, onClick = { onBrowseClick(topSeries) })
+                        }
+                    }
+                    if (filter == SearchFilter.ALL && topResult != null && topSeries == null) {
                         item(key = "search:top-result:${topResult.song.videoId}") {
                             SwipeToQueueBox(
                                 onSwipeToQueue = { onSongSwipe(topResult.song) },
@@ -346,7 +358,7 @@ fun SearchScreen(
                             }
                         }
                     }
-                    searchSections(results.data, filter).forEach { section ->
+                    searchSections(results.data.filterNot { (it as? SearchResult.Browse)?.item == topSeries }, filter, topSeries != null).forEach { section ->
                         section.title?.let { title ->
                             item(key = "search-section:$title") {
                                 Text(
@@ -373,7 +385,15 @@ fun SearchScreen(
                             },
                         ) { index, row ->
                             when (row) {
-                                is SearchResult.TopTrack -> Unit
+                                is SearchResult.TopTrack -> if (topSeries != null) SongRow(
+                                    song = row.song,
+                                    onClick = { onSongClick(tracks, tracks.indexOf(row.song).coerceAtLeast(0)) },
+                                    onLongPress = { onSongLongPress(row.song) },
+                                    onSwipeToQueue = { onSongSwipe(row.song) },
+                                    isCurrent = isCurrentRow(row.song),
+                                    isPlaying = isPlaying && isCurrentRow(row.song),
+                                    searchPlayingStyle = true,
+                                ) else Unit
                                 is SearchResult.Track -> SongRow(
                                     song = row.song,
                                     onClick = {
@@ -416,10 +436,11 @@ fun SearchScreen(
 private data class SearchSection(val title: String?, val rows: List<SearchResult>)
 
 /** The unfiltered page is useful only when its mixed result types are readable at a glance. */
-private fun searchSections(rows: List<SearchResult>, filter: SearchFilter): List<SearchSection> {
+private fun searchSections(rows: List<SearchResult>, filter: SearchFilter, topIsSeries: Boolean = false): List<SearchSection> {
     if (filter != SearchFilter.ALL) return listOf(SearchSection(null, rows))
     return listOf(
-        SearchSection("Songs", rows.filterIsInstance<SearchResult.Track>().filter { !it.song.isVideo }),
+        // BitChord Audio: under a series on top, YouTube's top song is listed with the others.
+        SearchSection("Songs", rows.filter { (it is SearchResult.Track && !it.song.isVideo) || (topIsSeries && it is SearchResult.TopTrack) }),
         SearchSection("Videos", rows.filterIsInstance<SearchResult.Track>().filter { it.song.isVideo }),
         SearchSection("Artists", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ARTIST }),
         SearchSection("Albums", rows.filterIsInstance<SearchResult.Browse>().filter { it.item.type == BrowseType.ALBUM }),
@@ -1041,7 +1062,9 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
                 )
                 .background(MaterialTheme.colorScheme.surfaceVariant),
         )
-        Spacer(Modifier.width(14.dp))
+        // BitChord Audio: a series of the catalog wears the series badge on its picture.
+        if (isSeriesItem(item)) SeriesBadge(Modifier.offset(x = (-16).dp, y = 16.dp).size(20.dp))
+        Spacer(Modifier.width(if (isSeriesItem(item)) 0.dp else 14.dp))
         Column(Modifier.weight(1f)) {
             Text(
                 text = item.title,
@@ -1061,3 +1084,61 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
 
 /** How far an addon row the quality setting won't play is dimmed; Material's disabled level. */
 private const val BLOCKED_ROW_ALPHA = 0.38f
+
+
+/** BitChord Audio: a series or game page of the catalog ("series:anime/pokemon"). */
+private fun isSeriesItem(item: BrowseItem) = item.browseId.startsWith("series:")
+
+/** BitChord Audio: [title] is what was typed — accents, case and spacing aside — or starts with it. */
+private fun seriesNameMatches(title: String, query: String): Boolean {
+    fun norm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+    val q = norm(query)
+    val t = norm(title)
+    return q.length >= 3 && (t == q || t.startsWith(q))
+}
+
+/** BitChord Audio: the series badge — a television in a small dark circle. */
+@Composable
+private fun SeriesBadge(modifier: Modifier = Modifier) {
+    Box(
+        modifier
+            .clip(CircleShape)
+            .background(Color.Black.copy(alpha = 0.78f))
+            .border(1.dp, Color.White.copy(alpha = 0.35f), CircleShape),
+        contentAlignment = Alignment.Center,
+    ) {
+        Icon(Icons.Rounded.LiveTv, contentDescription = null, tint = Color.White, modifier = Modifier.fillMaxSize(0.62f))
+    }
+}
+
+/** BitChord Audio: a series of your catalog as the top result: its picture with the series badge, its name and what it is. */
+@Composable
+private fun TopSeriesCard(item: BrowseItem, onClick: () -> Unit) {
+    Column(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = PAGE_GUTTER, end = PAGE_GUTTER, top = 18.dp, bottom = 8.dp),
+    ) {
+        Text(stringResource(Res.string.search_top_result), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.onSurface)
+        Spacer(Modifier.height(10.dp))
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box {
+                AsyncImage(
+                    model = item.thumbnailUrl?.artworkAt(ROW_ART_PX),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                )
+                SeriesBadge(Modifier.align(Alignment.BottomEnd).offset(x = 6.dp, y = 6.dp).size(28.dp))
+            }
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(item.title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onSurface, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Spacer(Modifier.height(4.dp))
+                Text(item.subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}

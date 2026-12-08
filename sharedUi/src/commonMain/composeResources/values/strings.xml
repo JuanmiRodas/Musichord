@@ -328,4 +328,5 @@
     <string name="power_f_oled_black">OLED black player</string>
     <string name="power_done">Done</string>
     <string name="smart_shuffle_on">Smart shuffle on</string>
+    <string name="search_top_result">Top result</string>
 </resources>

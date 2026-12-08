@@ -2216,4 +2216,19 @@
     <string name="series_related_games">Video games</string>
     <string name="series_related_anime">Anime</string>
     <string name="video_animethemes_refused">AnimeThemes would not send its video here (HTTP 403); playing the next video of the song.</string>
+    <string name="series_kind_singles">Singles</string>
+    <string name="series_kind_albums">Albums</string>
+    <string name="series_kind_compilations">Compilations</string>
+    <string name="series_kind_soundtracks">Soundtracks</string>
+    <string name="series_kind_other">Other</string>
+    <string name="shuffle_options_title">Leave out of Shuffle</string>
+    <string name="shuffle_options_hint">Hold Shuffle to choose. Only Shuffle leaves these out: the page still lists them.</string>
+    <string name="shuffle_options_versions">Versions</string>
+    <string name="shuffle_options_sections">Sections</string>
+    <string name="shuffle_options_languages">Dubs</string>
+    <string name="version_kind_instrumental">Instrumentals</string>
+    <string name="version_kind_karaoke">Off vocal and karaoke</string>
+    <string name="version_kind_tv_size">TV size</string>
+    <string name="version_kind_remix">Remixes</string>
+    <string name="version_kind_live">Live</string>
 </resources>

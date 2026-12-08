@@ -2235,4 +2235,19 @@
     <string name="series_related_games">Videojuegos</string>
     <string name="series_related_anime">Anime</string>
     <string name="video_animethemes_refused">AnimeThemes no ha enviado su vídeo (HTTP 403); suena el siguiente vídeo de la canción.</string>
+    <string name="series_kind_singles">Sencillos</string>
+    <string name="series_kind_albums">Álbumes</string>
+    <string name="series_kind_compilations">Recopilatorios</string>
+    <string name="series_kind_soundtracks">Bandas sonoras</string>
+    <string name="series_kind_other">Otros</string>
+    <string name="shuffle_options_title">Excluir del aleatorio</string>
+    <string name="shuffle_options_hint">Mantén pulsado el aleatorio para elegir. Solo el aleatorio las deja fuera: la página sigue mostrándolas.</string>
+    <string name="shuffle_options_versions">Versiones</string>
+    <string name="shuffle_options_sections">Secciones</string>
+    <string name="shuffle_options_languages">Doblajes</string>
+    <string name="version_kind_instrumental">Instrumentales</string>
+    <string name="version_kind_karaoke">Off vocal y karaoke</string>
+    <string name="version_kind_tv_size">Versiones TV</string>
+    <string name="version_kind_remix">Remixes</string>
+    <string name="version_kind_live">En directo</string>
 </resources>

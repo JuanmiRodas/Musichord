@@ -37,5 +37,10 @@ fun rememberSeriesBody(viewModel: MainViewModel, browseId: String, play: (List<S
             viewModel.openDetail(SeriesCatalog.PREFIX + "$kind/$id", entry?.title ?: id, entry?.detail.orEmpty(), entry?.image, BrowseType.ARTIST)
         },
         onFocusShown = { viewModel.seriesFocusShown(browseId) },
+        onLang = { viewModel.selectSeriesLang(browseId, it) },
+        onJp = { viewModel.toggleSeriesJp(browseId, it) },
+        onCollapse = { viewModel.toggleSeriesCollapsed(browseId, it) },
+        onLoadAll = { viewModel.loadAllSeriesSections(browseId) },
+        onShuffle = { viewModel.shuffleSeries(browseId) { songs -> play(songs, 0) } },
     )
 }

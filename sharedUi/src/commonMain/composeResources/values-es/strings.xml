@@ -246,4 +246,5 @@
     <string name="power_f_oled_black">Reproductor en negro OLED</string>
     <string name="power_done">Listo</string>
     <string name="smart_shuffle_on">Aleatorio inteligente activado</string>
+    <string name="search_top_result">Resultado destacado</string>
 </resources>

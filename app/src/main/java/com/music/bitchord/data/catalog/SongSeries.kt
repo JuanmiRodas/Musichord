@@ -53,7 +53,8 @@ object SongSeries {
             val id = RemoteTagStore.bitchordIdOf(url) ?: path?.let { idOfPath(it) }
             id?.let { rec(it) } ?: path?.let { folder(it) }
         } else {
-            ytm(song.videoId)
+            // YouTube Music's copy of a catalog song: by the catalog's index, else by a page read already.
+            ytm(song.videoId) ?: CatalogSongs.recOfYtm(song.videoId)?.let { rec(it) }
         }
         // Only what was found is kept: the catalog may list the song after its next sync.
         if (tag != null) {
@@ -83,6 +84,20 @@ object SongSeries {
             slot = at?.optString("slot")?.takeIf { it.isNotBlank() },
             rec = "bc:$bare",
         )
+    }
+
+    /**
+     * The song [rec] ("bc:…") is, from your library: its path in `recs/` made the file's address.
+     * For a video of a series page whose song no tab read yet.
+     */
+    suspend fun songOfRec(rec: String): Song? = withContext(Dispatchers.IO) {
+        CatalogSongs.songOfRec(rec)?.let { return@withContext it }
+        val bare = rec.removePrefix("bc:").trim().lowercase()
+        if (bare.isEmpty()) return@withContext null
+        val path = shard("recs/${bare.first()}.json")?.optJSONObject(bare)?.optString("path")?.takeIf { it.isNotBlank() }
+            ?: return@withContext null
+        val url = SeriesCatalog.libraryFileUrl(path) ?: return@withContext null
+        WebDavConfig.songFor(url, null)
     }
 
     /** paths/<1st hex char of sha1(path)>.json: the BITCHORD_ID of the file at [path]. */

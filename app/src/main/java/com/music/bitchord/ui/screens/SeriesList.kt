@@ -1,0 +1,590 @@
+package com.music.bitchord.ui.screens
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material3.AssistChip
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import coil3.compose.AsyncImage
+import com.music.bitchord.R
+import com.music.bitchord.data.catalog.SeriesCatalog
+import com.music.bitchord.data.catalog.SeriesV3
+import com.music.bitchord.data.catalog.SeriesV3.Item
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.UiState
+import com.music.bitchord.data.model.playingRowMatcher
+import com.music.bitchord.ui.MainViewModel.SeriesView
+import com.music.bitchord.ui.components.MessageState
+import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.SongRow
+import com.music.bitchord.ui.theme.ArtworkPalette
+
+/** BitChord Audio: what a catalog v3 series page shows under its header, and what its controls do. */
+class SeriesBody(
+    val view: SeriesView,
+    val onTab: (String) -> Unit,
+    val onShow: (String?) -> Unit,
+    val onAlbum: (Item.Album) -> Unit,
+    val onVideo: (Item.Video) -> Unit,
+    /** Another page it links to: ("games", "pokemon-games"). */
+    val onRelated: (String, String) -> Unit,
+    /** The page has been taken to the song it was opened on. */
+    val onFocusShown: () -> Unit = {},
+    val onLang: (String) -> Unit = {},
+    /** A release's name tapped: its names in Japanese script, or back. */
+    val onJp: (String) -> Unit = {},
+    /** A kind of release folded or unfolded in the discography by type. */
+    val onCollapse: (String) -> Unit = {},
+    /** Every tab read, for the discography, a search or Shuffle. */
+    val onLoadAll: () -> Unit = {},
+    /** Shuffle: every song of the page, less what it is set to leave out. */
+    val onShuffle: () -> Unit = {},
+)
+
+private val GUTTER = PAGE_GUTTER
+
+/** One row of a series page's list. */
+private sealed class SRow {
+    abstract val key: String
+
+    data class Heading(val text: String, override val key: String, val kind: String? = null, val folded: Boolean = false) : SRow()
+    data class Card(
+        val id: String,
+        val title: String,
+        val titleJp: String?,
+        val line: String,
+        val cover: String?,
+        val ytmBrowseId: String?,
+        override val key: String,
+    ) : SRow()
+    data class AlbumHead(val release: SeriesV3.Release, val line: String, override val key: String) : SRow()
+    data class Song(val track: Item.Track, val number: Int?, override val key: String) : SRow()
+    data class Video(val video: Item.Video, override val key: String) : SRow()
+    data class KindChips(val kinds: List<Pair<String, String>>, override val key: String) : SRow()
+}
+
+/** The tabs whose order is that of a discography: by date, or by kind when tapped again. */
+private const val DISCOGRAPHY = "discography"
+
+/**
+ * BitChord Audio: a catalog v3 series page (SERIES_PAGES_SPEC.md §10): its names, the pages
+ * it links to, a tab per section (tapped again: albums ↔ songs, or by date ↔ by kind), chips
+ * per season or per dub language, and the tab's list — or, while the page is searched, the
+ * songs and releases of every tab that match.
+ */
+internal fun LazyListScope.seriesItems(
+    body: SeriesBody,
+    query: String,
+    palette: ArtworkPalette,
+    currentSong: Song?,
+    isPlaying: Boolean,
+    downloadedTint: Color?,
+    onSongClick: (List<Song>, Int) -> Unit,
+    onSongLongPress: (Song) -> Unit,
+    onSongSwipe: (Song) -> Unit,
+) {
+    val view = body.view
+    val page = view.page
+    val searching = query.isNotBlank()
+    if (!searching) header(body, palette)
+    val rows: List<SRow> = if (searching) searchRows(view, query) else {
+        val state = view.content[view.tab]
+        if (view.tab != DISCOGRAPHY && state !is UiState.Success) {
+            when (state) {
+                is UiState.Error -> item(key = "series-error") { MessageState(state.message) }
+                else -> item(key = "series-loading") { Loading(palette) }
+            }
+            return
+        }
+        val all = (state as? UiState.Success)?.data.orEmpty()
+        chips(body, all, palette)
+        if (view.tab == DISCOGRAPHY) discographyRows(view, all) else tabRows(view, all)
+    }
+    if (searching && rows.isEmpty()) {
+        item(key = "series-search-none") { MessageState(stringResource(R.string.nothing_matches, query)) }
+        return
+    }
+    if (!searching && view.tab == DISCOGRAPHY && page.sections.any { view.content[it.id] == null || view.content[it.id] is UiState.Loading }) {
+        item(key = "series-loading-more") { Loading(palette) }
+    }
+    val queue = rows.mapNotNull { (it as? SRow.Song)?.track?.song }
+    val isCurrentRow = playingRowMatcher(queue, currentSong)
+    itemsIndexed(rows, key = { _, r -> "series-${view.tab}-${r.key}" }) { _, row ->
+        when (row) {
+            is SRow.Heading -> HeadingRow(row, palette, onClick = row.kind?.let { k -> { body.onCollapse(k) } })
+            is SRow.KindChips -> LazyRow(
+                contentPadding = PaddingValues(horizontal = GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 6.dp, bottom = 4.dp),
+            ) {
+                items(row.kinds) { (kind, label) ->
+                    FilterChip(selected = kind !in view.collapsed, onClick = { body.onCollapse(kind) }, label = { Text(label) })
+                }
+            }
+            is SRow.Card -> AlbumCard(row, palette, jp = row.id in view.jp) {
+                body.onAlbum(Item.Album(row.id, row.title, row.line, row.cover, null, row.ytmBrowseId))
+            }
+            is SRow.AlbumHead -> AlbumHeader(
+                row, palette, jp = row.release.id in view.jp,
+                onName = { body.onJp(row.release.id) },
+                onOpen = { body.onAlbum(Item.Album(row.release.id, row.release.title, row.line, row.release.cover, null)) },
+            )
+            is SRow.Video -> InfoRow(row.video.thumb, row.video.title, row.video.subtitle, palette, Modifier, wide = true) { body.onVideo(row.video) }
+            is SRow.Song -> {
+                val t = row.track
+                val jp = t.release?.id?.let { it in view.jp } == true && t.titleJp != null
+                val name = if (jp) t.titleJp!! else t.title
+                val title = t.slot?.let { "$it · $name" } ?: name
+                val versions = if (t.versions > 0) stringResource(R.string.series_versions, t.versions + 1) else null
+                val subtitle = listOfNotNull(t.subtitle.takeIf { it.isNotBlank() }, versions).joinToString(" · ")
+                val song = t.song
+                if (song == null) {
+                    // Neither in the library nor in YouTube Music: listed, dimmed, so the list is whole.
+                    InfoRow(if (row.number == null) t.cover else null, title, subtitle, palette, Modifier.graphicsLayer { alpha = 0.42f }, onClick = null)
+                } else {
+                    val current = isCurrentRow(song)
+                    SongRow(
+                        song = song.copy(title = title, artist = subtitle),
+                        onClick = { onSongClick(queue, queue.indexOf(song).coerceAtLeast(0)) },
+                        onLongPress = { onSongLongPress(song) },
+                        onSwipeToQueue = { onSongSwipe(song) },
+                        rowBackground = Color.Transparent,
+                        trackNumber = row.number,
+                        subtitleColor = palette.onBackgroundVariant,
+                        downloadedTint = downloadedTint,
+                        isCurrent = current,
+                        isPlaying = current && isPlaying,
+                        activeTint = palette.accent,
+                        searchPlayingStyle = true,
+                        trailing = {
+                            com.music.bitchord.ui.components.LikeStar(song = song, tint = palette.accent, background = palette.background)
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+/** Where the song a page was opened on is, counted from the row under the tabs; -1 when not listed. */
+internal fun seriesFocusOffset(view: SeriesView): Int {
+    val f = view.focus ?: return -1
+    val all = (view.content[view.tab] as? UiState.Success)?.data ?: return -1
+    val rows = tabRows(view, all)
+    val at = f.rec?.let { rec -> rows.indexOfFirst { it is SRow.Song && it.track.key == rec } }?.takeIf { it >= 0 }
+        ?: f.slot?.let { slot -> rows.indexOfFirst { it is SRow.Song && it.track.slot == slot && (f.show == null || it.track.show == f.show) } }
+        ?: -1
+    if (at < 0) return -1
+    return at + if (hasChips(view, all)) 1 else 0
+}
+
+// ── The header: names, related pages, tabs, chips ────────────────────────
+
+private fun LazyListScope.header(body: SeriesBody, palette: ArtworkPalette) {
+    val view = body.view
+    val page = view.page
+    val names = (page.otherNames + listOfNotNull(page.years)).joinToString(" · ")
+    if (names.isNotBlank()) {
+        item(key = "series-names") {
+            Text(
+                names,
+                color = palette.onBackgroundVariant,
+                style = MaterialTheme.typography.bodyMedium,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(horizontal = GUTTER, vertical = 6.dp),
+            )
+        }
+    }
+    if (page.related.isNotEmpty()) {
+        item(key = "series-related") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 12.dp),
+            ) {
+                items(page.related) { (kind, id) ->
+                    val label = stringResource(if (kind == "games") R.string.series_related_games else R.string.series_related_anime)
+                    AssistChip(
+                        onClick = { body.onRelated(kind, id) },
+                        label = { Text("$label · ${SeriesCatalog.entryOf(SeriesCatalog.PREFIX + kind + "/" + id)?.title ?: id}") },
+                    )
+                }
+            }
+        }
+    }
+    val tabs = page.sections.filter { view.content[it.id] !is UiState.Error || it.id == view.tab }
+    item(key = "series-tabs") {
+        val selected = tabs.indexOfFirst { it.id == view.tab }.coerceAtLeast(0)
+        ScrollableTabRow(
+            selectedTabIndex = selected,
+            edgePadding = GUTTER,
+            containerColor = Color.Transparent,
+            contentColor = palette.onBackground,
+            modifier = Modifier.padding(top = 14.dp),
+        ) {
+            tabs.forEachIndexed { i, section ->
+                Tab(
+                    selected = i == selected,
+                    onClick = { body.onTab(section.id) },
+                    text = {
+                        Text(
+                            if (section.count > 0) "${section.title} ${section.count}" else section.title,
+                            color = if (i == selected) palette.onBackground else palette.onBackgroundVariant,
+                        )
+                    },
+                )
+            }
+        }
+    }
+}
+
+private fun hasChips(view: SeriesView, all: List<Item>): Boolean =
+    SeriesV3.languages(all).size > 1 || (view.page.shows.isNotEmpty() && all.any { it.show != null })
+
+/** A chip per dub language, or per season ("All" first). */
+private fun LazyListScope.chips(body: SeriesBody, all: List<Item>, palette: ArtworkPalette) {
+    val view = body.view
+    val langs = SeriesV3.languages(all)
+    if (langs.size > 1) {
+        val chosen = view.lang?.takeIf { it in langs } ?: SeriesV3.defaultLang(all)
+        item(key = "series-langs") {
+            LazyRow(
+                contentPadding = PaddingValues(horizontal = GUTTER),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+            ) {
+                items(langs) { l ->
+                    FilterChip(selected = l == chosen, onClick = { body.onLang(l) }, label = { Text(SeriesV3.languageLabel(l)) })
+                }
+            }
+        }
+        return
+    }
+    if (view.page.shows.isEmpty() || all.none { it.show != null }) return
+    item(key = "series-shows") {
+        LazyRow(
+            contentPadding = PaddingValues(horizontal = GUTTER),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.padding(top = 10.dp, bottom = 4.dp),
+        ) {
+            item {
+                FilterChip(selected = view.show == null, onClick = { body.onShow(null) }, label = { Text(stringResource(R.string.series_all)) })
+            }
+            items(view.page.shows) { show ->
+                FilterChip(
+                    selected = view.show == show.id,
+                    onClick = { body.onShow(show.id) },
+                    label = { Text(show.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                )
+            }
+        }
+    }
+}
+
+// ── What a tab lists ─────────────────────────────────────────────────────
+
+private fun yearOf(date: String?): String? = date?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) }
+
+/**
+ * A tab's rows. Shown as albums (a card per release, Spotify's discography) when most of its
+ * songs come on releases of several songs each, else as songs; tapping the tab again swaps.
+ * As songs, the songs of one release come under a single header with its cover.
+ */
+private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
+    val items = SeriesV3.filtered(all, view.show, view.lang)
+    val tracks = items.filterIsInstance<Item.Track>()
+    val releases = tracks.mapNotNull { it.release?.id }.distinct().size
+    val withRelease = tracks.count { it.release != null }
+    val albumsFirst = tracks.isNotEmpty() && withRelease * 10 >= tracks.size * 6 && tracks.size >= releases * 2
+    val asAlbums = releases > 0 && view.focus == null && (albumsFirst != (view.tab in view.alt))
+    val out = ArrayList<SRow>()
+    if (asAlbums) {
+        val shown = HashSet<String>()
+        items.forEachIndexed { i, item ->
+            when (item) {
+                is Item.Heading -> out += SRow.Heading(item.text, "h$i")
+                is Item.Track -> {
+                    val r = item.release
+                    if (r == null) out += SRow.Song(item, null, "s$i")
+                    else if (shown.add(r.id)) {
+                        val count = tracks.count { it.release?.id == r.id }
+                        val artist = item.subtitle.substringBefore(" · ")
+                        out += SRow.Card(r.id, r.title, r.titleJp, listOfNotNull(artist.takeIf { it.isNotBlank() }, yearOf(r.date) ?: item.year?.toString(), "$count ♪").joinToString(" · "), r.cover, null, "c$i")
+                    }
+                }
+                is Item.Album -> if (shown.add(item.id)) out += card(item, "c$i", item.subtitle)
+                is Item.Video -> out += SRow.Video(item, "v$i")
+            }
+        }
+    } else {
+        var i = 0
+        while (i < items.size) {
+            val item = items[i]
+            when (item) {
+                is Item.Heading -> { out += SRow.Heading(item.text, "h$i"); i++ }
+                is Item.Album -> { out += card(item, "c$i", item.subtitle); i++ }
+                is Item.Video -> { out += SRow.Video(item, "v$i"); i++ }
+                is Item.Track -> {
+                    val r = item.release
+                    var end = i + 1
+                    while (r != null && end < items.size && (items[end] as? Item.Track)?.release?.id == r.id) end++
+                    if (r != null && end - i >= 2) {
+                        val artist = item.subtitle.substringBefore(" · ")
+                        out += SRow.AlbumHead(r, listOfNotNull(artist.takeIf { it.isNotBlank() }, yearOf(r.date) ?: item.year?.toString()).joinToString(" · "), "a$i")
+                        for (k in i until end) out += SRow.Song(items[k] as Item.Track, k - i + 1, "s$k")
+                    } else {
+                        out += SRow.Song(item, null, "s$i")
+                    }
+                    i = end
+                }
+            }
+        }
+    }
+    // A heading with nothing under it left (its releases shown above) goes too.
+    return out.filterIndexed { k, r -> r !is SRow.Heading || (k + 1 < out.size && out[k + 1] !is SRow.Heading) }
+}
+
+private fun card(a: Item.Album, key: String, line: String) =
+    SRow.Card(a.id, a.title, a.titleJp, line, a.cover, a.ytmBrowseId, key)
+
+/** A release of the page and the kind it is listed under (a tab: "openings"; a discography group: "singles"). */
+private class Entry(val album: Item.Album, val kind: String, val date: String?)
+
+/**
+ * Everything the page has come out on — every tab's releases and the discography's own —
+ * once each, by date; tapped again, by kind (each kind a chip that folds it away).
+ */
+private fun discographyRows(view: SeriesView, own: List<Item>): List<SRow> {
+    val byId = LinkedHashMap<String, Entry>()
+    val ownAlbums = own.filterIsInstance<Item.Album>()
+    ownAlbums.forEach { a -> byId[a.id] = Entry(a, a.group ?: a.type ?: "other", a.date) }
+    for (section in view.page.sections) {
+        if (section.id == DISCOGRAPHY) continue
+        val items = (view.content[section.id] as? UiState.Success)?.data ?: continue
+        for (t in items.filterIsInstance<Item.Track>()) {
+            val r = t.release ?: continue
+            val had = byId[r.id]
+            // A release a tab lists (an opening's single) is filed under that tab, the discography's data kept.
+            if (had == null) {
+                byId[r.id] = Entry(Item.Album(r.id, r.title, "", r.cover, null, titleJp = r.titleJp, type = r.type, date = r.date), section.id, r.date ?: t.year?.toString())
+            } else if (had.kind in DISCOGRAPHY_GROUPS && section.id != "dubs") {
+                byId[r.id] = Entry(had.album, section.id, had.date ?: r.date ?: t.year?.toString())
+            }
+        }
+    }
+    val entries = byId.values.toList()
+    val label = { kind: String -> kindLabel(view, kind) }
+    fun line(e: Entry) = listOfNotNull(label(e.kind), yearOf(e.date)).joinToString(" · ")
+    val byDate = view.tab !in view.alt
+    if (byDate) {
+        return entries.sortedWith(compareBy<Entry> { it.date ?: "9999" }.thenBy { it.album.title.lowercase() })
+            .mapIndexed { i, e -> card(e.album, "d$i", line(e)) }
+    }
+    val order = view.page.sections.map { it.id } + DISCOGRAPHY_GROUPS
+    val kinds = entries.map { it.kind }.distinct().sortedBy { k -> order.indexOf(k).let { if (it < 0) Int.MAX_VALUE else it } }
+    val out = ArrayList<SRow>()
+    out += SRow.KindChips(kinds.map { it to label(it) }, "kinds")
+    for (k in kinds) {
+        val folded = k in view.collapsed
+        out += SRow.Heading(label(k), "k-$k", kind = k, folded = folded)
+        if (folded) continue
+        entries.filter { it.kind == k }.sortedBy { it.date ?: "9999" }.forEachIndexed { i, e ->
+            card(e.album, "k-$k-$i", listOfNotNull(yearOf(e.date)).joinToString()).let { out += it }
+        }
+    }
+    return out
+}
+
+private val DISCOGRAPHY_GROUPS = listOf("singles", "albums", "compilations", "soundtracks", "other")
+
+private fun kindLabel(view: SeriesView, kind: String): String =
+    view.page.sections.firstOrNull { it.id == kind }?.title ?: when (kind) {
+        "singles", "single" -> SeriesStrings.singles
+        "albums", "album" -> SeriesStrings.albums
+        "compilations", "compilation" -> SeriesStrings.compilations
+        "soundtracks", "soundtrack" -> SeriesStrings.soundtracks
+        else -> SeriesStrings.other
+    }
+
+/** Kind names read once from the resources (the lists are built outside composition). */
+internal object SeriesStrings {
+    var singles = "Singles"
+    var albums = "Albums"
+    var compilations = "Compilations"
+    var soundtracks = "Soundtracks"
+    var other = "Other"
+}
+
+/** The page searched: the songs (each once) and releases of every tab whose names match. */
+private fun searchRows(view: SeriesView, query: String): List<SRow> {
+    val q = fold(query)
+    val seen = HashSet<String>()
+    val songs = ArrayList<SRow>()
+    val cards = ArrayList<SRow>()
+    for (section in view.page.sections) {
+        val items = (view.content[section.id] as? UiState.Success)?.data ?: continue
+        items.forEachIndexed { i, item ->
+            when (item) {
+                is Item.Track -> if (listOfNotNull(item.title, item.titleJp, item.subtitle, item.release?.title, item.slot).any { q in fold(it) } && seen.add(item.key)) {
+                    songs += SRow.Song(item, null, "q-${section.id}-$i")
+                }
+                is Item.Album -> if (listOfNotNull(item.title, item.titleJp).any { q in fold(it) } && seen.add(item.id)) {
+                    cards += card(item, "q-${section.id}-$i", item.subtitle)
+                }
+                else -> Unit
+            }
+        }
+    }
+    return songs + cards
+}
+
+private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+    .replace(Regex("\\p{M}+"), "").lowercase()
+
+// ── Rows ─────────────────────────────────────────────────────────────────
+
+@Composable
+private fun Loading(palette: ArtworkPalette) {
+    Box(Modifier.fillMaxWidth().padding(32.dp), contentAlignment = Alignment.Center) {
+        CircularProgressIndicator(color = palette.accent)
+    }
+}
+
+@Composable
+private fun HeadingRow(row: SRow.Heading, palette: ArtworkPalette, onClick: (() -> Unit)?) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(start = GUTTER, end = GUTTER, top = 14.dp, bottom = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(row.text, style = MaterialTheme.typography.headlineSmall, color = palette.onBackground, modifier = Modifier.weight(1f))
+        if (onClick != null) {
+            Icon(if (row.folded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess, contentDescription = null, tint = palette.onBackgroundVariant)
+        }
+    }
+}
+
+/** A release as Spotify lists a discography: a large cover, its name and what it is under it. */
+@Composable
+private fun AlbumCard(row: SRow.Card, palette: ArtworkPalette, jp: Boolean, onClick: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = GUTTER, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Cover(row.cover, 96.dp, palette)
+        Column(Modifier.padding(start = 16.dp).weight(1f)) {
+            Text(
+                if (jp && row.titleJp != null) row.titleJp else row.title,
+                color = palette.onBackground, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            if (row.line.isNotBlank()) {
+                Spacer(Modifier.height(4.dp))
+                Text(row.line, color = palette.onBackgroundVariant, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+/**
+ * The header of a release's songs in the songs view: its cover (opens it), its name — tapped,
+ * it and its songs' names in Japanese script — and its artist and year.
+ */
+@Composable
+private fun AlbumHeader(row: SRow.AlbumHead, palette: ArtworkPalette, jp: Boolean, onName: () -> Unit, onOpen: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = GUTTER, end = GUTTER, top = 16.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.clickable(onClick = onOpen)) { Cover(row.release.cover, 64.dp, palette) }
+        Column(
+            Modifier
+                .padding(start = 14.dp)
+                .weight(1f)
+                .clickable(enabled = row.release.titleJp != null, onClick = onName),
+        ) {
+            Text(
+                if (jp && row.release.titleJp != null) row.release.titleJp else row.release.title,
+                color = palette.onBackground, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                maxLines = 2, overflow = TextOverflow.Ellipsis,
+            )
+            if (row.line.isNotBlank()) {
+                Text(row.line, color = palette.onBackgroundVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+}
+
+@Composable
+private fun Cover(url: String?, size: androidx.compose.ui.unit.Dp, palette: ArtworkPalette) {
+    Box(Modifier.size(size).clip(RoundedCornerShape(6.dp)).background(palette.elevated)) {
+        if (url != null) {
+            AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+    }
+}
+
+/** A row that isn't a song to play: a video, a missing song. */
+@Composable
+private fun InfoRow(image: String?, title: String, subtitle: String, palette: ArtworkPalette, modifier: Modifier, wide: Boolean = false, onClick: (() -> Unit)?) {
+    Row(
+        modifier
+            .fillMaxWidth()
+            .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
+            .padding(horizontal = GUTTER, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(
+            Modifier
+                .size(width = if (wide) 96.dp else 56.dp, height = if (wide) 54.dp else 56.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(palette.elevated),
+        ) {
+            if (image != null) AsyncImage(model = image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+        Column(Modifier.padding(start = 12.dp).weight(1f)) {
+            Text(title, color = palette.onBackground, style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (subtitle.isNotBlank()) {
+                Text(subtitle, color = palette.onBackgroundVariant, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            }
+        }
+    }
+    Spacer(Modifier.width(0.dp))
+}

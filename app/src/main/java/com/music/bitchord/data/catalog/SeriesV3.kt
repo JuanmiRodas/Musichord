@@ -51,11 +51,24 @@ object SeriesV3 {
         fun showTitle(id: String?): String? = shows.firstOrNull { it.id == id }?.title
     }
 
+    /** The release a song is on: its id ("rel:…"), names, cover, date and kind. */
+    data class Release(
+        val id: String,
+        val title: String,
+        /** Its name in Japanese script, when it has one. */
+        val titleJp: String?,
+        val cover: String?,
+        val date: String?,
+        val type: String?,
+    )
+
     /** What a section lists, in order. */
     sealed class Item {
         abstract val show: String?
+        /** A dub's language ("es-ES"); null for everything else. */
+        abstract val lang: String?
 
-        data class Heading(val text: String, override val show: String?) : Item()
+        data class Heading(val text: String, override val show: String?, override val lang: String? = null) : Item()
 
         data class Track(
             val key: String,
@@ -67,6 +80,13 @@ object SeriesV3 {
             val subtitle: String,
             val cover: String?,
             val versions: Int,
+            /** Its name in Japanese script, when it has one; [title] is then the Latin one. */
+            val titleJp: String? = null,
+            /** "original", "instrumental", "karaoke" (off vocal), "tv_size", "remix", "live", "localized"… */
+            val version: String? = null,
+            override val lang: String? = null,
+            val year: Int? = null,
+            val release: Release? = null,
         ) : Item()
 
         data class Album(
@@ -77,6 +97,13 @@ object SeriesV3 {
             override val show: String?,
             /** Only in YouTube Music: its album page there opens instead. */
             val ytmBrowseId: String? = null,
+            val titleJp: String? = null,
+            /** "single", "album", "compilation", "soundtrack"… */
+            val type: String? = null,
+            val date: String? = null,
+            /** The discography group it is listed under ("singles", "soundtracks"…). */
+            val group: String? = null,
+            override val lang: String? = null,
         ) : Item()
 
         data class Video(
@@ -86,6 +113,7 @@ object SeriesV3 {
             val rec: String?,
             override val show: String?,
             val thumb: String?,
+            override val lang: String? = null,
         ) : Item()
     }
 
@@ -187,18 +215,16 @@ object SeriesV3 {
         val library = LibraryJoin()
         val out = ArrayList<Item>()
         var read = 0
-        var lastLang: String? = null
         var lastShow: String? = null
         for (file in section.files) {
             val o = CatalogStore.json(file) ?: continue
             read++
             runCatching {
-                // A dub's parts: one heading per language.
-                o.optString("lang").takeIf { it.isNotBlank() && it != lastLang }?.let { l ->
-                    lastLang = l
-                    out += Item.Heading(languageName(l), null)
-                }
+                // A dub's parts: each item carries its language, chosen with the chips above the list.
+                val lang = o.optString("lang").takeIf { it.isNotBlank() }
+                val from = out.size
                 parse(page, o, out, library, lastShow).also { lastShow = it }
+                if (lang != null) for (i in from until out.size) out[i] = out[i].withLang(lang)
             }.onFailure { TrackLog.w(TAG, "series page ${page.id}: $file unreadable (${it.message})") }
         }
         if (read == 0) return null
@@ -206,6 +232,13 @@ object SeriesV3 {
         val playable = out.count { it is Item.Track && it.song != null }
         TrackLog.d(TAG, "series page ${page.id}: ${section.id} — $read of ${section.files.size} files, $tracks songs ($playable to play, ${library.byTag} joined by BITCHORD_ID, ${library.byPath} by path, ${library.byAddress} by address)")
         return out
+    }
+
+    private fun Item.withLang(l: String): Item = when (this) {
+        is Item.Heading -> copy(lang = l)
+        is Item.Track -> copy(lang = l)
+        is Item.Album -> copy(lang = l)
+        is Item.Video -> copy(lang = l)
     }
 
     /** Returns the last show it listed, so the next part doesn't repeat its heading. */
@@ -234,11 +267,16 @@ object SeriesV3 {
             val show = g.optString("show").takeIf { it.isNotBlank() }
                 ?: g.optString("id").removePrefix("animethemes-").takeIf { g.optString("id").startsWith("animethemes-") }
             heading?.let { out += Item.Heading(if (g.optString("id").startsWith("animethemes-")) "AnimeThemes · " + (page.showTitle(show) ?: show) else it, show) }
-            g.optJSONArray("songs").objects().forEach { s ->
+            // Songs gathered from several releases (a dub's movie songs) in the order they came out;
+            // an album's own tracks keep the album's order.
+            val songs = g.optJSONArray("songs").objects()
+            val oneRelease = g.optJSONObject("release")?.optString("id")?.isNotBlank() == true ||
+                songs.mapNotNull { it.optJSONObject("release")?.optString("id")?.takeIf { id -> id.isNotBlank() } }.distinct().size == 1
+            (if (oneRelease) songs else songs.sortedBy { yearOf(it) ?: Int.MAX_VALUE }).forEach { s ->
                 val built = build(s, library)
                 out += track(s, built?.second, null, show, emptyList(), 0)
             }
-            g.optJSONArray("items").objects().forEach { item -> out += itemOf(page, item, show) }
+            g.optJSONArray("items").objects().forEach { item -> out += itemOf(page, item, show, g.optString("id").takeIf { it.isNotBlank() }) }
         }
         o.optJSONArray("items").objects().forEach { item -> out += itemOf(page, item, null) }
         o.optJSONArray("tracks").objects().forEach { s ->
@@ -248,7 +286,7 @@ object SeriesV3 {
         return shown
     }
 
-    private fun itemOf(page: Page, item: JSONObject, groupShow: String?): Item {
+    private fun itemOf(page: Page, item: JSONObject, groupShow: String?, group: String? = null): Item {
         val show = item.optString("show").takeIf { it.isNotBlank() } ?: groupShow
         val ref = item.optString("ref")
         if (ref.isNotBlank()) {
@@ -273,17 +311,31 @@ object SeriesV3 {
             if (item.optString("availability") == "ytm_only") "YouTube Music" else null,
         ).joinToString(" · ")
         val ytmOnly = item.optString("availability") == "ytm_only"
+        val (latin, native) = names(item.optJSONObject("names"), item.optString("title").ifBlank { id })
         return Item.Album(
-            id, item.optString("title").ifBlank { id }, subtitle, SeriesCatalog.anyUrl(item.optString("cover").takeIf { it.isNotBlank() }), show,
+            id, latin, subtitle, SeriesCatalog.anyUrl(item.optString("cover").takeIf { it.isNotBlank() }), show,
             ytmBrowseId = item.optString("ytmBrowseId").takeIf { ytmOnly && it.startsWith("MPRE") },
+            titleJp = native,
+            type = item.optString("type").takeIf { it.isNotBlank() },
+            date = item.optString("date").takeIf { it.isNotBlank() },
+            group = group,
         )
     }
 
     private fun track(o: JSONObject, song: Song?, slot: String?, show: String?, extra: List<String>, versions: Int): Item.Track {
-        val title = titleOf(o)
-        val artist = artistOf(o)
-        val subtitle = (listOf(artist) + extra + listOfNotNull(o.optString("version").takeIf { it.isNotBlank() && it != "original" }?.replace('_', ' ')))
+        val (title, titleJp) = names(o.optJSONObject("names"), titleOf(o))
+        val artist = o.optJSONArray("artists").objects().mapNotNull { a ->
+            val name = a.optString("name").takeIf { it.isNotBlank() }?.let { latinOf(it) } ?: return@mapNotNull null
+            a.optString("character").takeIf { it.isNotBlank() && it != "null" }?.let { "$name (${latinOf(it)})" } ?: name
+        }.joinToString(", ")
+        val version = o.optString("version").takeIf { it.isNotBlank() && it != "null" }
+        val subtitle = (listOf(artist) + extra.map(::latinOf) + listOfNotNull(version?.takeIf { it != "original" && it != "localized" }?.replace('_', ' ')))
             .filter { it.isNotBlank() }.joinToString(" · ")
+        val rel = o.optJSONObject("release")?.let { r ->
+            val id = r.optString("id").takeIf { it.isNotBlank() } ?: return@let null
+            val (rt, rj) = names(null, r.optString("title").ifBlank { id })
+            Release(id, rt, rj, SeriesCatalog.anyUrl(r.optString("cover").takeIf { it.isNotBlank() }), r.optString("date").takeIf { it.isNotBlank() }, r.optString("type").takeIf { it.isNotBlank() })
+        }
         return Item.Track(
             key = o.optString("rec").ifBlank { title + artist },
             slot = slot,
@@ -293,17 +345,65 @@ object SeriesV3 {
             subtitle = subtitle,
             cover = song?.thumbnailUrl ?: coverOf(o),
             versions = versions,
+            titleJp = titleJp,
+            version = version,
+            year = yearOf(o),
+            release = rel,
         )
     }
+
+    private fun yearOf(o: JSONObject): Int? =
+        o.optInt("year", 0).takeIf { it > 0 } ?: o.optJSONObject("release")?.optString("date")?.take(4)?.toIntOrNull()
+
+    /**
+     * A name as shown and its Japanese one: "Mezase Pokémon Master (めざせポケモンマスター)" →
+     * ("Mezase Pokémon Master", "めざせポケモンマスター"). The native name in brackets is left out
+     * of what is shown; tapping an album's name shows it instead.
+     */
+    fun names(n: JSONObject?, fallback: String): Pair<String, String?> {
+        val canonical = n?.optString("canonical")?.takeIf { it.isNotBlank() } ?: fallback
+        val jp = n?.optString("jp")?.takeIf { it.isNotBlank() && it != "null" }
+        val latin = latinOf(canonical)
+        val native = jp ?: nativeOf(canonical)
+        return latin to native?.takeIf { it != latin }
+    }
+
+    /** [s] without a bracketed name in Japanese (or Chinese, Korean) script. */
+    fun latinOf(s: String): String {
+        val out = s.replace(Regex("\\s*[(（]([^()（）]*)[)）]")) { m ->
+            if (m.groupValues[1].any { Character.UnicodeScript.of(it.code) in NATIVE }) "" else m.value
+        }.trim()
+        return out.ifBlank { s }
+    }
+
+    private fun nativeOf(s: String): String? = Regex("[(（]([^()（）]*)[)）]").findAll(s).map { it.groupValues[1] }
+        .lastOrNull { inner -> inner.any { Character.UnicodeScript.of(it.code) in NATIVE } }
+        ?: s.takeIf { t -> t.any { Character.UnicodeScript.of(it.code) in NATIVE } && t.none { it in 'A'..'z' } }
 
     /**
      * [items] for one season ([show]; null: all of them). A section whose items have no season
      * (dubs, character songs) is shown whole whatever is chosen.
      */
-    fun filtered(items: List<Item>, show: String?): List<Item> {
-        if (show == null || items.none { it.show != null }) return items
-        return items.filter { it.show == show }
+    fun filtered(items: List<Item>, show: String?, lang: String? = null): List<Item> {
+        val byLang = if (items.any { it.lang != null }) {
+            val l = lang?.takeIf { w -> items.any { it.lang == w } } ?: defaultLang(items)
+            items.filter { it.lang == null || it.lang == l }
+        } else items
+        if (show == null || byLang.none { it.show != null }) return byLang
+        return byLang.filter { it.show == show }
     }
+
+    /** The languages a section's items come in, in order. */
+    fun languages(items: List<Item>): List<String> = items.mapNotNull { it.lang }.distinct()
+
+    /** The language a dub section opens on: the phone's, else the first. */
+    fun defaultLang(items: List<Item>): String? {
+        val langs = languages(items)
+        val mine = Locale.getDefault().language
+        return langs.firstOrNull { it.substringBefore('-') == mine } ?: langs.firstOrNull()
+    }
+
+    fun languageLabel(code: String): String = languageName(code)
 
     // ── Albums ─────────────────────────────────────────────────────────────
 
@@ -350,7 +450,7 @@ object SeriesV3 {
         } ?: return null
         CatalogSongs.put(rec, song, o.optString("work").takeIf { it.isNotBlank() }, o.optJSONArray("videos").objects().mapNotNull { v ->
             VideoRef.decode(v.optString("ref"))?.let(::playable)
-        })
+        }, o.optString("version").takeIf { it.isNotBlank() && it != "null" }, ytm?.optString("videoId")?.takeIf { it.length == 11 })
         return rec to song
     }
 
@@ -443,17 +543,27 @@ object SeriesV3 {
 object CatalogSongs {
     private const val MAX = 5000
 
-    private class Info(val rec: String, val work: String?, val videos: List<VideoRef>)
+    private class Info(val rec: String, val work: String?, val videos: List<VideoRef>, val version: String?)
 
     private val byId = ConcurrentHashMap<String, Info>()
     private val byRec = ConcurrentHashMap<String, Song>()
     private val versionsById = ConcurrentHashMap<String, List<Song>>()
+    /** YouTube Music's id of a catalog song → its rec, for a copy of it liked or played from there. */
+    private val recByYtm = ConcurrentHashMap<String, String>()
 
-    fun put(rec: String, song: Song, work: String?, videos: List<VideoRef>) {
-        if (byId.size > MAX) { byId.clear(); byRec.clear(); versionsById.clear() }
-        byId[song.videoId] = Info(rec, work, videos)
+    fun put(rec: String, song: Song, work: String?, videos: List<VideoRef>, version: String? = null, ytmId: String? = null) {
+        if (byId.size > MAX) { byId.clear(); byRec.clear(); versionsById.clear(); recByYtm.clear() }
+        val info = Info(rec, work, videos, version)
+        byId[song.videoId] = info
         byRec[rec] = song
+        if (ytmId != null) { recByYtm[ytmId] = rec; byId.putIfAbsent(ytmId, info) }
     }
+
+    /** The catalog's version of [mediaId] ("instrumental", "karaoke"…), when it is a catalog song. */
+    fun versionOf(mediaId: String): String? = byId[mediaId]?.version
+
+    /** The rec of the catalog song YouTube Music lists as [videoId]. */
+    fun recOfYtm(videoId: String): String? = recByYtm[videoId]
 
     /** The versions of one opening or ending (the original, TV size, karaoke…), for each of them. */
     fun versions(list: List<Song>) {

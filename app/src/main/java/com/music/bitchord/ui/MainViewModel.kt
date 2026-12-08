@@ -4260,6 +4260,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val content: Map<String, UiState<List<com.music.bitchord.data.catalog.SeriesV3.Item>>>,
         /** The song the page was opened on (from the player's series button), until a tab or season is chosen. */
         val focus: SeriesFocus? = null,
+        /** Tabs tapped again: shown the other way (albums ↔ songs; discography by date ↔ by type). */
+        val alt: Set<String> = emptySet(),
+        /** The dub language chosen; null for the phone's. */
+        val lang: String? = null,
+        /** Releases whose names are shown in Japanese script (their name tapped). */
+        val jp: Set<String> = emptySet(),
+        /** Kinds of release folded away in the discography by type. */
+        val collapsed: Set<String> = emptySet(),
     ) {
         /** Where [focus] is in [visible]: its row by `rec`, else by its slot (OP1) in its season; -1 when not there. */
         val focusIndex: Int
@@ -4273,7 +4281,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         /** What the chosen tab lists for the chosen season. */
         val visible: List<com.music.bitchord.data.catalog.SeriesV3.Item>
             get() = (content[tab] as? UiState.Success)?.data
-                ?.let { com.music.bitchord.data.catalog.SeriesV3.filtered(it, show) }.orEmpty()
+                ?.let { com.music.bitchord.data.catalog.SeriesV3.filtered(it, show, lang) }.orEmpty()
     }
 
     /** BitChord Audio: a song to open a series page on — its `rec`, slot and season. */
@@ -4337,8 +4345,89 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** BitChord Audio: a tab of a catalog v3 page chosen; its files read the first time. */
     fun selectSeriesTab(browseId: String, tab: String) {
         val view = _seriesViews.value[browseId] ?: return
+        // The tab shown tapped again: shown the other way.
+        if (view.tab == tab) {
+            updateSeriesView(browseId) { it.copy(alt = if (tab in it.alt) it.alt - tab else it.alt + tab, focus = null) }
+            return
+        }
         updateSeriesView(browseId) { it.copy(tab = tab, focus = null) }
         if (view.content[tab] == null) loadSeriesSection(browseId, tab)
+        // The discography lists every release of the page: every tab is read for it.
+        if (tab == "discography") loadAllSeriesSections(browseId)
+    }
+
+    /** BitChord Audio: every tab of a series page read (for its discography, search and shuffle). */
+    fun loadAllSeriesSections(browseId: String) {
+        val view = _seriesViews.value[browseId] ?: return
+        view.page.sections.filter { view.content[it.id] == null }.forEach { loadSeriesSection(browseId, it.id) }
+    }
+
+    private suspend fun awaitAllSeriesSections(browseId: String) {
+        loadAllSeriesSections(browseId)
+        withTimeoutOrNull(30_000) {
+            _seriesViews.first { v ->
+                val view = v[browseId] ?: return@first true
+                view.page.sections.all { s -> view.content[s.id].let { it != null && it !is UiState.Loading } }
+            }
+        }
+    }
+
+    fun selectSeriesLang(browseId: String, lang: String) = updateSeriesView(browseId) { it.copy(lang = lang, focus = null) }
+
+    /** BitChord Audio: a release's name tapped: it and its songs shown in Japanese script, or back. */
+    fun toggleSeriesJp(browseId: String, releaseId: String) =
+        updateSeriesView(browseId) { it.copy(jp = if (releaseId in it.jp) it.jp - releaseId else it.jp + releaseId) }
+
+    fun toggleSeriesCollapsed(browseId: String, kind: String) =
+        updateSeriesView(browseId) { it.copy(collapsed = if (kind in it.collapsed) it.collapsed - kind else it.collapsed + kind) }
+
+    // ── BitChord Audio: what Shuffle leaves out, per artist or series page ──
+
+    private val shufflePrefs by lazy { getApplication<android.app.Application>().getSharedPreferences("bitchord_shuffle_exclusions", android.content.Context.MODE_PRIVATE) }
+    private val _shuffleExclusions = kotlinx.coroutines.flow.MutableStateFlow<Map<String, Set<String>>>(emptyMap())
+    val shuffleExclusions: kotlinx.coroutines.flow.StateFlow<Map<String, Set<String>>> = _shuffleExclusions
+
+    /** What Shuffle leaves out on the page [browseId]: "v:instrumental", "s:soundtracks", "l:en"… */
+    fun shuffleExclusionsOf(browseId: String): Set<String> =
+        _shuffleExclusions.value[browseId] ?: shufflePrefs.getStringSet(browseId, null).orEmpty().toSet().also {
+            _shuffleExclusions.value = _shuffleExclusions.value + (browseId to it)
+        }
+
+    fun setShuffleExclusions(browseId: String, keys: Set<String>) {
+        shufflePrefs.edit().putStringSet(browseId, keys).apply()
+        _shuffleExclusions.value = _shuffleExclusions.value + (browseId to keys)
+    }
+
+    /** [songs] without what Shuffle is set to leave out on [browseId] (versions only: an artist page). */
+    fun forShuffle(browseId: String, songs: List<Song>): List<Song> {
+        val out = shuffleExclusionsOf(browseId)
+        if (out.isEmpty()) return songs
+        return songs.filter { s -> com.music.bitchord.data.ShuffleFilter.versionOf(s)?.let { "v:$it" !in out } ?: true }
+            .ifEmpty { songs }
+    }
+
+    /**
+     * BitChord Audio: Shuffle on a series page: every song of every tab (each read as needed),
+     * less the versions, tabs and languages it is set to leave out, in a random order.
+     */
+    fun shuffleSeries(browseId: String, play: (List<Song>) -> Unit) {
+        viewModelScope.launch {
+            awaitAllSeriesSections(browseId)
+            val view = _seriesViews.value[browseId] ?: return@launch
+            val out = shuffleExclusionsOf(browseId)
+            val songs = view.page.sections.flatMap { section ->
+                if ("s:${section.id}" in out) return@flatMap emptyList<Song>()
+                (view.content[section.id] as? UiState.Success)?.data.orEmpty()
+                    .filterIsInstance<com.music.bitchord.data.catalog.SeriesV3.Item.Track>()
+                    .filter { t ->
+                        val v = t.version ?: t.song?.let { com.music.bitchord.data.ShuffleFilter.versionOf(it) }
+                        (v == null || "v:${com.music.bitchord.data.ShuffleFilter.categoryOf(v)}" !in out) &&
+                            (t.lang == null || "l:${t.lang}" !in out)
+                    }
+                    .mapNotNull { it.song }
+            }.distinctBy { it.videoId }
+            if (songs.isNotEmpty()) play(songs.shuffled())
+        }
     }
 
     /** BitChord Audio: a season of a catalog v3 page chosen (null: all of them). */
@@ -4384,6 +4473,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             val rec = item.rec
             var song = rec?.let { com.music.bitchord.data.catalog.CatalogSongs.songOfRec(it) }
+                ?: rec?.let { runCatching { com.music.bitchord.data.catalog.SongSeries.songOfRec(it) }.getOrNull() }
             if (song == null && rec != null) {
                 for (id in listOf("openings", "endings", "movies", "inserts", "characters", "dubs")) {
                     if (view.content[id] is UiState.Success) continue
@@ -4397,6 +4487,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
             val ref = com.music.bitchord.data.video.VideoRef.decode(item.ref)?.let { com.music.bitchord.data.catalog.SeriesV3.playable(it) }
+            // A video of yours in pCloud with no song of its own: its sound is the song.
+            if (song == null && ref?.site == com.music.bitchord.data.video.VideoRef.Site.PCLOUD) {
+                song = com.music.bitchord.data.webdav.WebDavConfig.songFor(ref.id, view.page.title).copy(title = item.title)
+            }
+            if (song == null) com.music.bitchord.data.TrackLog.w("BitChord", "series page ${view.page.id}: video '${item.title}' (${item.rec ?: "no rec"}) has no song to play with")
             val found = song
             if (found == null || ref == null) {
                 android.widget.Toast.makeText(getApplication(), text(R.string.series_video_no_song), android.widget.Toast.LENGTH_SHORT).show()

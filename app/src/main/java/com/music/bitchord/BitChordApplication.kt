@@ -375,7 +375,17 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                 // decode without this. See ArtistSignatureRepository.
                 add(SvgDecoder.Factory())
                 // Wikimedia 403s Coil's default client; see [coilHttpClient].
-                add(OkHttpNetworkFetcherFactory(callFactory = { coilHttpClient }))
+                // BitChord Audio: covers on the WebDAV server go through Http.client, whose
+                // interceptor answers through pCloud's API when its WebDAV fails — on Coil's
+                // own client a series page's covers and header failed until opened again.
+                add(OkHttpNetworkFetcherFactory(callFactory = {
+                    okhttp3.Call.Factory { request ->
+                        val host = request.url.host
+                        if (com.music.bitchord.data.webdav.WebDavAuth.shouldAuthorize(host) ||
+                            com.music.bitchord.data.webdav.PcloudApiBridge.isPcloudHost(host)
+                        ) com.music.bitchord.data.Http.client.newCall(request) else coilHttpClient.newCall(request)
+                    }
+                }))
             }
             .memoryCache {
                 MemoryCache.Builder()
