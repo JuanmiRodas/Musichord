@@ -65,7 +65,7 @@ object CatalogStore {
             if (!force && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return@withLock
             val root = SeriesCatalog.rootUrl() ?: return@withLock
             checkedAt = System.currentTimeMillis()
-            val text = read(root + "manifest.json") ?: return@withLock
+            val text = read(root + "manifest.json") ?: run { diagnose(root); return@withLock }
             val before = files
             if (!readManifest(text)) {
                 TrackLog.w(TAG, "series catalog v3: manifest.json isn't readable (${text.length} chars, starts '${text.take(40).replace('\n', ' ')}')")
@@ -135,6 +135,34 @@ object CatalogStore {
         WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, MAX_BYTES)
             .onFailure { TrackLog.w(TAG, "series catalog v3: reading $url failed: ${it.javaClass.simpleName} ${it.message}") }
             .getOrNull()?.takeIf { it.isNotBlank() }
+
+    @Volatile private var diagnosed = false
+
+    /**
+     * BitChord Audio: the manifest couldn't be read — what WebDAV shows on the way to it (the
+     * drive's top, Biblioteca, .bitchord-library), once per run, so the log says where the
+     * path stops matching what pCloud has.
+     */
+    private suspend fun diagnose(root: String) {
+        if (diagnosed) return
+        diagnosed = true
+        val user = AppSettings.webdavUsername.value
+        val pass = AppSettings.webdavPassword.value
+        val top = root.substringBefore("/Biblioteca/") + "/"
+        for (dir in listOf(top, "${top}Biblioteca/", "${top}Biblioteca/.bitchord-library/", root)) {
+            val folders = WebDavClient.listFolders(dir, user, pass)
+            val files = WebDavClient.listFiles(dir, user, pass)
+            val f = folders.getOrNull()
+            val shown = f?.map { it.displayName }?.let { names ->
+                val dots = names.filter { it.startsWith(".") }
+                val wanted = names.filter { it.equals("Biblioteca", true) || it.equals(".bitchord-library", true) || it.equals("catalog", true) }
+                "${names.size} folders (dot ones: ${dots.joinToString().ifEmpty { "none" }}; looked for: ${wanted.joinToString().ifEmpty { "none" }})"
+            } ?: "folders: ${folders.exceptionOrNull()?.message}"
+            val fileNote = files.getOrNull()?.let { list -> "${list.size} files${list.take(4).joinToString(prefix = " (", postfix = ")") { it.displayName }.takeIf { list.isNotEmpty() }.orEmpty()}" }
+                ?: "files: ${files.exceptionOrNull()?.message}"
+            TrackLog.w(TAG, "series catalog v3: WebDAV at $dir → $shown · $fileNote")
+        }
+    }
 
     private fun readManifest(text: String): Boolean {
         val o = runCatching { JSONObject(text) }.getOrNull() ?: return false
