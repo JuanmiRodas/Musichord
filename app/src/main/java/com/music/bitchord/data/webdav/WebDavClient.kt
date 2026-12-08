@@ -53,6 +53,17 @@ object WebDavClient {
 </d:propfind>
 """.trimIndent().toRequestBody("application/xml; charset=utf-8".toMediaType())
 
+    /**
+     * BitChord Audio: why pCloud's API couldn't answer in WebDAV's place (a refused sign-in,
+     * a code pCloud emailed, a stale session), added to a failed pCloud request's error —
+     * else every failure read as a bare 404, as if the file weren't there.
+     */
+    private fun bridgeNote(response: okhttp3.Response): String {
+        val bridge = com.music.bitchord.data.webdav.PcloudApiBridge
+        if (!bridge.isPcloudHost(response.request.url.host)) return ""
+        return bridge.lastError?.let { " · pCloud API: $it" } ?: ""
+    }
+
     suspend fun testConnection(url: String, username: String, password: String): Result<Unit> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -154,7 +165,7 @@ object WebDavClient {
                 val builder = Request.Builder().url(fileUrl).header("Range", "bytes=0-${bytes - 1}")
                 WebDavConfig.basicAuthHeader(username, password)?.let { builder.header("Authorization", it) }
                 Http.client.newCall(builder.build()).execute().use { response ->
-                    if (response.code !in 200..299) throw WebDavException("Read failed with ${response.code}")
+                    if (response.code !in 200..299) throw WebDavException("Read failed with ${response.code}" + bridgeNote(response))
                     val body = response.body ?: throw WebDavException("Empty response")
                     val out = java.io.ByteArrayOutputStream(bytes)
                     val source = body.byteStream()
@@ -177,7 +188,7 @@ object WebDavClient {
                 WebDavConfig.basicAuthHeader(username, password)?.let { builder.header("Authorization", it) }
                 Http.client.newCall(builder.build()).execute().use { response ->
                     // 206 only: a server ignoring Range would send the whole file from byte 0.
-                    if (response.code != 206) throw WebDavException("Range read failed with ${response.code}")
+                    if (response.code != 206) throw WebDavException("Range read failed with ${response.code}" + bridgeNote(response))
                     val body = response.body ?: throw WebDavException("Empty response")
                     val out = java.io.ByteArrayOutputStream(bytes)
                     val source = body.byteStream()
@@ -303,7 +314,7 @@ object WebDavClient {
                 val builder = Request.Builder().url(fileUrl)
                 WebDavConfig.basicAuthHeader(username, password)?.let { builder.header("Authorization", it) }
                 Http.client.newCall(builder.build()).execute().use { response ->
-                    if (response.code !in 200..299) throw WebDavException("Download failed with ${response.code}")
+                    if (response.code !in 200..299) throw WebDavException("Download failed with ${response.code}" + bridgeNote(response))
                     val body = response.body ?: throw WebDavException("Empty response")
                     into.outputStream().use { out -> body.byteStream().copyTo(out, 64 * 1024) }
                 }
@@ -360,7 +371,7 @@ object WebDavClient {
             val request = propfindRequest(dirUrl, depth = "1", username, password)
             Http.client.newCall(request).execute().use { response ->
                 if (response.code != 207 && response.code !in 200..299) {
-                    throw WebDavException("Listing failed with ${response.code}")
+                    throw WebDavException("Listing failed with ${response.code}" + bridgeNote(response))
                 }
                 val body = response.body?.string().orEmpty()
                 if (body.isBlank()) return@runCatching emptyList()
