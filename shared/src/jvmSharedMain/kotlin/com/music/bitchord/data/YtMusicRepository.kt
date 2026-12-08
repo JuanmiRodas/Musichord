@@ -476,6 +476,19 @@ object YtMusicRepository {
     }
 
     /**
+     * BitChord Audio: the song release YouTube pairs with [song] when [song] is a music video,
+     * whatever its own flag says — rows of a radio often come without it ("You've Got the
+     * Love", Florence + The Machine's video, played as a suggestion). Null when it is a song
+     * already, or YouTube pairs nothing with it.
+     */
+    suspend fun songReleaseOf(song: Song): Song? {
+        audioVersionCache[song.videoId]?.let { return it.takeIf { a -> a.videoId != song.videoId && !a.isVideo } }
+        val audio = officialVersion(song, wantAudio = true)?.takeIf { it.videoId != song.videoId && !it.isVideo } ?: return null
+        audioVersionCache[song.videoId] = audio
+        return audio
+    }
+
+    /**
      * The inverse of [resolveAudio]: finds the video/music-video version of an
      * audio-only track, used when switching back from audio to video.
      * Resolves an audio-only track to its video version.

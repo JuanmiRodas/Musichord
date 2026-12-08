@@ -337,13 +337,21 @@ object SmartShuffle {
                 // suggested at all.
                 val likedNames = nameKeysOf(LikedMusicCache.likedSongs.value + LocalLikes.liked.value.values +
                     queue.mapNotNull { runCatching { it.toSong() }.getOrNull() })
-                // Every suggested video is looked up (one at a time, a short pause between —
-                // they are YouTube Music requests); one with no song release is not offered.
-                // Capped before, the videos past the cap went into the queue as videos.
+                // Every suggestion is checked with YouTube for the song release it pairs with
+                // (one at a time, a short pause between — they are requests): a video, flagged
+                // or not ("You've Got the Love" came as a plain row), is offered as its song. A
+                // title saying "video" with no pairing is looked up by name; with no song
+                // release at all it is not offered. This runs while the list's own songs play,
+                // before any suggestion reaches the queue.
                 var noSong = 0
                 val songs = out.distinctBy { it.videoId }.mapNotNull { s ->
-                    if (!com.music.bitchord.data.SongVersions.looksLikeVideo(s)) return@mapNotNull s
                     kotlinx.coroutines.delay(VIDEO_LOOKUP_PAUSE_MS)
+                    val paired = runCatching { YtMusicRepository.songReleaseOf(s) }.getOrNull()
+                    if (paired != null) {
+                        TrackLog.d(TAG, "suggestion '${s.title}' (a video) offered as its song '${paired.title}'", about = s.videoId)
+                        return@mapNotNull paired.copy(isVideoOrigin = true)
+                    }
+                    if (!s.isVideo && !com.music.bitchord.data.SongVersions.looksLikeVideo(s)) return@mapNotNull s
                     songVersionOf(s)?.also {
                         TrackLog.d(TAG, "suggestion '${s.title}' (a video) offered as its song '${it.title}'", about = s.videoId)
                     } ?: run { noSong++; null }

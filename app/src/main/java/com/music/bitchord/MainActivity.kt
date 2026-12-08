@@ -1321,7 +1321,12 @@ private fun BitChordApp(
         // A YouTube song liked itself needs nothing; another upload of a liked one does.
         if (isYouTube && viewModel.likeStatuses.value[song.videoId] != null) return@LaunchedEffect
         com.music.bitchord.data.LocalLikes.saw(song)
-        if (com.music.bitchord.data.LocalLikes.youTubeOf(song.videoId) != null) return@LaunchedEffect
+        // BitChord Audio: linked already — enough when that song is liked. A file standing in
+        // for another release's copy (the extended album's, say: "Day and Night (Continued)")
+        // still looks for the liked copy of the same recording, or its heart showed empty
+        // though the song is in Liked Music from the first release.
+        val linked = com.music.bitchord.data.LocalLikes.youTubeOf(song.videoId)
+        if (linked != null && viewModel.likeStatuses.value[linked] == com.music.bitchord.data.model.LikeStatus.LIKE) return@LaunchedEffect
         // In a Liked Music queue the copy stands for a liked song by
         // definition: found leniently. Anywhere else, only the same recording.
         val inLiked = song.playbackSourceId in com.music.bitchord.data.LikedMusicCache.IDS
@@ -1330,9 +1335,12 @@ private fun BitChordApp(
                 if (inLiked) com.music.bitchord.data.sources.SourceMap.likedSongInQueue(song)
                 else com.music.bitchord.data.sources.SourceMap.likedSongFor(song)
             }.getOrNull()
-        }?.takeIf { it.videoId != song.videoId }?.let {
+        }?.takeIf { it.videoId != song.videoId && it.videoId != linked }?.let {
             if (isYouTube) com.music.bitchord.data.LocalLikes.alias(song.videoId, it.videoId)
             else com.music.bitchord.data.LocalLikes.link(song, it)
+            // The release it was linked to is the same recording too.
+            linked?.let { other -> com.music.bitchord.data.LocalLikes.alias(other, it.videoId) }
+            com.music.bitchord.data.TrackLog.d("BitChord", "heart: '${song.title}' is liked as ${it.videoId} ('${it.albumName ?: it.title}')", about = song.videoId)
         }
     }
     val editedLyricsVersion by com.music.bitchord.data.lyrics.EditedLyrics.version.collectAsStateWithLifecycle()
