@@ -88,37 +88,72 @@ object AppUpdateChecker {
     suspend fun check() = withContext(Dispatchers.IO) {
         lastCheckAt = System.currentTimeMillis()
         runCatching {
-            val request = Request.Builder().url(LATEST_RELEASE_URL)
-                .header("Accept", "application/vnd.github+json")
-                .header("User-Agent", "BitChordAudio-updater")
-                .build()
-            val body = Http.client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    TrackLog.w("BitChord", "update check: GitHub answered HTTP ${response.code}")
-                    null
-                } else response.body?.string()
-            } ?: return@runCatching
-            val release = json.parseToJsonElement(body) as? JsonObject ?: return@runCatching
-            val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@runCatching
-            val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@runCatching
-            val apkUrl = apkAssetUrl(release)
-            val notes = release["body"]?.jsonPrimitive?.contentOrNull
-            val latest = tag.removePrefix("v")
+            // BitChord Audio: GitHub's API allows 60 calls an hour per address without an
+            // account, shared by every device behind the same router. When it says no, the
+            // release is read from github.com's own pages, which that limit doesn't touch.
+            val release = fromApi() ?: fromWebPage() ?: return@runCatching
+            val latest = release.tag.removePrefix("v")
+            val apkUrl = apkAssetUrl(release.assets)
             TrackLog.d(
                 "BitChord",
-                "update check: latest $latest, this ${BuildConfig.VERSION_NAME} (${BuildConfig.UPDATE_APK_PREFIX}) · apk ${apkUrl?.substringAfterLast('/') ?: "none"}",
+                "update check (${release.source}): latest $latest, this ${BuildConfig.VERSION_NAME} (${BuildConfig.UPDATE_APK_PREFIX}) · apk ${apkUrl?.substringAfterLast('/') ?: "none"}",
             )
             if (isNewer(latest, BuildConfig.VERSION_NAME)) {
-                val assets = assetUrls(release)
                 val apkName = apkUrl?.substringAfterLast('/')
                 val patchUrl = apkName?.let { name ->
-                    assets["${name.removeSuffix(".apk")}-from-v${BuildConfig.VERSION_NAME}.bspatch"]
+                    release.assets["${name.removeSuffix(".apk")}-from-v${BuildConfig.VERSION_NAME}.bspatch"]
                 }
-                val shaUrl = apkName?.let { assets["$it.sha256"] }
-                _available.value = UpdateInfo(latest, url, apkUrl, notes, patchUrl, shaUrl)
+                val shaUrl = apkName?.let { release.assets["$it.sha256"] }
+                _available.value = UpdateInfo(latest, release.pageUrl, apkUrl, release.notes, patchUrl, shaUrl)
             }
         }.onFailure { TrackLog.w("BitChord", "update check failed: ${it.message}") }
     }
+
+    /** BitChord Audio: a release as read from the API or from its web page: its files by name. */
+    private class Release(val tag: String, val pageUrl: String, val notes: String?, val assets: Map<String, String>, val source: String)
+
+    private fun fromApi(): Release? = runCatching {
+        val request = Request.Builder().url(LATEST_RELEASE_URL)
+            .header("Accept", "application/vnd.github+json")
+            .header("User-Agent", "BitChordAudio-updater")
+            .build()
+        val body = Http.client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                TrackLog.w("BitChord", "update check: GitHub API answered HTTP ${response.code} — reading the releases page instead")
+                null
+            } else response.body?.string()
+        } ?: return@runCatching null
+        val release = json.parseToJsonElement(body) as? JsonObject ?: return@runCatching null
+        val tag = release["tag_name"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+        val url = release["html_url"]?.jsonPrimitive?.contentOrNull ?: return@runCatching null
+        Release(tag, url, release["body"]?.jsonPrimitive?.contentOrNull, assetUrls(release), "api")
+    }.getOrNull()
+
+    /**
+     * BitChord Audio: the latest release from github.com itself: `releases/latest` redirects to
+     * its tag, and `releases/expanded_assets/<tag>` lists its files (only those fully uploaded).
+     */
+    private fun fromWebPage(): Release? = runCatching {
+        val latest = Request.Builder().url(LATEST_RELEASE_PAGE).header("User-Agent", "BitChordAudio-updater").build()
+        val pageUrl = Http.client.newCall(latest).execute().use { response ->
+            if (!response.isSuccessful) null else response.request.url.toString()
+        } ?: return@runCatching null
+        val tag = pageUrl.substringAfter("/releases/tag/", "").substringBefore('?').takeIf { it.isNotBlank() }
+            ?: return@runCatching null
+        val list = Request.Builder().url("$REPO_PAGE/releases/expanded_assets/$tag").header("User-Agent", "BitChordAudio-updater").build()
+        val html = Http.client.newCall(list).execute().use { response ->
+            if (!response.isSuccessful) null else response.body?.string()
+        } ?: return@runCatching null
+        val assets = ASSET_HREF.findAll(html).associate { m ->
+            val name = java.net.URLDecoder.decode(m.groupValues[2], "UTF-8")
+            name to "https://github.com" + m.value.removePrefix("href=\"").removeSuffix("\"")
+        }
+        if (assets.isEmpty()) null else Release(tag, pageUrl, null, assets, "web page")
+    }.getOrNull()
+
+    private const val REPO_PAGE = "https://github.com/JuanmiRodas/Musichord"
+    private const val LATEST_RELEASE_PAGE = "$REPO_PAGE/releases/latest"
+    private val ASSET_HREF = Regex("""href="/JuanmiRodas/Musichord/releases/download/([^/"]+)/([^"]+)"""")
 
     /**
      * Wipes any APK left over from a previous run. Called once at cold start
@@ -149,22 +184,17 @@ object AppUpdateChecker {
         release["assets"]?.jsonArray.orEmpty().mapNotNull { it as? JsonObject }.mapNotNull { asset ->
             val name = asset["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
             val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
+            if (asset["state"]?.jsonPrimitive?.contentOrNull != "uploaded") return@mapNotNull null
             name to url
         }.toMap()
     }.getOrDefault(emptyMap())
 
-    private fun apkAssetUrl(release: JsonObject): String? = runCatching {
-        val apks = release["assets"]?.jsonArray
-            ?.mapNotNull { it as? JsonObject }
-            ?.mapNotNull { asset ->
-                val name = asset["name"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                val url = asset["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return@mapNotNull null
-                val ours = name.startsWith(BuildConfig.UPDATE_APK_PREFIX, ignoreCase = true) &&
-                    name.endsWith(".apk", ignoreCase = true) &&
-                    asset["state"]?.jsonPrimitive?.contentOrNull == "uploaded"
-                if (ours) name.removeSuffix(".apk").removeSuffix(".APK") to url else null
-            }
-            .orEmpty()
+    private fun apkAssetUrl(assets: Map<String, String>): String? = runCatching {
+        val apks = assets.mapNotNull { (name, url) ->
+            val ours = name.startsWith(BuildConfig.UPDATE_APK_PREFIX, ignoreCase = true) &&
+                name.endsWith(".apk", ignoreCase = true)
+            if (ours) name.removeSuffix(".apk").removeSuffix(".APK") to url else null
+        }
         apks.firstOrNull { (name, _) -> '_' !in name }?.second
             ?: Build.SUPPORTED_ABIS.firstNotNullOfOrNull { abi ->
                 apks.firstOrNull { (name, _) -> name.endsWith("_$abi") }?.second
