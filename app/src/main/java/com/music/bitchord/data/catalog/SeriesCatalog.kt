@@ -151,7 +151,7 @@ object SeriesCatalog {
             val root = rootUrl() ?: return@withLock
             checkedAt = System.currentTimeMillis()
             // BitChord Audio: the catalog v3 — its manifest, and the copies here that changed.
-            runCatching { CatalogStore.sync() }
+            runCatching { CatalogStore.sync() }.onFailure { TrackLog.w(TAG, "series catalog v3: sync failed: ${it.javaClass.simpleName} ${it.message}") }
             if (CatalogStore.isV3) return@withLock
             var got = 0
             for (name in KINDS.map { "$it-index.json" } + "manifest.json") {
@@ -180,6 +180,7 @@ object SeriesCatalog {
 
     private suspend fun read(url: String): String? =
         WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 24 * 1024 * 1024)
+            .onFailure { TrackLog.w(TAG, "series catalog: reading $url failed: ${it.javaClass.simpleName} ${it.message}") }
             .getOrNull()?.takeIf { it.isNotBlank() }
 
     /** BitChord Audio: a series or game of the catalog v3, as its index lists it (with the page's seasons, when kept here). */

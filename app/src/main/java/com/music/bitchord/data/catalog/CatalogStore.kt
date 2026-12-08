@@ -67,9 +67,15 @@ object CatalogStore {
             checkedAt = System.currentTimeMillis()
             val text = read(root + "manifest.json") ?: return@withLock
             val before = files
-            if (!readManifest(text)) return@withLock
+            if (!readManifest(text)) {
+                TrackLog.w(TAG, "series catalog v3: manifest.json isn't readable (${text.length} chars, starts '${text.take(40).replace('\n', ' ')}')")
+                return@withLock
+            }
             runCatching { write("manifest.json", text) }
-            if (!isV3) return@withLock
+            if (!isV3) {
+                TrackLog.d(TAG, "series catalog v3: manifest.json says schema $schema")
+                return@withLock
+            }
             val d = dir ?: return@withLock
             val stale = files.filter { (path, sha) ->
                 val local = File(d, path)
@@ -127,6 +133,7 @@ object CatalogStore {
 
     private suspend fun read(url: String): String? =
         WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, MAX_BYTES)
+            .onFailure { TrackLog.w(TAG, "series catalog v3: reading $url failed: ${it.javaClass.simpleName} ${it.message}") }
             .getOrNull()?.takeIf { it.isNotBlank() }
 
     private fun readManifest(text: String): Boolean {
