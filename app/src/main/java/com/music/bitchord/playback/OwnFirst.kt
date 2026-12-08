@@ -76,6 +76,11 @@ internal class OwnFirst(
     }
 
     private suspend fun bestForUnchecked(song: Song): Song? {
+        // BitChord Audio: downloaded (the same song: its length checked) — it plays from the
+        // phone, before any copy picked for it, your server's or JioSaavn's.
+        val songSeconds = song.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
+            ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
+        if (song.localUri != null || com.music.bitchord.download.Downloads.playableCopyOf(song.videoId, songSeconds) != null) return null
         // A copy you picked by hand comes first, on any connection: it is
         // your choice, not the own-files rule (which waits for Wi-Fi).
         when (val choice = com.music.bitchord.data.sources.PreferredSource.get(song)) {
@@ -91,8 +96,6 @@ internal class OwnFirst(
             is com.music.bitchord.data.sources.PreferredSource.File -> return if (enabled) fileFor(song) else null
             null -> Unit
         }
-        // BitChord Audio: downloaded — it plays from the phone; no stand-in from the network.
-        if (song.localUri != null || com.music.bitchord.download.Downloads.playableCopyOf(song.videoId) != null) return null
         if (enabled) fileFor(song)?.let { return it }
         if (!saavnEnabled) return null
         val copy = SourceMap.saavnSongFor(song) ?: return null

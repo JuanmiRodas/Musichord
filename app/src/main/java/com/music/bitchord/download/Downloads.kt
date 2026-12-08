@@ -430,16 +430,27 @@ object Downloads {
     }
 
     /**
-     * BitChord Audio: the download to play for [videoId] — [localCopyOf], except one heard to
-     * be another recording than the song (see AudioCheck): online the song is streamed
-     * instead; with no connection the download still plays rather than nothing.
+     * BitChord Audio: the download to play for [videoId] — [localCopyOf] — checked by length
+     * when the song's is known ([seconds]): a download more than a few seconds off is another
+     * version (a live take, the video's cut), so online the song itself streams instead;
+     * offline the download still plays rather than nothing. Within that, a download of the
+     * song always wins over any copy from the network or the server (Diver, downloaded,
+     * played from JioSaavn's extended album because a fingerprint check said "another
+     * recording" of what was the same 3-minute song).
      */
-    fun playableCopyOf(videoId: String): String? {
+    fun playableCopyOf(videoId: String, seconds: Int? = null): String? {
         val uri = localCopyOf(videoId) ?: return null
-        val other = runCatching { com.music.bitchord.playback.smart.AudioCheck.otherRecording(uri) }.getOrDefault(false)
+        if (seconds == null || seconds <= 0) return uri
+        val own = _savedMetadata.value.values.firstOrNull { it.uri == uri }?.durationText?.let(::secondsOf) ?: return uri
         val online = AppSettings.meteredConnection.value != null
-        return if (other && online) null else uri
+        return if (online && kotlin.math.abs(own - seconds) > LENGTH_SLACK_S) null else uri
     }
+
+    private const val LENGTH_SLACK_S = 4
+
+    private fun secondsOf(text: String): Int? =
+        text.split(':').mapNotNull { it.trim().toIntOrNull() }.takeIf { it.isNotEmpty() }
+            ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
 
     fun verifiedSavedUri(videoId: String): String? {
         val recorded = _saved.value[videoId] ?: return null
