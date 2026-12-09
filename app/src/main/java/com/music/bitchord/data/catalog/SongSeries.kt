@@ -41,6 +41,9 @@ object SongSeries {
 
     private val cache = ConcurrentHashMap<String, Tag>()
 
+    /** [song]'s series as found already (no look-up). */
+    fun cached(song: Song): Tag? = cache[song.videoId]
+
     /** Set by the activity: closes the player and opens the page. */
     @Volatile var open: ((Tag) -> Unit)? = null
 

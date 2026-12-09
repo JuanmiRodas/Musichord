@@ -387,10 +387,32 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
         QuickActionBridge.handler?.invoke(id, song)
     }
 
-    override fun albumPageIdOf(song: com.music.bitchord.data.model.Song): String? =
-        com.music.bitchord.data.webdav.PcloudAlbums.knownYouTubeAlbum(song) ?: com.music.bitchord.data.webdav.PcloudAlbums.pageIdOf(song)
+    override fun albumPageIdOf(song: com.music.bitchord.data.model.Song): String? {
+        // BitChord Audio: played from a series page's album: that album.
+        song.albumId?.takeIf { it.startsWith(com.music.bitchord.data.catalog.SeriesCatalog.PREFIX) }?.let { return it }
+        // A song of the catalog: where it first came out, found in [openAlbumOf].
+        if (com.music.bitchord.data.catalog.CatalogAlbums.known(song)) return null
+        return com.music.bitchord.data.webdav.PcloudAlbums.knownYouTubeAlbum(song) ?: com.music.bitchord.data.webdav.PcloudAlbums.pageIdOf(song)
+    }
 
     override fun openAlbumOf(song: com.music.bitchord.data.model.Song) {
+        // BitChord Audio: a song of the catalog opens the release it first came out on
+        // (a single before the album that has it too), as the series page lists it.
+        if (com.music.bitchord.data.catalog.CatalogAlbums.known(song)) {
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                val first = runCatching { com.music.bitchord.data.catalog.CatalogAlbums.originalOf(song) }.getOrNull()
+                if (first != null) {
+                    com.music.bitchord.data.webdav.PcloudAlbums.open(first.browseId, song.copy(albumName = first.title, thumbnailUrl = first.cover ?: song.thumbnailUrl))
+                } else {
+                    main.post { openOwnAlbumOf(song) }
+                }
+            }
+            return
+        }
+        openOwnAlbumOf(song)
+    }
+
+    private fun openOwnAlbumOf(song: com.music.bitchord.data.model.Song) {
         if (com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(song.videoId) &&
             com.music.bitchord.ui.components.PcloudBrowser.openFolderOf(song)
         ) return

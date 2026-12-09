@@ -413,7 +413,14 @@ object SeriesV3 {
         val o = CatalogStore.json("$base.json") ?: return null
         val library = LibraryJoin()
         val songs = ArrayList<Song>()
-        fun add(tracks: JSONArray?) = tracks.objects().forEach { t -> build(t, library)?.second?.let(songs::add) }
+        // Each song carries this album: played from here, the player's album button comes back to it.
+        val albumPage = "${SeriesCatalog.PREFIX}$kind/$pageId#album/$releaseId"
+        fun add(tracks: JSONArray?) = tracks.objects().forEach { t ->
+            val built = build(t, library) ?: return@forEach
+            val song = built.second.copy(albumId = albumPage)
+            CatalogSongs.keep(built.first, song)
+            songs += song
+        }
         add(o.optJSONArray("tracks"))
         for (part in o.optJSONArray("parts").strings()) add(CatalogStore.json("$kind/$pageId/$part")?.optJSONArray("tracks"))
         return o to songs
@@ -559,6 +566,9 @@ object CatalogSongs {
         if (ytmId != null) { recByYtm[ytmId] = rec; byId.putIfAbsent(ytmId, info) }
     }
 
+    /** [song] as the page lists it (an album's copy, carrying the album). */
+    fun keep(rec: String, song: Song) { byRec[rec] = song }
+
     /** The catalog's version of [mediaId] ("instrumental", "karaoke"…), when it is a catalog song. */
     fun versionOf(mediaId: String): String? = byId[mediaId]?.version
 
@@ -579,4 +589,7 @@ object CatalogSongs {
     fun versionsOf(song: Song): List<Song> = versionsById[song.videoId].orEmpty()
 
     fun songOfRec(rec: String): Song? = byRec[rec]
+
+    /** The catalog song [mediaId] is (its rec), when a page listed it. */
+    fun recOf(mediaId: String): String? = byId[mediaId]?.rec
 }

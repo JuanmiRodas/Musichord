@@ -122,6 +122,11 @@ object AlbumAppearances {
 
     /** [known], and what YouTube Music's song search says on top. */
     suspend fun search(song: Song): List<Album> = withContext(Dispatchers.IO) {
+        // BitChord Audio: a song of the catalog: every release it is on there, first out first.
+        val catalog = runCatching { com.music.bitchord.data.catalog.CatalogAlbums.of(song) }.getOrDefault(emptyList()).map { r ->
+            Album(r.title, r.browseId, listOfNotNull(r.type?.replaceFirstChar { it.uppercase() }, r.date?.take(4)).joinToString(" · "), r.cover)
+        }
+        if (catalog.isNotEmpty()) return@withContext catalog
         val known = known(song)
         val key = keyOf(song.title, song.artist) ?: return@withContext known
         val found = withTimeoutOrNull(8_000) {
