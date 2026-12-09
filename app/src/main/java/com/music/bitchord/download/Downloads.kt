@@ -1554,6 +1554,15 @@ object Downloads {
      *   a mid-download refusal and has to ask for the same rung it started on.
      */
     private suspend fun routeFor(context: Context, track: Song, quality: DownloadQuality): Route {
+        // BitChord Audio: your own file in pCloud is downloaded as it is — never looked for by its
+        // title among the sources, which missed some (then tried YouTube with a pCloud address).
+        if (com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(track.videoId) && DownloadSkips.allowed(DownloadSkips.Choice.MY_LIBRARY)) {
+            val url = com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(track.videoId)
+            val kept = url?.let { keepable(SourceStream(url = it), null) }
+            kept?.let { sourceRoute(context, track, it) }?.let { return it }
+            com.music.bitchord.data.TrackLog.w(TAG, "${track.videoId}: the pCloud file couldn't be read for a download (${if (url == null) "no address" else "not readable"})")
+            error("Couldn't read this song from your pCloud — check the connection in pCloud settings")
+        }
         val row = SourceRegistry.parseTrackKey(track.videoId)
         // BitChord Audio: a row of a source not allowed for downloads is matched elsewhere.
         val rowAllowed = row?.let { DownloadSkips.allowed(DownloadSkips.choiceOf(SourceRegistry.config(it.first)?.kind)) } ?: false
