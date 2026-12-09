@@ -57,7 +57,7 @@ object LibraryLinks {
     private const val CACHE = "library_links.json"
     private const val WIFI_EVERY_MS = 30L * 60 * 1000
     private const val METERED_EVERY_MS = 6L * 60 * 60 * 1000
-    private const val MAX_BYTES = 8 * 1024 * 1024
+    private const val MAX_BYTES = 4 * 1024 * 1024
 
     class Rec(
         /** The recording's stable reference: its BITCHORD_ID. */
