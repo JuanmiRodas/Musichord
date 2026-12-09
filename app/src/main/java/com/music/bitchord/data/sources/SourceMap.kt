@@ -61,11 +61,35 @@ object SourceMap {
     /** The raw entry, JioSaavn part included, without the library checks. */
     // BitChord Audio: a file link made by an older matcher is not trusted (it may be another
     // recording — a live take for the studio cut): only JioSaavn's part is kept until re-matched.
-    fun entry(videoId: String): Entry? = entries[videoId]?.let { e -> if (e.gen % 100 != MATCHER_VERSION) e.copy(file = null) else e }
+    fun entry(videoId: String): Entry? = libraryEntry(videoId)
+        ?: entries[videoId]?.let { e -> if (e.gen % 100 != MATCHER_VERSION) e.copy(file = null) else e }
+
+    /**
+     * BitChord Audio: the song's file in the Mac's clean library (Biblioteca), from the song
+     * links ([com.music.bitchord.data.library.LibraryLinks]) — before any match of the old
+     * library: the same recording, by its reference, whatever its file is called now.
+     * What JioSaavn said is kept.
+     */
+    private fun libraryEntry(videoId: String): Entry? {
+        val links = com.music.bitchord.data.library.LibraryLinks
+        val file = links.libraryFileFor(videoId)?.takeIf { it != videoId } ?: return null
+        val kbps = links.recFor(videoId)?.kbps ?: 0
+        val e = entries[videoId]
+        return Entry(
+            file = file,
+            kbps = kbps,
+            lossless = false,
+            gen = MATCHER_VERSION,
+            saavn = e?.saavn,
+            saavnChecked = e?.saavnChecked ?: false,
+            saavnVersion = e?.saavnVersion ?: 0,
+        )
+    }
 
     /** BitChord Audio: the YouTube ids matched to your file [fileId] (cheap; no library matching). */
     fun idsForFile(fileId: String): List<String> =
-        entries.filterValues { it.file == fileId && it.gen % 100 == MATCHER_VERSION }.keys.toList()
+        (entries.filterValues { it.file == fileId && it.gen % 100 == MATCHER_VERSION }.keys +
+            com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(fileId)).distinct()
 
     @Volatile private var audited = false
 
@@ -142,6 +166,7 @@ object SourceMap {
 
     /** The entry for [videoId], if it still holds for the library as it is. */
     fun lookup(videoId: String): Entry? {
+        libraryEntry(videoId)?.let { return it }
         val e = entries[videoId] ?: return null
         // Matched by an older matcher: matched again (keeping what JioSaavn said).
         if (e.gen % 100 != MATCHER_VERSION) return null
@@ -189,6 +214,10 @@ object SourceMap {
     private fun likedSongFor(file: Song, strict: Boolean): Song? {
         val liked = LikedMusicCache.load(LikedMusicCache.lastProfile)?.songs.orEmpty()
         if (liked.isEmpty()) return null
+        // BitChord Audio: the song links say which recording this is, and which liked song.
+        com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(file.videoId).firstNotNullOfOrNull { id ->
+            liked.firstOrNull { it.videoId == id }?.takeIf { it.videoId != file.videoId && !NotSame.blocked(file.videoId, it.videoId) }
+        }?.let { return it }
         counterparts[file.videoId]?.let { id -> liked.firstOrNull { it.videoId == id }?.let { return it } }
         val mapped = entries.entries.firstOrNull { it.value.file == file.videoId }?.key
         val byMap = mapped?.let { id -> liked.firstOrNull { it.videoId == id } }
@@ -228,6 +257,8 @@ object SourceMap {
         ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
 
     fun fileSong(id: String): Song? = WebDavRepository.library().firstOrNull { it.videoId == id }
+        // BitChord Audio: a file of the Mac's library (not listed on the phone), from the song links.
+        ?: com.music.bitchord.data.library.LibraryLinks.songFor(id)?.takeIf { it.videoId == id }
 
     /** BitChord Audio: JioSaavn's copy found for [videoId] is another song. */
     fun forgetSaavn(videoId: String) {

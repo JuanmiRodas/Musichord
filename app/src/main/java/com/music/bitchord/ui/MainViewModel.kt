@@ -1078,7 +1078,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val known = liked + overrides
             // BitChord Audio: your file shows the heart of the YouTube song it
             // plays for, and songs only you have show their own.
-            val viaLinks = links.mapNotNull { (file, yt) -> known[yt]?.let { file to it } }.toMap()
+            // (BitChord Audio: or the song liked only here it is linked to.)
+            val viaLinks = links.mapNotNull { (file, yt) -> (known[yt] ?: LikeStatus.LIKE.takeIf { yt in localLiked })?.let { file to it } }.toMap()
             viaLinks + localLiked.keys.associateWith { LikeStatus.LIKE } + known
         }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
@@ -2441,6 +2442,28 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val liked = runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull() ?: continue
                     if (liked.videoId != song.videoId) com.music.bitchord.data.LocalLikes.alias(song.videoId, liked.videoId)
                 }
+            }
+        }
+        // BitChord Audio: an album or playlist page's songs that are a liked song — the same
+        // recording on another release (an extended edition, a best-of), your file, JioSaavn's
+        // copy — show liked too, like search results. Only the page on top, once per page.
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
+            val done = HashSet<String>()
+            _detailStack.collectLatest { stack ->
+                val page = stack.lastOrNull() ?: return@collectLatest
+                val songs = (page.songs as? UiState.Success)?.data.orEmpty()
+                if (songs.isEmpty() || !done.add(page.browseId + "#" + songs.size)) return@collectLatest
+                val statuses = likeStatuses.value
+                var linked = 0
+                for (song in songs) {
+                    if (statuses[song.videoId] != null) continue
+                    val liked = runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull() ?: continue
+                    if (liked.videoId != song.videoId) {
+                        com.music.bitchord.data.LocalLikes.alias(song.videoId, liked.videoId)
+                        linked++
+                    }
+                }
+                if (linked > 0) com.music.bitchord.data.TrackLog.d("BitChord", "hearts: $linked song(s) of '${page.title}' are liked songs from another release")
             }
         }
         // BitChord Audio: the library's songs, for "the rest of the album from this source".

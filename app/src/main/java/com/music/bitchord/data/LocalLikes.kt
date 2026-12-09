@@ -110,6 +110,43 @@ object LocalLikes {
         _links.value = _links.value + (id to likedId)
     }
 
+    /**
+     * BitChord Audio: many [alias]es at once — every id of a recording to its liked song, from
+     * the library's song links ([com.music.bitchord.data.library.LibraryLinks]). Not stored:
+     * worked out again from the links each time they are read. Replaces the previous set.
+     */
+    fun aliasAll(pairs: Map<String, String>) {
+        val stored = prefs?.all?.keys?.filter { it.startsWith(LINK) }?.mapTo(HashSet()) { it.removePrefix(LINK) }.orEmpty()
+        val keep = _links.value.filter { (k, _) -> k in stored || k !in fromLibrary }
+        fromLibrary = pairs.keys
+        _links.value = keep + pairs.filter { (k, v) -> k != v }
+    }
+
+    /** The ids [aliasAll] put in, so a new set replaces them rather than piling up. */
+    @Volatile private var fromLibrary: Set<String> = emptySet()
+
+    /**
+     * BitChord Audio: a like kept here of [oldId] (a file that moved, an old copy) moved onto
+     * [now], in its place in the list. False when there was no such like or [now] has one.
+     */
+    fun moveLike(oldId: String, now: Song, why: String): Boolean {
+        val old = _liked.value[oldId] ?: return false
+        if (now.videoId == oldId || _liked.value.containsKey(now.videoId)) return false
+        val anchor = anchors[oldId]
+        val kept = now.copy(thumbnailUrl = now.thumbnailUrl ?: old.thumbnailUrl, durationText = now.durationText ?: old.durationText)
+        anchors.remove(oldId)
+        anchor?.let { anchors[kept.videoId] = it }
+        _liked.value = _liked.value - oldId + (kept.videoId to kept)
+        prefs?.edit()
+            ?.remove(LIKED + oldId)
+            ?.putString(LIKED + kept.videoId, songJson(kept, anchor))
+            ?.remove(GONE + kept.videoId)
+            ?.apply()
+        TrackLog.d("BitChord", "likes: '${old.title}' — the like moves to $why (${runCatching { java.net.URLDecoder.decode(kept.videoId.substringAfterLast('/'), "UTF-8") }.getOrDefault(kept.videoId)})")
+        CloudBackup.soon(PREFS)
+        return true
+    }
+
     /** A song seen playing, so a heart tapped on it knows its name. */
     fun saw(song: Song) {
         seen[song.videoId] = song

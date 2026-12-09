@@ -47,6 +47,17 @@ object DownloadLayout {
 
     /** The place for [song], from what is known now (no lookups). */
     fun place(song: Song, extension: String, albumFolder: Boolean = albumFolderFor(song.artist, song.albumName, adding = 1)): Place {
+        // BitChord Audio: a song of the Mac's library is saved as the library has it — its
+        // folders and its file name (song links, LIBRARY_LINK.md) — so the phone's copy and
+        // Biblioteca's are one file under one name.
+        com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.let { rec ->
+            val parts = rec.file.split('/').map { clean(it) }.filter { it.isNotEmpty() }
+            if (parts.size >= 2) {
+                val folder = parts.dropLast(1).joinToString("/") { it.take(80) }
+                val stem = parts.last().substringBeforeLast('.')
+                return Place(folder, "${stem.take(MAX_STEM).trimEnd()}.$extension")
+            }
+        }
         val artist = clean(display(song.artist)).ifEmpty { "Unknown Artist" }
         val album = song.albumName?.let { clean(display(it)) }?.takeIf { it.isNotEmpty() }
         val title = clean(display(song.title)).ifEmpty { song.videoId }

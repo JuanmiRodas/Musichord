@@ -202,3 +202,35 @@ Falta:
 - NANA: las canciones acreditadas a los personajes (inspi' NANA/REIRA, NANA starring MIKA NAKASHIMA) van a la carpeta NANA; el resto, a la artista.
 - Artistas unificados a mano (`SAME_PEOPLE`) y nunca unidos (`OTHER_PEOPLE`: Miho Morikawa ≠ 福原美穂, Hitomi ≠ Hitomi Kuroishi).
 - Un álbum con dos nombres (japonés / romaji) se une al latino; la misma pista dos veces en el mismo álbum → la mejor copia.
+
+### 2026-12-09 · móvil · `song-links.json`: una referencia por grabación (Me gusta ↔ Biblioteca ↔ descargas)
+
+El móvil no lista `Biblioteca` (y `built.json` no está en pCloud), así que los Me gusta, las descargas y la
+biblioteca nueva no se reconocían como la misma canción. Ahora hay un archivo propio:
+`Biblioteca/.bitchord-library/song-links.json` (escrito desde el Mac a partir de las etiquetas de toda la
+biblioteca, los alias de Finder, la lista de Me gusta exportada y la copia de `source_map.json`/`bitchord_local_likes`):
+
+```jsonc
+{ "version": 1, "updated": 1796776000000, "songs": [ {
+  "id": "778eac47-…",            // BITCHORD_ID del archivo (o "bc-<uuid5 de la ruta>" si aún no tiene)
+  "f": "Carly Rae Jepsen/2026 - Day and Night (Continued)/20 - Diver - Carly Rae Jepsen - Day and Night - 2026.m4a",
+  "s": 186.9, "k": 330, "t": "Diver", "a": "Carly Rae Jepsen", "l": "Day and Night",
+  "also": ["…/otro álbum/….alias"],        // otros sitios de Biblioteca con la misma grabación
+  "y": ["Cx_OhfuuHnM"],                      // canciones de YouTube Music que son esta grabación
+  "o": ["webdav:https://…/Music/BitChord/…/20. Diver - … .m4a", "src:…::bq9lf0j6"]  // ids antiguos del móvil
+} ] }
+```
+
+En el móvil (`data/library/LibraryLinks.kt`):
+- Se lee al abrir y cada 30 min con Wi‑Fi (6 h con datos); copia en `files/library_links.json`.
+- Todos los ids de una grabación (archivo, alias, ids antiguos, otros ids de YouTube) se enlazan al Me gusta
+  (`LocalLikes.aliasAll`): un corazón en cualquiera es el mismo corazón, y la descarga de uno sirve para todos.
+- `SourceMap.entry/lookup` dan el archivo de Biblioteca antes que cualquier emparejado antiguo; `fileSong` lo
+  construye sin listar la biblioteca. Los Me gusta guardados solo en el móvil de un archivo antiguo pasan al archivo nuevo.
+- Descargas: la primera vez que suena una canción descargada desde otra copia, se vuelve a descargar desde el
+  archivo de Biblioteca (con su nombre y carpetas) y la antigua se borra cuando termina (`DownloadUpgrader`).
+- Las páginas de álbum/lista enlazan sus canciones con el Me gusta de la misma grabación en otro lanzamiento
+  (p. ej. «Day and Night» ⇄ «Day and Night (Continued)»), como ya hacía la búsqueda.
+
+**Para el Mac:** si `built.json` v2 llega a pCloud, puede escribir también este archivo (o el móvil leer ambos).
+Las entradas `bc-…` son archivos sin `BITCHORD_ID`: al ponérselo, conviene usar ese mismo valor.

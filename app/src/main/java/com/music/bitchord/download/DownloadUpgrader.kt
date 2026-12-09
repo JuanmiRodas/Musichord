@@ -101,6 +101,24 @@ object DownloadUpgrader {
         if (!AppSettings.upgradeDownloads.value || AppSettings.meteredConnection.value != false) return
         if (!LocalLikes.isYouTubeId(videoId)) return
         val (uri, format) = Downloads.savedEntry(videoId) ?: return
+        // BitChord Audio: a download not made from the song's file in the Mac's library (an old
+        // file with its old name, YouTube's or JioSaavn's copy) is made again from it — the new
+        // name, the library's quality — the next time the song plays. Once per file.
+        val library = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(videoId)
+        if (library != null && prefs?.getString(LIB + videoId, null) != library && AppSettings.ownFilesAllowedNow) {
+            if (!upgradingNow.add(videoId)) return
+            val app = context.applicationContext
+            scope.launch {
+                try {
+                    val song = Downloads.getDownloadedSongs(app).firstOrNull { it.videoId == videoId && it.localUri == uri } ?: return@launch
+                    if (fromLibrary(app, song, library)) prefs?.edit()?.putString(LIB + videoId, library)?.apply()
+                } finally {
+                    upgradingNow -= videoId
+                }
+            }
+            return
+        }
+        if (library != null) return
         if ((savedKbps(format) ?: 0) >= 256) return
         val now = System.currentTimeMillis()
         if (now - (prefs?.getLong(videoId, 0L) ?: 0L) <= RECHECK_MS) return
@@ -126,6 +144,34 @@ object DownloadUpgrader {
             runCatching { DownloadStore.delete(context, oldUri.toUri()) }
             TrackLog.d(TAG, "download upgrade: removed the old file of $videoId")
         }
+    }
+
+    private const val LIB = "lib:"
+
+    /**
+     * BitChord Audio: [song]'s download made again from [library] (its file in Biblioteca, which
+     * the source map now gives for it), under the library's name; the old file goes as with an
+     * upgrade. True when the new file is in place.
+     */
+    private suspend fun fromLibrary(context: Context, song: com.music.bitchord.data.model.Song, library: String): Boolean {
+        val oldUri = song.localUri ?: return false
+        TrackLog.d(TAG, "download from the library: '${song.title}' ${song.downloadFormat ?: "?"} — made again from ${android.net.Uri.decode(library.substringAfterLast('/'))}")
+        Downloads.enqueue(context, song.copy(localUri = null, downloadFormat = null))
+        val newUri = withTimeoutOrNull(SAVE_TIMEOUT_MS) {
+            Downloads.saved.first { (it[song.videoId] ?: oldUri) != oldUri }[song.videoId]
+        }
+        if (newUri == null || newUri == oldUri) {
+            TrackLog.w(TAG, "download from the library: '${song.title}' wasn't saved again; the old download stays")
+            return false
+        }
+        if (playing == song.videoId) {
+            retired[song.videoId] = oldUri
+            withContext(Dispatchers.Main) { swapToSaved?.invoke(song.videoId) }
+        } else {
+            runCatching { DownloadStore.delete(context, oldUri.toUri()) }
+        }
+        TrackLog.d(TAG, "download from the library: '${song.title}' now plays from its new file")
+        return true
     }
 
     /** A better copy of [song] found, saved, and put in place. True when one was. */

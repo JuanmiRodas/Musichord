@@ -110,6 +110,8 @@ object WebDavRepository {
         com.music.bitchord.data.sources.NotSame.init(context)
         com.music.bitchord.data.LocalLikes.init(context)
         com.music.bitchord.data.sources.SourceMap.init(context)
+        // BitChord Audio: one reference per recording across likes, downloads and the Mac's library.
+        com.music.bitchord.data.library.LibraryLinks.init(context)
         com.music.bitchord.data.sources.JapaneseNames.init(context)
         com.music.bitchord.data.covers.CoverOverrides.init(context)
         com.music.bitchord.data.edits.MetadataEdits.init(context)
