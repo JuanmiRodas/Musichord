@@ -24,10 +24,28 @@ concurrency:
 jobs:
   apk:
     runs-on: ubuntu-latest
-    env:
-      AUDIO_BUILD_NUMBER: ${{ github.run_number }}
     steps:
       - uses: actions/checkout@v4
+
+      # BitChord Audio: the release number is the run number, or one past the
+      # newest v1.9.x tag when that is higher (the Mac also builds and tags
+      # versions locally), so two builds never share a version number. Set
+      # through GITHUB_ENV only: a job-level env with the same name would win.
+      - name: Pick version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=0
+          for page in $(seq 1 30); do
+            names=$(gh api "repos/${{ github.repository }}/tags?per_page=100&page=$page" --jq '.[].name') || break
+            [ -z "$names" ] && break
+            n=$(printf '%s\n' "$names" | sed -n 's/^v1\.9\.\([0-9][0-9]*\)$/\1/p' | sort -n | tail -1)
+            if [ -n "$n" ] && [ "$n" -gt "$last" ]; then last=$n; fi
+          done
+          run=${{ github.run_number }}
+          v=$(( last + 1 > run ? last + 1 : run ))
+          echo "Newest v1.9 tag: $last, run number: $run, building 1.9.$v"
+          echo "AUDIO_BUILD_NUMBER=$v" >> "$GITHUB_ENV"
 
       - uses: actions/setup-java@v4
         with:
@@ -111,7 +129,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: BitChord-Audio-${{ github.run_number }}
+          name: BitChord-Audio-${{ env.AUDIO_BUILD_NUMBER }}
           path: out/*.apk
 
       # Patch updates: the new APK as a binary patch (bsdiff) from each of the
@@ -147,8 +165,8 @@ jobs:
         if: github.ref == 'refs/heads/main'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.9.${{ github.run_number }}
-          name: BitChord Audio 1.9.${{ github.run_number }}
+          tag_name: v1.9.${{ env.AUDIO_BUILD_NUMBER }}
+          name: BitChord Audio 1.9.${{ env.AUDIO_BUILD_NUMBER }}
           target_commitish: ${{ github.sha }}
           body: ${{ github.event.head_commit.message }}
           files: |
