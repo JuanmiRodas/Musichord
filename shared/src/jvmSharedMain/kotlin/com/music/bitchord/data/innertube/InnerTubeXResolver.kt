@@ -151,7 +151,7 @@ object InnerTubeXResolver {
         override suspend fun getPoToken(videoId: String, visitorData: String, cookie: String?): PoTokenResult? {
             // BitChord Audio: the warm-up doesn't open the hidden BotGuard WebView (up to ~290 MB
             // of native memory at start-up); it is made the first time a track needs a token.
-            if (kotlinx.coroutines.currentCoroutineContext()[WarmingUp] != null) return null
+            if (kotlinx.coroutines.currentCoroutineContext()[WarmingUpKey] != null) return null
             return poTokens?.getPoToken(videoId, visitorData, cookie)
         }
 
