@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { Cloud, Heart } from 'lucide-react';
+import { ChevronDown, ChevronUp, Cloud, Heart } from 'lucide-react';
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
 import { useNavigate } from 'react-router';
 import { EmptyState } from '@/components/music/States';
@@ -97,7 +97,7 @@ const sectionRank = (name: string) => {
 };
 const sectionLabel = (name: string) => SECTION_ORDER.find(([folder]) => folder.toLowerCase() === name.toLowerCase())?.[1] ?? name;
 
-function rowsOf(likes: Like[], songs: LibSong[]): Row[] {
+function rowsOf(likes: Like[], songs: LibSong[], extra: Record<string, LibSeries> = {}): Row[] {
   const byP = new Map(songs.map((s) => [s.p, s]));
   const byY = new Map<string, LibSong>();
   for (const s of songs) for (const y of s.y) byY.set(y, s);
@@ -118,7 +118,7 @@ function rowsOf(likes: Like[], songs: LibSong[]): Row[] {
       disc: own?.dn ?? null,
       genre: own?.g ?? null,
       duration: own?.s ?? like.s ?? null,
-      series: own?.sr ?? null,
+      series: own?.sr ?? extra[like.key] ?? null,
       like,
     };
   });
@@ -191,20 +191,19 @@ const LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 
 // ── Columns (resizable, kept on this Mac) ────────────────────────────────────
 
-type ColumnId = 'n' | 'title' | 'cloud' | 'time' | 'artist' | 'album' | 'genre' | 'like' | 'plays';
+type ColumnId = 'n' | 'title' | 'cloud' | 'time' | 'artist' | 'album' | 'genre' | 'plays';
 const COLUMNS: { id: ColumnId; label: ReactNode; resizable: boolean; align?: 'end' | 'center' }[] = [
   { id: 'n', label: '', resizable: false, align: 'end' },
-  { id: 'title', label: 'Title', resizable: false },
+  { id: 'title', label: 'Title', resizable: true },
   { id: 'cloud', label: <Cloud size={14} strokeWidth={2} aria-label="In your pCloud" />, resizable: false, align: 'center' },
   { id: 'time', label: 'Time', resizable: true, align: 'end' },
   { id: 'artist', label: 'Artist', resizable: true },
   { id: 'album', label: 'Album', resizable: true },
   { id: 'genre', label: 'Genre', resizable: true },
-  { id: 'like', label: <Heart size={13} strokeWidth={2} aria-label="Liked" />, resizable: false, align: 'center' },
   { id: 'plays', label: 'Plays', resizable: true, align: 'end' },
 ];
-const DEFAULT_WIDTHS: Record<ColumnId, number> = { n: 34, title: 0, cloud: 26, time: 62, artist: 190, album: 210, genre: 110, like: 30, plays: 70 };
-const WIDTHS_KEY = 'bitchord.library.columns.v1';
+const DEFAULT_WIDTHS: Record<ColumnId, number> = { n: 34, title: 300, cloud: 28, time: 56, artist: 160, album: 190, genre: 100, plays: 60 };
+const WIDTHS_KEY = 'bitchord.library.columns.v2';
 const ALBUM_COLUMN = 230;
 
 function useColumnWidths() {
@@ -217,12 +216,13 @@ function useColumnWidths() {
   });
   const set = useCallback((id: ColumnId, width: number) => {
     setWidths((prev) => {
-      const next = { ...prev, [id]: Math.max(40, Math.min(600, Math.round(width))) };
+      const next = { ...prev, [id]: Math.max(40, Math.min(800, Math.round(width))) };
       localStorage.setItem(WIDTHS_KEY, JSON.stringify(next));
       return next;
     });
   }, []);
-  const template = COLUMNS.map((c) => (c.id === 'title' ? 'minmax(140px,1fr)' : `${widths[c.id]}px`)).join(' ');
+  // Fixed widths, as iTunes: what's left over stays empty at the end.
+  const template = `${COLUMNS.map((c) => `${widths[c.id]}px`).join(' ')} minmax(0,1fr)`;
   return { widths, set, template };
 }
 
@@ -238,14 +238,25 @@ export default function MyLibraryPage() {
   const threshold = settings.data?.coverThreshold ?? 3;
   const columns = useColumnWidths();
 
+  // Liked songs outside the series folders (YouTube Music likes, files elsewhere) that belong to a series.
+  const extraSeries = useQuery({
+    queryKey: ['biblioteca', 'series-for', likes.dataUpdatedAt, songs.dataUpdatedAt],
+    enabled: !!likes.data && !!songs.data,
+    staleTime: Infinity,
+    queryFn: () => {
+      const rows = rowsOf(likes.data!, songs.data!).filter((r) => !r.series);
+      return lib!.seriesFor(rows.map((r) => ({ key: r.key, y: r.own?.y.length ? r.own.y : (r.like.y ?? []), album: r.album })));
+    },
+  });
+
   const groups = useMemo(() => {
     if (!likes.data || !songs.data) return [];
     const q = norm(filter);
-    const rows = rowsOf(likes.data, songs.data).filter(
+    const rows = rowsOf(likes.data, songs.data, extraSeries.data).filter(
       (r) => !q || norm(`${r.title} ${r.artist} ${r.album} ${r.series?.name ?? ''}`).includes(q),
     );
     return groupsOf(rows, sortBy);
-  }, [likes.data, songs.data, sortBy, filter]);
+  }, [likes.data, songs.data, extraSeries.data, sortBy, filter]);
 
   // The page's scroll container shows its scroll bar here (the app hides them elsewhere).
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
@@ -397,25 +408,27 @@ function ColumnHeader({ columns }: { columns: ReturnType<typeof useColumnWidths>
             {c.resizable && <ResizeHandle onResize={(dx, start) => columns.set(c.id, start + dx)} start={columns.widths[c.id]} />}
           </div>
         ))}
+        <div />
       </div>
     </div>
   );
 }
 
+/** On a column's right edge, as in iTunes: dragging right widens the column. */
 function ResizeHandle({ start, onResize }: { start: number; onResize: (dx: number, start: number) => void }) {
   return (
     <span
       role="separator"
       aria-orientation="vertical"
       title="Drag to resize"
-      className="absolute inset-y-1 -start-1 w-2 cursor-col-resize after:absolute after:inset-y-0 after:start-1 after:border-s-[0.5px] after:border-s-divider hover:after:border-s-(--keyColor)"
+      className="absolute inset-y-1 -end-1 z-1 w-2 cursor-col-resize after:absolute after:inset-y-0 after:end-1 after:border-e-[0.5px] after:border-e-divider hover:after:border-e-(--keyColor)"
       onPointerDown={(e) => {
         e.preventDefault();
+        e.stopPropagation();
         const x0 = e.clientX;
         const target = e.currentTarget;
         target.setPointerCapture(e.pointerId);
-        // The handle sits on the column's left edge, so dragging left widens it.
-        const move = (ev: PointerEvent) => onResize(x0 - ev.clientX, start);
+        const move = (ev: PointerEvent) => onResize(ev.clientX - x0, start);
         const up = () => {
           target.removeEventListener('pointermove', move);
           target.removeEventListener('pointerup', up);
@@ -533,6 +546,7 @@ const GroupBlock = memo(function GroupBlock({
         <div className="flex min-w-0 flex-col">
           <button type="button" onClick={openTitle} className="flex items-start gap-1 text-start type-body-emphasized text-primary hover:underline">
             <span className="line-clamp-2 min-w-0">{group.title}</span>
+            {!isSeries && (open ? <ChevronUp size={15} className="mt-0.5 shrink-0" /> : <ChevronDown size={15} className="mt-0.5 shrink-0 opacity-50" />)}
           </button>
           {isSeries ? (
             <span className="type-callout text-secondary">Series · {group.rows.length} liked</span>
@@ -758,8 +772,19 @@ const SongRow = memo(function SongRow(p: {
       <span className={`${cell} justify-end text-secondary tabular-nums`}>
         {p.current ? <PlayingIndicator playing={p.playing} plate={false} className="text-primary" /> : p.index}
       </span>
-      <span className={cell}>
+      <span className={`${cell} gap-1.5`}>
         <span className={`truncate ${p.current ? 'text-(--keyColor)' : ''}`}>{p.title}</span>
+        <button
+          type="button"
+          title={p.liked ? 'Remove from BitChord Likes' : 'Add to BitChord Likes'}
+          onClick={(e) => {
+            e.stopPropagation();
+            p.onLike();
+          }}
+          className={`shrink-0 ${p.liked ? 'text-(--keyColor)' : 'text-secondary opacity-0 group-hover/row:opacity-70'}`}
+        >
+          <Heart size={13} fill={p.liked ? 'currentColor' : 'none'} />
+        </button>
       </span>
       <span className={`${cell} justify-center`}>{p.own && <CloudMark />}</span>
       <span className={`${cell} justify-end text-secondary tabular-nums`}>{formatDuration(p.duration)}</span>
@@ -774,20 +799,8 @@ const SongRow = memo(function SongRow(p: {
       <span className={`${cell} text-secondary`}>
         <span className="truncate">{p.genre ?? ''}</span>
       </span>
-      <span className={`${cell} justify-center`}>
-        <button
-          type="button"
-          title={p.liked ? 'Remove from BitChord Likes' : 'Add to BitChord Likes'}
-          onClick={(e) => {
-            e.stopPropagation();
-            p.onLike();
-          }}
-          className={p.liked ? 'text-(--keyColor)' : 'text-secondary opacity-0 group-hover/row:opacity-70'}
-        >
-          <Heart size={14} fill={p.liked ? 'currentColor' : 'none'} />
-        </button>
-      </span>
       <span className={`${cell} justify-end text-secondary tabular-nums`}>{p.plays || ''}</span>
+      <span />
     </div>
   );
 });

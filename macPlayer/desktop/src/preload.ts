@@ -71,6 +71,7 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     setSettings: (change: unknown) => ipcRenderer.invoke('biblioteca:set-settings', change),
     folder: (dir: string) => ipcRenderer.invoke('biblioteca:folder', dir),
     songs: () => ipcRenderer.invoke('biblioteca:songs'),
+    seriesFor: (items: unknown) => ipcRenderer.invoke('biblioteca:series-for', items),
     changes: (limit?: number) => ipcRenderer.invoke('biblioteca:changes', limit),
     rescan: (dir?: string) => ipcRenderer.invoke('biblioteca:rescan', dir ?? ''),
     reveal: (rel: string) => ipcRenderer.invoke('biblioteca:reveal', rel),

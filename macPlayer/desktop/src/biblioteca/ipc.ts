@@ -157,6 +157,119 @@ function songs() {
   return out;
 }
 
+/** BitChord Audio: names of the catalog's series (anime-index / games-index), normalised, for matching. */
+let namesCache: { key: string; list: { name: string; type: string; id: string }[] } | null = null;
+const spaced = (s: string) =>
+  s
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+
+function seriesNames(): { name: string; type: string; id: string }[] {
+  const catalog = join(biblioteca().root, '.bitchord-library', 'catalog');
+  const files = [
+    ['anime', join(catalog, 'anime-index.json')],
+    ['games', join(catalog, 'games-index.json')],
+  ] as const;
+  const stamp = files.map(([, f]) => (existsSync(f) ? statSync(f).mtimeMs : 0)).join('|') + `|${Object.keys(seriesFolders()).length}`;
+  if (namesCache?.key === stamp) return namesCache.list;
+  const list: { name: string; type: string; id: string }[] = [];
+  const add = (name: unknown, type: string, id: string) => {
+    if (typeof name !== 'string') return;
+    const n = spaced(name);
+    // Very short names ("Air", "K") would match too much.
+    if (n.length >= 4 || (/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(n) && n.length >= 2)) list.push({ name: n, type, id });
+  };
+  for (const [type, file] of files) {
+    try {
+      const data = JSON.parse(readFileSync(file, 'utf8')) as unknown;
+      const entries: unknown[] = Array.isArray(data)
+        ? data
+        : Object.values(data as Record<string, unknown>).flatMap((v) => (Array.isArray(v) ? v : []));
+      for (const e of entries) {
+        const o = e as { id?: string; type?: string; names?: Record<string, unknown> | string[]; name?: string; title?: string };
+        if (!o?.id) continue;
+        const t = o.type ?? type;
+        add(o.name, t, o.id);
+        add(o.title, t, o.id);
+        const names = o.names;
+        if (Array.isArray(names)) names.forEach((n) => add(n, t, o.id!));
+        else if (names) for (const v of Object.values(names)) (Array.isArray(v) ? v : [v]).forEach((n) => add(n, t, o.id!));
+      }
+    } catch {
+      // No index: only folder names below.
+    }
+  }
+  // The series folders' own names too (Biblioteca/Naruto, Anime/Slayers…).
+  for (const [dir, ref] of Object.entries(seriesFolders())) add(nameOf(dir), ref.type, ref.id);
+  list.sort((a, b) => b.name.length - a.name.length);
+  namesCache = { key: stamp, list };
+  return list;
+}
+
+const SECTION_OF_VIDEO: Record<string, string> = { openings: 'Openings', endings: 'Endings', movies: 'Películas', singles: 'Singles' };
+function sectionFromText(text: string): string {
+  const t = text.toLowerCase();
+  if (/\bopening|オープニング/.test(t)) return 'Openings';
+  if (/\bending|エンディング/.test(t)) return 'Endings';
+  if (/\bmovie|劇場版|\bfilm|the movie/.test(t)) return 'Películas';
+  if (/character song|キャラクターソング|キャラソン/.test(t)) return 'Character songs';
+  if (/soundtrack|\bost\b|サウンドトラック/.test(t)) return 'Soundtracks';
+  return 'Other';
+}
+
+/**
+ * BitChord Audio: the series of liked songs that aren't in a series folder (YouTube
+ * Music likes, files elsewhere): the catalog's videos/ list by YouTube id, else a
+ * series name (any of its names) inside the album's name.
+ */
+function seriesFor(items: { key: string; y?: string[]; album?: string }[]) {
+  const folders = seriesFolders();
+  const dirOf = new Map<string, string>();
+  for (const [dir, ref] of Object.entries(folders).sort(([a], [b]) => a.length - b.length)) {
+    const k = `${ref.type}/${ref.id}`;
+    if (!dirOf.has(k)) dirOf.set(k, dir);
+    if (!dirOf.has(ref.id)) dirOf.set(ref.id, dir);
+  }
+  const catalog = join(biblioteca().root, '.bitchord-library', 'catalog');
+  const shards = new Map<string, Record<string, { series?: string; section?: string }>>();
+  const video = (id: string) => {
+    const shard = id[0]!.toLowerCase();
+    if (!shards.has(shard)) {
+      try {
+        shards.set(shard, JSON.parse(readFileSync(join(catalog, 'videos', `${shard}.json`), 'utf8')) as Record<string, { series?: string; section?: string }>);
+      } catch {
+        shards.set(shard, {});
+      }
+    }
+    return shards.get(shard)![id];
+  };
+  const names = seriesNames();
+  const out: Record<string, { type: string; id: string; name: string; dir: string; section: string }> = {};
+  for (const item of items) {
+    for (const y of item.y ?? []) {
+      const v = video(y);
+      if (!v?.series) continue;
+      const dir = dirOf.get(v.series) ?? dirOf.get(v.series.slice(v.series.indexOf('/') + 1));
+      if (!dir) continue;
+      const ref = folders[dir]!;
+      out[item.key] = { type: ref.type, id: ref.id, name: nameOf(dir), dir, section: SECTION_OF_VIDEO[v.section ?? ''] ?? sectionFromText(item.album ?? '') };
+      break;
+    }
+    if (out[item.key] || !item.album) continue;
+    const album = ` ${spaced(item.album)} `;
+    const hit = names.find((n) => album.includes(` ${n.name} `));
+    const dir = hit && (dirOf.get(`${hit.type}/${hit.id}`) ?? dirOf.get(hit.id));
+    if (!hit || !dir) continue;
+    const ref = folders[dir]!;
+    out[item.key] = { type: ref.type, id: ref.id, name: nameOf(dir), dir, section: sectionFromText(item.album) };
+  }
+  return out;
+}
+
 const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
 export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => boolean, window: () => BrowserWindow | null): void {
@@ -177,6 +290,7 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
     return folder(str(dir));
   });
   on('biblioteca:songs', () => songs());
+  on('biblioteca:series-for', (items) => seriesFor(Array.isArray(items) ? (items as { key: string; y?: string[]; album?: string }[]) : []));
   on('biblioteca:changes', (limit) => recentLines(typeof limit === 'number' ? limit : 500));
   on('biblioteca:rescan', (dir) => (str(dir) ? biblioteca().rescan(nfc(str(dir))) : biblioteca().fullScan('manual')));
   on('biblioteca:reveal', (rel) => {

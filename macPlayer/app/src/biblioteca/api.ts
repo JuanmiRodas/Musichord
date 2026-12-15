@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query';
-import { useEffect } from 'react';
+import { useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router';
 import type { Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
@@ -119,6 +119,7 @@ interface BibliotecaApi {
   setSettings(change: Partial<LibSettings>): Promise<LibSettings>;
   folder(dir: string): Promise<LibFolder>;
   songs(): Promise<LibSong[]>;
+  seriesFor(items: { key: string; y?: string[]; album?: string }[]): Promise<Record<string, LibSeries>>;
   changes(limit?: number): Promise<LogLine[]>;
   rescan(dir?: string): Promise<void>;
   reveal(rel: string): Promise<boolean>;
@@ -260,4 +261,43 @@ export async function ownFileFor(videoId: string): Promise<LibSong | null> {
     builtFrom = songs;
   }
   return byVideoId!.get(videoId) ?? null;
+}
+
+// ── The player's star and BitChord Likes ─────────────────────────────────────
+
+/**
+ * BitChord Audio: whether [videoId] (a YouTube id or a Biblioteca file key) is in
+ * BitChord Likes, the YouTube id to keep in step with it, and a setter. The
+ * star shows a like from either list, so a song liked in the Library view (or
+ * on the phone) has its star filled; changing it changes both.
+ */
+export function useBitChordLike(videoId: string | null): {
+  available: boolean;
+  liked: boolean;
+  youTubeId: string | null;
+  set: (liked: boolean) => Promise<void>;
+} {
+  const likes = useLikes();
+  const songs = useLibSongs();
+  const rel = videoId ? relOfKey(videoId) : null;
+  const own = useMemo(() => (rel ? (songs.data?.find((s) => s.p === rel) ?? null) : null), [rel, songs.data]);
+  const youTubeId = rel ? (own?.y[0] ?? null) : videoId;
+  const like =
+    videoId && likes.data
+      ? likes.data.find((l) => (rel && l.f === rel) || (youTubeId && l.y?.includes(youTubeId)) || (own && l.y?.some((y) => own.y.includes(y))))
+      : undefined;
+  return {
+    available: !!lib && !!videoId,
+    liked: !!like,
+    youTubeId,
+    set: async (liked) => {
+      if (!lib || !videoId) return;
+      const list = liked
+        ? await lib.like([{ op: 'like', f: rel ?? undefined, y: youTubeId ?? undefined, t: own?.t ?? undefined, a: own?.a ?? undefined, l: own?.l ?? undefined }])
+        : like
+          ? await lib.like([{ op: 'unlike', key: like.key }])
+          : null;
+      if (list) queryClient.setQueryData(libKeys.likes, list);
+    },
+  };
 }
