@@ -118,6 +118,10 @@ object WebDavClient {
                 if (!visited.add(dir.lowercase())) continue
                 val entries = propfind(dir, username, password).getOrThrow()
                 for (entry in entries) {
+                    // BitChord Audio: hidden folders and files (".bitchord-library" — the
+                    // catalog and its backups, thousands of folders —, ".DS_Store", "._x.m4a")
+                    // aren't music: walked, they were most of a night's listing requests.
+                    if (entry.displayName.startsWith(".")) continue
                     if (entry.isCollection) {
                         if (!visited.contains(entry.url.lowercase())) dirs.add(entry.url)
                     } else {

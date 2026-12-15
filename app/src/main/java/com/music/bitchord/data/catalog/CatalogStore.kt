@@ -7,6 +7,7 @@ import com.music.bitchord.data.webdav.WebDavClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
@@ -15,17 +16,20 @@ import java.security.MessageDigest
 /**
  * BitChord Audio: the files of the catalog v3 (SERIES_PAGES_SPEC.md §2), kept on the phone.
  *
- * `manifest.json` lists every file with its sha1. It is asked for when the app opens and
- * every 30 minutes on Wi-Fi; a copy kept here whose sha1 no longer matches is asked for
- * again, and nothing else is downloaded by itself: a page, a section or a name shard is
- * fetched the first time it is needed ([text]). Without a connection the last copy is used,
- * whatever its sha1.
+ * Each file is checked with pCloud when it is used — a page opened, a song played — not all
+ * of them when the app opens: the folder holding it is listed (one request, at most every
+ * couple of minutes per folder) and the copy kept here is brought again only when pCloud's
+ * size or date for it changed. So what the Mac rewrites shows the next time it is opened.
+ * `manifest.json` (every file's path) is read once a day, or sooner when a page it doesn't
+ * list is asked for. Without a connection the last copy is used.
  */
 object CatalogStore {
 
     private const val TAG = "BitChord"
-    private const val WIFI_EVERY_MS = 30L * 60 * 1000
-    private const val METERED_EVERY_MS = 6L * 60 * 60 * 1000
+    private const val MANIFEST_EVERY_MS = 24L * 60 * 60 * 1000
+    private const val MANIFEST_RETRY_MS = 10L * 60 * 1000
+    /** How long a folder's listing is trusted before the next use asks pCloud again. */
+    private const val FOLDER_FRESH_MS = 2L * 60 * 1000
     private const val MAX_BYTES = 2 * 1024 * 1024
 
     @Volatile private var dir: File? = null
@@ -39,9 +43,22 @@ object CatalogStore {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?) = size > 12
     }
 
+    /** Path → pCloud's "size|date" of the copy kept here (stamps.json). */
+    private val localStamps = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Path → pCloud's "size|date" as last listed. */
+    private val remoteStamps = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** Catalog folder → when it was last listed. */
+    private val folderListedAt = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     fun init(context: Context) {
         dir = File(context.filesDir, "series_catalog/v3").apply { mkdirs() }
         runCatching { File(dir, "manifest.json").takeIf { it.isFile }?.readText()?.let(::readManifest) }
+        runCatching {
+            File(dir, "stamps.json").takeIf { it.isFile }?.readText()?.let { t ->
+                val o = JSONObject(t)
+                o.keys().forEach { k -> localStamps[k] = o.getString(k) }
+            }
+        }
     }
 
     /** Whether the catalog in pCloud (or the copy kept here) is v3. */
@@ -54,56 +71,97 @@ object CatalogStore {
     fun paths(prefix: String): List<String> = files.keys.filter { it.startsWith(prefix) }
 
     /**
-     * Asks pCloud for the manifest again (at once when [force], or the first time; then every
-     * 30 minutes on Wi-Fi, every few hours otherwise) and refreshes the copies kept here that
-     * changed, plus the two indexes.
+     * Reads the manifest again (the list of the catalog's files) — once a day, or at once when
+     * [force]. Nothing else is downloaded here: each file is checked when it is used.
      */
     suspend fun sync(force: Boolean = false) = withContext(Dispatchers.IO) {
-        val every = if (AppSettings.meteredConnection.value == false) WIFI_EVERY_MS else METERED_EVERY_MS
-        if (!force && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return@withContext
+        val every = if (force) MANIFEST_RETRY_MS else MANIFEST_EVERY_MS
+        if (checkedAt != 0L && System.currentTimeMillis() - checkedAt < every && files.isNotEmpty()) return@withContext
         lock.withLock {
-            if (!force && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return@withLock
+            if (checkedAt != 0L && System.currentTimeMillis() - checkedAt < every && files.isNotEmpty()) return@withLock
             val root = SeriesCatalog.rootUrl() ?: return@withLock
             checkedAt = System.currentTimeMillis()
             val text = read(root + "manifest.json") ?: run { diagnose(root); return@withLock }
-            val before = files
             if (!readManifest(text)) {
                 TrackLog.w(TAG, "series catalog v3: manifest.json isn't readable (${text.length} chars, starts '${text.take(40).replace('\n', ' ')}')")
                 return@withLock
             }
             runCatching { write("manifest.json", text) }
-            if (!isV3) {
-                TrackLog.d(TAG, "series catalog v3: manifest.json says schema $schema")
-                return@withLock
-            }
-            val d = dir ?: return@withLock
-            val stale = files.filter { (path, sha) ->
-                val local = File(d, path)
-                local.isFile && (before[path] != sha || sha1(local) != sha)
-            }.keys + listOf("anime-index.json", "games-index.json").filter { it in files && !File(d, it).isFile }
-            var got = 0
-            for (path in stale) if (fetch(path) != null) got++
-            synchronized(parsed) { stale.forEach { parsed.remove(it) } }
-            TrackLog.d(TAG, "series catalog v3: ${files.size} files in pCloud, $got of ${stale.size} changed here brought up to date")
+            TrackLog.d(TAG, "series catalog v3: ${files.size} files listed (each is checked with pCloud when used)")
         }
     }
 
     /**
-     * The text of the catalog file [path] ("anime/pokemon/page.json"): the copy kept here
-     * when its sha1 is the manifest's, else from pCloud (and kept); the old copy when pCloud
-     * can't be reached. Null when there is neither.
+     * Whether the catalog has [path]: the manifest says so, or — when it doesn't — after
+     * reading the manifest again (a page the Mac has just added).
+     */
+    suspend fun knows(path: String): Boolean {
+        if (has(path)) return true
+        sync(force = true)
+        return has(path)
+    }
+
+    /**
+     * The text of the catalog file [path] ("anime/pokemon/page.json"), brought up to date
+     * with pCloud first ([ensureFresh]); the copy kept here when pCloud can't be reached.
      */
     suspend fun text(path: String): String? = withContext(Dispatchers.IO) {
-        val local = dir?.let { File(it, path) }
-        val want = files[path]
-        if (local != null && local.isFile && (want == null || sha1(local) == want)) {
-            return@withContext runCatching { local.readText() }.getOrNull()
+        ensureFresh(path)
+        runCatching { dir?.let { File(it, path) }?.takeIf { it.isFile }?.readText() }.getOrNull()
+    }
+
+    /**
+     * Makes the copy of [path] kept here pCloud's current one: its folder is listed (at most
+     * every couple of minutes) and the file brought again when its size or date changed.
+     */
+    private suspend fun ensureFresh(path: String) {
+        val d = dir ?: return
+        val local = File(d, path)
+        listFolder(path.substringBeforeLast('/', ""))
+        val remote = remoteStamps[path]
+        val mine = localStamps[path]
+        if (local.isFile && (remote == null || remote == mine)) return
+        if (fetch(path) != null && remote != null) {
+            localStamps[path] = remote
+            saveStamps()
         }
-        fetch(path) ?: runCatching { local?.takeIf { it.isFile }?.readText() }.getOrNull()
+    }
+
+    private suspend fun listFolder(folder: String) {
+        val now = System.currentTimeMillis()
+        if (now - (folderListedAt[folder] ?: 0L) < FOLDER_FRESH_MS) return
+        val root = SeriesCatalog.rootUrl() ?: return
+        val url = root + (if (folder.isEmpty()) "" else SeriesCatalog.encodePath(folder) + "/")
+        val listing = WebDavClient.listFiles(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value).getOrNull() ?: return
+        folderListedAt[folder] = now
+        for (e in listing) {
+            if (e.isCollection) continue
+            val name = java.text.Normalizer.normalize(e.displayName, java.text.Normalizer.Form.NFC)
+            remoteStamps[if (folder.isEmpty()) name else "$folder/$name"] = "${e.size ?: ""}|${e.modified ?: ""}"
+        }
+    }
+
+    @Volatile private var stampsSave: kotlinx.coroutines.Job? = null
+
+    private fun saveStamps() {
+        if (stampsSave?.isActive == true) return
+        stampsSave = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            kotlinx.coroutines.delay(5_000)
+            val d = dir ?: return@launch
+            runCatching {
+                val o = JSONObject()
+                localStamps.forEach { (k, v) -> o.put(k, v) }
+                val tmp = File(d, "stamps.json.tmp")
+                tmp.writeText(o.toString())
+                if (!tmp.renameTo(File(d, "stamps.json"))) { File(d, "stamps.json").delete(); tmp.renameTo(File(d, "stamps.json")) }
+            }
+        }
     }
 
     /** [path] parsed, from a short-lived cache of the last files read. */
     suspend fun json(path: String): JSONObject? {
+        // Checked with pCloud first: a copy brought again drops its parsed one.
+        withContext(Dispatchers.IO) { ensureFresh(path) }
         synchronized(parsed) { parsed[path] }?.let { return it }
         val o = text(path)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
         synchronized(parsed) { parsed[path] = o }

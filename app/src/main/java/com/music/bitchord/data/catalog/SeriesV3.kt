@@ -122,7 +122,8 @@ object SeriesV3 {
     /** `page.json` of [kind]/[id] ("anime"/"pokemon"), or null when the series has no v3 page yet. */
     suspend fun page(kind: String, id: String): Page? {
         val path = "$kind/$id/page.json"
-        if (CatalogStore.isV3 && !CatalogStore.has(path) && CatalogStore.paths("$kind/$id/").isEmpty()) return null
+        // A page the Mac has just added isn't in the manifest kept here yet: it is read again first.
+        if (CatalogStore.isV3 && CatalogStore.paths("$kind/$id/").isEmpty() && !CatalogStore.knows(path)) return null
         val o = CatalogStore.json(path) ?: return null
         return runCatching { parsePage(kind, id, o) }.onFailure {
             TrackLog.w(TAG, "series page $kind/$id: page.json unreadable (${it.message})")
