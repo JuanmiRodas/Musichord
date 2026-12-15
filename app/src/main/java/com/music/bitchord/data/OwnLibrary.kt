@@ -182,9 +182,9 @@ object OwnLibrary {
      */
     fun albumCover(name: String, tracks: List<Song>): String? {
         tracks.firstOrNull()?.let { com.music.bitchord.data.covers.CoverOverrides.get(it) }?.let { return it }
+        // BitChord Audio: the cover the library chose for the album (covers.json), not a file's.
+        tracks.firstNotNullOfOrNull { t -> if (isPcloud(t)) com.music.bitchord.data.library.LibraryCovers.coverFor(t.videoId) else null }?.let { return it }
         return com.music.bitchord.data.AlbumReference.coverOf(name) ?: tracks.firstNotNullOfOrNull { it.thumbnailUrl }
-            // BitChord Audio: no picture file beside the album: the one inside its first file.
-            ?: tracks.firstOrNull(::isPcloud)?.let { com.music.bitchord.data.remote.RemoteArtworkStore.embeddedUrlFor(it.videoId) }
     }
 
     fun isCompilationName(name: String): Boolean {

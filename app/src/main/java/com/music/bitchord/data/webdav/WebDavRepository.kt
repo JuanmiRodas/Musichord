@@ -112,6 +112,7 @@ object WebDavRepository {
         com.music.bitchord.data.sources.SourceMap.init(context)
         // BitChord Audio: one reference per recording across likes, downloads and the Mac's library.
         com.music.bitchord.data.library.LibraryLinks.init(context)
+        com.music.bitchord.data.library.LibraryCovers.init(context)
         com.music.bitchord.data.library.LikesImport.init(context)
         com.music.bitchord.data.library.BitChordLikes.init(context)
         com.music.bitchord.data.sources.JapaneseNames.init(context)
@@ -435,7 +436,8 @@ object WebDavRepository {
             // Covers: "cover - <Album>.jpg" beside the file or one folder up
             // (your layout files them in the artist folder), else any cover.
             val nearby = artByDir[dirKey(entry.url)].orEmpty() + artByDir[parentDirKey(entry.url)].orEmpty()
-            song.copy(thumbnailUrl = artworkFor(entry.url, nearby, song.albumName))
+            // BitChord Audio: the album cover the library chose (covers.json) before any picture file.
+            song.copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.coverFor(entry.url) ?: artworkFor(entry.url, nearby, song.albumName))
         }
     }
 

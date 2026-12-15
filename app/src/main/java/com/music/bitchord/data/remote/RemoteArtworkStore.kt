@@ -42,6 +42,9 @@ object RemoteArtworkStore {
      */
     suspend fun resolveArt(context: Context, song: Song): String? {
         song.thumbnailUrl?.let { return it }
+        // BitChord Audio: the album cover the library chose, before the picture inside the file
+        // (often the single's or the first album's, not this album's).
+        com.music.bitchord.data.library.LibraryCovers.coverFor(song.videoId)?.let { return it }
         val key = song.videoId
         memory[key]?.let { return it }
         val appContext = context.applicationContext
