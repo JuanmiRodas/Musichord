@@ -48,6 +48,15 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object QualityUpgrade {
 
+    /**
+     * BitChord Audio: a song's source is settled as it starts. A better copy (or your
+     * file, or the song release of a video) found later than this into the song is kept
+     * for its next play instead of being cut in under the music; an upgrade asked for
+     * by hand still swaps.
+     */
+    const val LATE_SWAP_LIMIT_MS = 6_000L
+
+
     private const val TAG = "BitChord"
 
     /** The marker that distinguishes an upgraded item from the one it replaced. */

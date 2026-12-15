@@ -174,6 +174,11 @@ internal class AudioFirst(
             repeat(SWAP_ATTEMPTS) {
                 val live = currentPlayer() ?: return@launch
                 if (live.currentMediaItem?.mediaId != item.mediaId) return@launch
+                // BitChord Audio: settled as the song starts; found later, it waits for the next play.
+                if (live.currentPosition > QualityUpgrade.LATE_SWAP_LIMIT_MS) {
+                    TrackLog.d(TAG, "audio-first: '${song.title}' found ${live.currentPosition / 1000}s in; plays from it next time", about = song.videoId)
+                    return@launch
+                }
                 if (swapCurrent(audio.toMediaItem())) {
                     TrackLog.d(TAG, "audio-first: '${song.title}' cross-faded to ${audio.videoId}", about = song.videoId)
                     return@launch
@@ -192,7 +197,7 @@ internal class AudioFirst(
          * starting on the video's own sound. Short: a cache hit is instant,
          * and a slow lookup carries on in [onBecameCurrent] while it plays.
          */
-        const val START_TIMEOUT_MS = 800L
+        const val START_TIMEOUT_MS = 2_500L
         const val SWAP_ATTEMPTS = 6
         const val SWAP_RETRY_MS = 2_000L
         const val FALLBACK_TIMEOUT_MS = 15_000L

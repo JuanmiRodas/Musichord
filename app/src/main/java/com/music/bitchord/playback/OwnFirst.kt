@@ -166,7 +166,7 @@ internal class OwnFirst(
         val item = items.getOrNull(startIndex) ?: return items
         val song = item.toSong()
         if (!wants(song)) return items
-        // BitChord Audio: the song isn't held for this — past a second it starts as queued
+        // BitChord Audio: the song is held for this at most two seconds — past that it starts as queued
         // and the copy is cross-faded in once found (see [onBecameCurrent]).
         val file = kotlinx.coroutines.withTimeoutOrNull(START_WAIT_MS) {
             withContext(Dispatchers.Default) { bestFor(song) }
@@ -228,6 +228,11 @@ internal class OwnFirst(
                 claimed -= item.mediaId
                 return@launch
             }
+            // BitChord Audio: settled as the song starts; found later, it waits for the next play.
+            if (live.currentPosition > QualityUpgrade.LATE_SWAP_LIMIT_MS) {
+                TrackLog.d(TAG, "own-first: '${song.title}' found ${live.currentPosition / 1000}s in; plays from it next time", about = song.videoId)
+                return@launch
+            }
             if (swapCurrent(file.toMediaItem())) {
                 TrackLog.d(TAG, "own-first: '${song.title}' cross-faded to your file", about = song.videoId)
             }
@@ -247,6 +252,6 @@ internal class OwnFirst(
         fun claimedRecently(mediaId: String): Boolean =
             claimed[mediaId]?.let { System.currentTimeMillis() - it < 60_000L } == true
         private const val LOOK_AHEAD = 3
-        private const val START_WAIT_MS = 700L
+        private const val START_WAIT_MS = 2_000L
     }
 }

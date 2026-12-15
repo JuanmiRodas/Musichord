@@ -179,9 +179,12 @@ object LyricsTranslation {
         val slots = flatten(lines)
         if (slots.isEmpty()) return Result.Unavailable
         val cacheKey = cacheKey(trackId, target, slots)
-        val cached = memory.get(cacheKey) ?: readCache(cacheKey)?.also {
-            memory.put(cacheKey, it)
-        }
+        // BitChord Audio: kept by the lines alone too, so the same lyrics on another copy of
+        // the song (its download, your file, the YouTube row) are not translated again.
+        val linesKey = cacheKey("", target, slots)
+        val cached = memory.get(cacheKey) ?: memory.get(linesKey)
+            ?: readCache(cacheKey)?.also { memory.put(cacheKey, it) }
+            ?: readCache(linesKey)?.also { memory.put(linesKey, it) }
         if (cached != null && cached.version == CACHE_VERSION && cached.texts.size == slots.size) {
             return if (sameLanguage(cached.sourceLanguage, target)) {
                 Result.SameLanguage(cached.sourceLanguage)
@@ -261,7 +264,8 @@ object LyricsTranslation {
             texts = translated,
         )
         memory.put(cacheKey, entry)
-        writeCache(cacheKey, entry)
+        memory.put(linesKey, entry)
+        writeCache(linesKey, entry)
 
         return if (sameLanguage(source, target)) {
             Result.SameLanguage(source)
@@ -338,9 +342,10 @@ object LyricsTranslation {
         // deliberately excluded from this cache key: changing "translate to"
         // cannot change how the source language is pronounced.
         val cacheKey = cacheKey(trackId, "romanize-jp3", slots) // BitChord Audio: -jp2: romaji made before Chinese forms were read as Japanese are made again.
-        val cached = memory.get(cacheKey) ?: readCache(cacheKey)?.also {
-            memory.put(cacheKey, it)
-        }
+        val linesKey = cacheKey("", "romanize-jp3", slots)
+        val cached = memory.get(cacheKey) ?: memory.get(linesKey)
+            ?: readCache(cacheKey)?.also { memory.put(cacheKey, it) }
+            ?: readCache(linesKey)?.also { memory.put(linesKey, it) }
         if (cached != null && cached.version == CACHE_VERSION && cached.texts.size == slots.size) {
             return RomanizationResult.Romanized(
                 lines = rebuild(lines, slots, cached.texts),
@@ -378,7 +383,8 @@ object LyricsTranslation {
             texts = romanized,
         )
         memory.put(cacheKey, entry)
-        writeCache(cacheKey, entry)
+        memory.put(linesKey, entry)
+        writeCache(linesKey, entry)
         return RomanizationResult.Romanized(
             lines = rebuild(lines, slots, romanized),
             sourceLanguage = source,

@@ -1503,6 +1503,19 @@ class PlaybackService : MediaLibraryService() {
             val newUri = com.music.bitchord.download.Downloads.saved.value[id] ?: return@swap
             smoothSwapCurrentTrackVersion(current.toSong().copy(localUri = newUri).toMediaItem())
         }
+        com.music.bitchord.download.DownloadUpgrader.refreshQueued = refresh@{ id ->
+            val live = player ?: return@refresh
+            val newUri = com.music.bitchord.download.Downloads.saved.value[id] ?: return@refresh
+            for (i in 0 until live.mediaItemCount) {
+                if (i == live.currentMediaItemIndex) continue
+                val item = live.getMediaItemAt(i)
+                if (item.mediaId != id) continue
+                val scheme = item.localConfiguration?.uri?.scheme
+                if (scheme != "content" && scheme != "file") continue
+                if (item.localConfiguration?.uri?.toString() == newUri) continue
+                live.replaceInQueue(i, item.toSong().copy(localUri = newUri).toMediaItem().withQueueIdentityOf(item))
+            }
+        }
         // BitChord Audio: screen off while playing → the always-on music screen.
         runCatching {
             com.music.bitchord.aod.AodTrigger.attach(this) {
@@ -5576,13 +5589,15 @@ class PlaybackService : MediaLibraryService() {
      * served from the disk cache was never resolved at all and is judged here
      * instead — see [adoptCachedTrack] and [QualityUpgrade.adoptUnresolved].
      */
-    private fun lookForBetterCopy(player: ExoPlayer) {
+    private fun lookForBetterCopy(player: ExoPlayer, manual: Boolean = false) {
         val item = player.currentMediaItem ?: return
         val mediaId = item.mediaId
         val uri = item.localConfiguration?.uri
         val alreadyPending = QualityUpgrade.isPending(mediaId)
         val shelved = QualityUpgrade.shelvedFor(mediaId)
         if (shelved == null && !alreadyPending && !QualityUpgrade.couldStillUpgrade(mediaId, uri)) return
+        // BitChord Audio: a kept upgrade waits for the song's next start, not cut in mid-song.
+        if (shelved != null && !manual && player.currentPosition > QualityUpgrade.LATE_SWAP_LIMIT_MS) return
         if (upgradeJob?.isActive == true) {
             // Already hunting for this track. One left over from a track the
             // queue has moved past is a different matter: it can only come
@@ -5611,7 +5626,7 @@ class PlaybackService : MediaLibraryService() {
                 TrackLog.d("BitChord", "re-offering the upgrade already proved for $mediaId")
                 NerdStats.onLosslessRaceStart(mediaId)
                 try {
-                    swapIn(mediaId, shelved)
+                    swapIn(mediaId, shelved, automatic = !manual)
                 } finally {
                     NerdStats.onLosslessRaceEnd(mediaId)
                 }
@@ -5658,7 +5673,7 @@ class PlaybackService : MediaLibraryService() {
                 QualityUpgrade.lookAgain(mediaId, playingSeconds)
             } ?: return@launch
             try {
-                swapIn(mediaId, better)
+                swapIn(mediaId, better, automatic = !manual)
             } finally {
                 // The badge comes down when the upgrade is done, not when the
                 // search that found it was — including the deliberate wait in
@@ -5730,7 +5745,7 @@ class PlaybackService : MediaLibraryService() {
         SourceRegistry.clearCompletedAddonTrackCalls()
         QualityUpgrade.askByHand(mediaId)
         TrackLog.d("BitChord", "upgrade asked for by hand for $mediaId", about = mediaId)
-        lookForBetterCopy(player)
+        lookForBetterCopy(player, manual = true)
     }
 
     /**
@@ -5904,7 +5919,7 @@ class PlaybackService : MediaLibraryService() {
      * playback URI differs, so an item rebuilt identically would be accepted
      * and quietly keep playing the old stream.
      */
-    private suspend fun swapIn(mediaId: String, stream: SourceStream) {
+    private suspend fun swapIn(mediaId: String, stream: SourceStream, automatic: Boolean = true) {
         // A search or a shelved proof can outlive the ceiling it was made
         // under — see [onCeilingLowered]. Asked again here, where it decides
         // whether the audio is cut, rather than only where it was found.
@@ -5913,6 +5928,11 @@ class PlaybackService : MediaLibraryService() {
             return
         }
         val at = withContext(Dispatchers.Main) { swapPointFor(mediaId) } ?: return
+        if (automatic && at.position > QualityUpgrade.LATE_SWAP_LIMIT_MS) {
+            QualityUpgrade.shelve(mediaId, stream)
+            TrackLog.d("BitChord", "upgrade for $mediaId found ${at.position / 1000}s in: kept for the next play, not cut in", about = mediaId)
+            return
+        }
         if (at.duration > 0 && at.duration - at.position < UPGRADE_MIN_REMAINING_MS) {
             TrackLog.d("BitChord", "upgrade abandoned: only ${at.duration - at.position}ms of the track left")
             return
@@ -6035,6 +6055,11 @@ class PlaybackService : MediaLibraryService() {
                 // was indistinguishable from never having looked.
                 QualityUpgrade.shelve(mediaId, stream)
                 TrackLog.d("BitChord", "upgrade for $mediaId proved but the queue moved on; shelved")
+                return@withContext
+            }
+            if (automatic && now.position > QualityUpgrade.LATE_SWAP_LIMIT_MS) {
+                QualityUpgrade.shelve(mediaId, stream)
+                TrackLog.d("BitChord", "upgrade for $mediaId proved ${now.position / 1000}s in: kept for the next play, not cut in", about = mediaId)
                 return@withContext
             }
             val player = player ?: return@withContext

@@ -34,6 +34,9 @@ object DownloadUpgrader {
     private const val PREFS = "bitchord_download_upgrades"
     private const val RECHECK_MS = 30L * 24 * 60 * 60 * 1000
     private const val MIN_GAIN_KBPS = 64
+
+    /** BitChord Audio: a download at this or better is kept as it is — nothing is looked for. */
+    private const val GOOD_ENOUGH_KBPS = 250
     private const val PAUSE_MS = 4_000L
     private const val SAVE_TIMEOUT_MS = 10L * 60 * 1000
 
@@ -67,7 +70,7 @@ object DownloadUpgrader {
         val now = System.currentTimeMillis()
         val songs = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
             .filter { LocalLikes.isYouTubeId(it.videoId) }
-            .filter { (savedKbps(it.downloadFormat) ?: 0) < 256 }
+            .filter { (savedKbps(it.downloadFormat) ?: 0) < GOOD_ENOUGH_KBPS }
             .filter { now - (prefs?.getLong(it.videoId, 0L) ?: 0L) > RECHECK_MS }
         if (songs.isEmpty()) return
         TrackLog.d(TAG, "download upgrade: checking ${songs.size} downloads for a better copy")
@@ -90,17 +93,22 @@ object DownloadUpgrader {
     @Volatile var playing: String? = null
     @Volatile var swapToSaved: ((videoId: String) -> Unit)? = null
 
+    /** BitChord Audio: set by the playback service — queued rows of a song pointed at its new file. */
+    @Volatile var refreshQueued: ((videoId: String) -> Unit)? = null
+
     /**
      * A download that starts playing at less than 256 kbps: it plays as it is,
      * at once, while a better copy is looked for and downloaded beside it.
-     * Once saved, the song cross-fades to the new file where it is; the old
-     * file is deleted when the song is over, never under it.
+     * The song is not switched under the music: the new file plays from its
+     * next play, and the old one is deleted once the song is over.
      */
     fun onPlaying(context: Context, videoId: String) {
         if (prefs == null) prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!AppSettings.upgradeDownloads.value || AppSettings.meteredConnection.value != false) return
         if (!LocalLikes.isYouTubeId(videoId)) return
         val (uri, format) = Downloads.savedEntry(videoId) ?: return
+        // BitChord Audio: already good enough — no library copy, no better copy looked for.
+        if ((savedKbps(format) ?: 0) >= GOOD_ENOUGH_KBPS) return
         // BitChord Audio: a download not made from the song's file in the Mac's library (an old
         // file with its old name, YouTube's or JioSaavn's copy) is made again from it — the new
         // name, the library's quality — the next time the song plays. Once per file.
@@ -119,7 +127,6 @@ object DownloadUpgrader {
             return
         }
         if (library != null) return
-        if ((savedKbps(format) ?: 0) >= 256) return
         val now = System.currentTimeMillis()
         if (now - (prefs?.getLong(videoId, 0L) ?: 0L) <= RECHECK_MS) return
         if (!upgradingNow.add(videoId)) return
@@ -141,6 +148,7 @@ object DownloadUpgrader {
         for ((videoId, oldUri) in retired.entries.toList()) {
             if (videoId == playing) continue
             retired.remove(videoId)
+            runCatching { refreshQueued?.invoke(videoId) }
             runCatching { DownloadStore.delete(context, oldUri.toUri()) }
             TrackLog.d(TAG, "download upgrade: removed the old file of $videoId")
         }
@@ -165,12 +173,12 @@ object DownloadUpgrader {
             return false
         }
         if (playing == song.videoId) {
+            // BitChord Audio: not cut in under the music — the new file plays next time.
             retired[song.videoId] = oldUri
-            withContext(Dispatchers.Main) { swapToSaved?.invoke(song.videoId) }
         } else {
             runCatching { DownloadStore.delete(context, oldUri.toUri()) }
         }
-        TrackLog.d(TAG, "download from the library: '${song.title}' now plays from its new file")
+        TrackLog.d(TAG, "download from the library: '${song.title}' saved; plays from its new file next time")
         return true
     }
 
@@ -192,10 +200,9 @@ object DownloadUpgrader {
         }
         if (newUri == null || newUri == oldUri) return false
         if (playing == song.videoId) {
-            // Under the music: cross-faded to the new file; the old one goes when the song does.
+            // BitChord Audio: not cut in under the music — the new file plays next time.
             retired[song.videoId] = oldUri
-            withContext(Dispatchers.Main) { swapToSaved?.invoke(song.videoId) }
-            TrackLog.d(TAG, "download upgrade: '${song.title}' now plays from its new file")
+            TrackLog.d(TAG, "download upgrade: '${song.title}' saved; plays from its new file next time")
         } else {
             runCatching { DownloadStore.delete(context, oldUri.toUri()) }
         }

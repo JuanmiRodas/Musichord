@@ -545,8 +545,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _lyricsSource.value = null
                 _lyricsChecked.value = true
                 val japanese = com.music.bitchord.data.lyrics.LyricsQuality.looksJapanese(mine)
+                // BitChord Audio: kept word by word (and the song as sung, not a translation) is
+                // final — no new search, no new check.
                 val already = com.music.bitchord.data.lyrics.LyricsQuality.score(mine, japanese, durationMs) >=
-                    com.music.bitchord.data.lyrics.LyricsQuality.WORD + (if (japanese) 300 else 0)
+                    com.music.bitchord.data.lyrics.LyricsQuality.WORD
                 // BitChord Audio: lyrics you picked from the search are looked over too —
                 // replaced only by word-by-word lyrics of the same song (and can be put back).
                 if (!com.music.bitchord.data.lyrics.LyricsKeeper.mayUpgrade(videoId) || already || durationMs <= 0L) {
