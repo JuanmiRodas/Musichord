@@ -234,3 +234,24 @@ En el móvil (`data/library/LibraryLinks.kt`):
 
 **Para el Mac:** si `built.json` v2 llega a pCloud, puede escribir también este archivo (o el móvil leer ambos).
 Las entradas `bc-…` son archivos sin `BITCHORD_ID`: al ponérselo, conviene usar ese mismo valor.
+
+### 2026-12-15 · móvil · `likes-import.json`: Me gusta revisados en el Mac (Spotify y otros)
+
+El revisor de Me gusta del Mac deja en `Biblioteca/.bitchord-library/likes-import.json` las canciones que deben estar
+en Me gusta (por ejemplo, los Me gusta de Spotify ya emparejados con la biblioteca o con YouTube Music):
+
+```jsonc
+{ "version": 1, "updated": 1797000000000, "likes": [ {
+  "key": "spotify:track:4uLU6hMCjMI75M1A2tKUQC", // id estable del Me gusta (se aplica una sola vez)
+  "f": "Carly Rae Jepsen/2026 - Day and Night/20 - Diver - … .m4a", // archivo de Biblioteca, si lo hay
+  "id": "778eac47-…",          // BITCHORD_ID, opcional
+  "y": "Cx_OhfuuHnM",          // canción de YouTube Music, si la hay
+  "t": "Diver", "a": "Carly Rae Jepsen", "l": "Day and Night", "s": 186.9, "from": "spotify"
+} ] }
+```
+
+En el móvil (`data/library/LikesImport.kt`), con Wi‑Fi, cada 30 min y solo si pCloud cambió el archivo (tamaño o fecha):
+- Con `y` (o un id de YouTube de esa grabación en `song-links.json`): Me gusta en YouTube Music, de uno en uno y con
+  4 s entre cada uno; el archivo de Biblioteca queda unido a esa canción.
+- Sin canción de YouTube pero con archivo: Me gusta local de BitChord en el archivo.
+- Lo que quitaste de Me gusta en la app no se vuelve a añadir. Cada `key` se aplica una vez; para repetir una, cambia su `key`.

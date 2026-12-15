@@ -89,6 +89,9 @@ object LibraryLinks {
     /** Bumped each time the links are read anew. */
     val version: StateFlow<Int> = _version.asStateFlow()
 
+    /** pCloud's "size|date" of the copy read last (this run). */
+    @Volatile private var lastStamp: String? = null
+
     fun init(context: Context) {
         if (dir != null) return
         dir = context.filesDir
@@ -114,6 +117,12 @@ object LibraryLinks {
             if (!force && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return
             val url = SeriesCatalog.libraryUrl()?.let { it + SeriesCatalog.encodePath(PATH) } ?: return
             checkedAt = System.currentTimeMillis()
+            // BitChord Audio: its folder listed first (a small request): the 3 MB file is read
+            // only when pCloud's size or date for it changed since the copy kept here.
+            val stamp = WebDavClient.listFiles(url.substringBeforeLast('/') + "/", AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
+                .getOrNull()?.firstOrNull { it.displayName == PATH.substringAfterLast('/') }?.let { "${it.size}|${it.modified}" }
+            val kept0 = dir?.let { File(it, CACHE) }
+            if (!force && stamp != null && stamp == lastStamp && kept0?.isFile == true) return
             val text = WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, MAX_BYTES)
                 .onFailure { TrackLog.w(TAG, "song links: reading $url failed: ${it.javaClass.simpleName} ${it.message}") }
                 .getOrNull()?.takeIf { it.isNotBlank() } ?: return
@@ -122,6 +131,7 @@ object LibraryLinks {
                 return
             }
             if (read(text, "pCloud")) runCatching { kept?.writeText(text) }
+            lastStamp = stamp
         }
     }
 
