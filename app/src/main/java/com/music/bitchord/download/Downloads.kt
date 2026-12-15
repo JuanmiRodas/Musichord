@@ -24,6 +24,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
@@ -170,7 +171,16 @@ object Downloads {
         DownloadLayout.init(context)
         DownloadSkips.init(context)
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            // BitChord Audio: downloads whose file was deleted outside the app (a file manager, the
+            // whole Music/BitChord folder) are forgotten at once, so they can be downloaded again.
+            runCatching { getDownloadedSongs(context.applicationContext) }
             runCatching { DownloadLayout.reorganise(context.applicationContext) }
+            // BitChord Audio: Music/BitChord follows Biblioteca — each time the song links are
+            // read anew, downloads of the library's songs go where the library has them now.
+            com.music.bitchord.data.library.LibraryLinks.version.collect { v ->
+                if (v > 0) runCatching { DownloadLayout.followLibrary(context.applicationContext) }
+                    .onFailure { Log.w(TAG, "download mirror failed: ${it.message}") }
+            }
         }
     }
 
@@ -1211,6 +1221,10 @@ object Downloads {
         }
     }
 
+    /** BitChord Audio: tries of one download through network failures, and the wait for a connection. */
+    private const val NETWORK_TRIES = 4
+    private const val NETWORK_WAIT_MS = 15L * 60 * 1000
+
     /** fork: [onStopped]'s reason when no context is at hand to read the translated one. */
     internal const val STOPPED_BY_ANDROID = "Stopped by Android; tap to retry"
 
@@ -1248,13 +1262,30 @@ object Downloads {
         DownloadSession.running(id, 0f)
 
         try {
-            val plan = prepare(context, song)
-            // The manager is showing the row that was tapped, which for a music
-            // video is the wrong title and the wrong cover for the file actually
-            // being written. Corrected here rather than left to disagree with
-            // the notification and with the Downloads page afterwards.
-            DownloadSession.retitle(id, plan.track)
-            transfer(context, song, plan)
+            // BitChord Audio: a long queue (the whole library downloaded again) outlives a dropped
+            // connection: a network failure waits for the network and tries again, up to
+            // [NETWORK_TRIES] times, instead of leaving hundreds of failed rows.
+            var attempt = 1
+            while (true) {
+                try {
+                    val plan = prepare(context, song)
+                    // The manager is showing the row that was tapped, which for a music
+                    // video is the wrong title and the wrong cover for the file actually
+                    // being written. Corrected here rather than left to disagree with
+                    // the notification and with the Downloads page afterwards.
+                    DownloadSession.retitle(id, plan.track)
+                    transfer(context, song, plan)
+                    break
+                } catch (e: java.io.IOException) {
+                    if (attempt >= NETWORK_TRIES) throw e
+                    Log.d(TAG, "download of $id interrupted (${e.javaClass.simpleName}: ${e.message}); trying again when connected (${attempt + 1}/$NETWORK_TRIES)")
+                    kotlinx.coroutines.withTimeoutOrNull(NETWORK_WAIT_MS) {
+                        AppSettings.meteredConnection.first { it != null }
+                    }
+                    kotlinx.coroutines.delay(5_000L * attempt)
+                    attempt++
+                }
+            }
         } catch (e: CancellationException) {
             _active.update { if (it[id] is DownloadState.Failed || it[id] is DownloadState.Queued) it else it - id } // fork: was clear(id); keeps [onStopped]'s "tap to retry", and the Queued row of the same song tapped again while this job unwinds
             throw e
@@ -1479,6 +1510,7 @@ object Downloads {
                 val savedUri = destination.commit()
                 pending = null
                 remember(song, track, savedUri, route.downloadFormat, artworkUri)
+                route.fromLibrary?.let { DownloadUpgrader.markFromLibrary(id, it) }
                 DownloadSession.done(id)
                 clear(id)
                 Log.d(TAG, "saved ${place.folder}/$name")
@@ -1520,7 +1552,18 @@ object Downloads {
         val downloadFormat: String? = null,
         val taggable: Boolean = true,
         val offlineHls: Manifest? = null,
+        /** BitChord Audio: the library file's id when this is a copy of it. */
+        val fromLibrary: String? = null,
         val write: suspend (OutputStream, (written: Long, total: Long) -> Unit) -> Unit,
+    )
+
+    /** BitChord Audio: a copy of the library's own file — saved as it is, not retagged. */
+    private fun Route.untouched(url: String? = null): Route = Route(
+        fromLibrary = url?.let { com.music.bitchord.data.webdav.WebDavConfig.idFor(it) },
+        // The library file's own extension when it is the same kind of file (.opus for an Ogg).
+        extension = url?.substringAfterLast('/')?.substringAfterLast('.', "")?.lowercase(java.util.Locale.ROOT)
+            ?.takeIf { (it == extension) || (it == "opus" && extension == "ogg") || (it == "m4b" && extension == "m4a") } ?: extension, mimeType = mimeType, describe = "$describe, from the library",
+        downloadFormat = downloadFormat, taggable = false, offlineHls = offlineHls, write = write,
     )
 
     /**
@@ -1559,9 +1602,29 @@ object Downloads {
         if (com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(track.videoId) && DownloadSkips.allowed(DownloadSkips.Choice.MY_LIBRARY)) {
             val url = com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(track.videoId)
             val kept = url?.let { keepable(SourceStream(url = it), null) }
-            kept?.let { sourceRoute(context, track, it) }?.let { return it }
+            kept?.let { sourceRoute(context, track, it) }?.let { return it.untouched(url) }
             com.music.bitchord.data.TrackLog.w(TAG, "${track.videoId}: the pCloud file couldn't be read for a download (${if (url == null) "no address" else "not readable"})")
+            // BitChord Audio: with no connection it's the network, not pCloud: [run] waits and tries again.
+            if (AppSettings.meteredConnection.value == null) throw java.io.IOException("No connection")
             error("Couldn't read this song from your pCloud — check the connection in pCloud settings")
+        }
+        // BitChord Audio: a song that is in the Mac's library (song links) is downloaded from its
+        // file in pCloud, as it is — the library's bytes, tags and cover, under the library's name
+        // (see [DownloadLayout.place]) — before any other source is looked at. Only when pCloud
+        // can't give it does the song go to the sources and YouTube as before.
+        if (DownloadSkips.allowed(DownloadSkips.Choice.MY_LIBRARY)) {
+            com.music.bitchord.data.library.LibraryLinks.libraryFileFor(track.videoId)
+                ?.takeIf { it != track.videoId }
+                ?.let { com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(it) }
+                ?.let { url ->
+                    val kept = keepable(SourceStream(url = url), null)
+                    kept?.let { sourceRoute(context, track, it) }?.let {
+                        Log.d(TAG, "${track.videoId}: downloading the library's file ${android.net.Uri.decode(url.substringAfterLast('/'))}")
+                        return it.untouched(url)
+                    }
+                    if (AppSettings.meteredConnection.value == null) throw java.io.IOException("No connection")
+                    com.music.bitchord.data.TrackLog.w(TAG, "${track.videoId}: the library's file couldn't be read from pCloud; looking elsewhere")
+                }
         }
         val row = SourceRegistry.parseTrackKey(track.videoId)
         // BitChord Audio: a row of a source not allowed for downloads is matched elsewhere.

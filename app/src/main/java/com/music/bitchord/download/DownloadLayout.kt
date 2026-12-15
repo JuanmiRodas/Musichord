@@ -48,14 +48,14 @@ object DownloadLayout {
     /** The place for [song], from what is known now (no lookups). */
     fun place(song: Song, extension: String, albumFolder: Boolean = albumFolderFor(song.artist, song.albumName, adding = 1)): Place {
         // BitChord Audio: a song of the Mac's library is saved as the library has it — its
-        // folders and its file name (song links, LIBRARY_LINK.md) — so the phone's copy and
-        // Biblioteca's are one file under one name.
-        com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.let { rec ->
-            val parts = rec.file.split('/').map { clean(it) }.filter { it.isNotEmpty() }
+        // folders and its file name, untouched (song links, LIBRARY_LINK.md; or the path of the
+        // pCloud file itself) — so Music/BitChord mirrors Biblioteca: one file under one name.
+        libraryPathOf(song.videoId)?.let { path ->
+            val parts = path.split('/').map { clean(it) }.filter { it.isNotEmpty() }
             if (parts.size >= 2) {
-                val folder = parts.dropLast(1).joinToString("/") { it.take(80) }
+                val folder = parts.dropLast(1).joinToString("/") { fitBytes(it, MAX_NAME_BYTES) }
                 val stem = parts.last().substringBeforeLast('.')
-                return Place(folder, "${stem.take(MAX_STEM).trimEnd()}.$extension")
+                return Place(folder, "${fitBytes(stem, MAX_NAME_BYTES - 1 - extension.toByteArray().size)}.$extension")
             }
         }
         val artist = clean(display(song.artist)).ifEmpty { "Unknown Artist" }
@@ -70,6 +70,46 @@ object DownloadLayout {
         val folder = if (albumFolder && album != null) "${artist.take(80)}/${album.take(80)}" else artist.take(80)
         return Place(folder, "${stem.take(MAX_STEM).trimEnd()}.$extension")
     }
+
+    /**
+     * BitChord Audio: where [videoId]'s file is in Biblioteca (relative to it, NFC): the song
+     * links' file for its recording, or — a pCloud file of the library played as itself — its
+     * own path. Null for a song that isn't in the library.
+     */
+    fun libraryPathOf(videoId: String): String? {
+        com.music.bitchord.data.library.LibraryLinks.recFor(videoId)?.let { rec ->
+            if (!com.music.bitchord.data.sources.NotSame.blocked(videoId, com.music.bitchord.data.library.LibraryLinks.fileIdOf(rec.file) ?: "")) {
+                return Normalizer.normalize(rec.file.trimStart('/'), Normalizer.Form.NFC)
+            }
+        }
+        val url = com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(videoId) ?: return null
+        val root = com.music.bitchord.data.catalog.SeriesCatalog.libraryUrl() ?: return null
+        fun decode(u: String) = runCatching { java.net.URLDecoder.decode(u.replace("+", "%2B"), "UTF-8") }.getOrDefault(u)
+        val file = decode(url.substringAfter("://").substringAfter('/'))
+        val base = decode(root.substringAfter("://").substringAfter('/')).trimEnd('/') + "/"
+        if (!file.startsWith(base)) return null
+        return Normalizer.normalize(file.removePrefix(base), Normalizer.Form.NFC).takeIf { it.isNotBlank() }
+    }
+
+    /** [s] cut, at a whole character, to at most [max] bytes of UTF-8 — what Android's file names allow. */
+    private fun fitBytes(s: String, max: Int): String {
+        if (s.toByteArray().size <= max) return s
+        val out = StringBuilder()
+        var bytes = 0
+        var i = 0
+        while (i < s.length) {
+            val cp = s.codePointAt(i)
+            val n = String(Character.toChars(cp)).toByteArray().size
+            if (bytes + n > max) break
+            out.appendCodePoint(cp)
+            bytes += n
+            i += Character.charCount(cp)
+        }
+        return out.toString().trimEnd()
+    }
+
+    /** Android (ext4, f2fs) allows 255 bytes in a file or folder name; a little is kept spare. */
+    private const val MAX_NAME_BYTES = 250
 
     /** Whether [artist]'s [album] has more than [ALBUM_FOLDER_AFTER] songs downloaded, counting [adding] more. */
     fun albumFolderFor(artist: String, album: String?, adding: Int = 0): Boolean {
@@ -167,5 +207,33 @@ object DownloadLayout {
         }
         if (only == null) prefs?.edit()?.putInt("version", LAYOUT_VERSION)?.apply()
         if (moved > 0) Log.d(TAG, "download layout: moved $moved files")
+    }
+
+    /**
+     * BitChord Audio: keeps the downloads of Biblioteca's songs where Biblioteca has them now.
+     * Run each time the song links are read anew: a file the Mac renamed or moved is renamed
+     * or moved on the phone too (no download — the same bytes, a new place). Nothing else is
+     * touched.
+     */
+    suspend fun followLibrary(context: Context) {
+        val metas = Downloads.savedMetadataSnapshot().values.distinctBy { it.uri }
+        var moved = 0
+        var failed = 0
+        for (meta in metas) {
+            if (libraryPathOf(meta.videoId) == null) continue
+            val uri = Uri.parse(meta.uri)
+            if (uri.lastPathSegment == "playlist.m3u8") continue
+            val now = DownloadStore.placeOf(context, uri) ?: continue
+            val ext = now.second.substringAfterLast('.', "m4a")
+            val song = Song(videoId = meta.videoId, title = meta.title, artist = meta.artist, thumbnailUrl = meta.thumbnailUrl, durationText = meta.durationText, albumName = meta.albumName)
+            val target = place(song, ext)
+            fun nfc(x: String) = Normalizer.normalize(x.trim('/'), Normalizer.Form.NFC)
+            if (nfc(now.first) == nfc(target.folder) && nfc(now.second) == nfc(target.name)) continue
+            val to = DownloadStore.move(context, uri, target.folder, target.name)
+            if (to == null) { failed++; continue }
+            if (to != uri) Downloads.relocate(meta.uri, to.toString())
+            moved++
+        }
+        if (moved > 0 || failed > 0) com.music.bitchord.data.TrackLog.d(TAG, "download mirror: $moved file(s) moved to where Biblioteca has them${if (failed > 0) ", $failed couldn't be moved" else ""}")
     }
 }

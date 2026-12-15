@@ -156,6 +156,11 @@ object DownloadUpgrader {
 
     private const val LIB = "lib:"
 
+    /** BitChord Audio: [videoId]'s download was just made from [library] — nothing to make again. */
+    fun markFromLibrary(videoId: String, library: String) {
+        prefs?.edit()?.putString(LIB + videoId, library)?.apply()
+    }
+
     /**
      * BitChord Audio: [song]'s download made again from [library] (its file in Biblioteca, which
      * the source map now gives for it), under the library's name; the old file goes as with an
