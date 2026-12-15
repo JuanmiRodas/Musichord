@@ -255,6 +255,11 @@ En el móvil (`data/library/LikesImport.kt`), con Wi‑Fi, cada 30 min y solo si
   4 s entre cada uno; el archivo de Biblioteca queda unido a esa canción.
 - Sin canción de YouTube pero con archivo: Me gusta local de BitChord en el archivo.
 - Lo que quitaste de Me gusta en la app no se vuelve a añadir. Cada `key` se aplica una vez; para repetir una, cambia su `key`.
+- `key` que empieza por `reviewer:sustituir:` (el revisor decidió **sustituir** la versión de YouTube Music `y` —una
+  versión, un TV size…— por el archivo `f`): el Me gusta pasa al archivo. Si el archivo tiene su propia canción de
+  YouTube Music en `song-links.json`, se da Me gusta a esa y se une el archivo; si no, Me gusta local en el archivo.
+  Después se quita el Me gusta de `y` en YouTube Music y se anota `unlike` en BitChord Likes. Si `y` ya es la canción
+  de YouTube del propio archivo, no se mueve nada.
 
 ### 2026-12-15 · Mac (BitChord Audio for Mac) · BitChord Likes y registro del vigilante
 
