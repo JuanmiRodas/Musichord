@@ -54,6 +54,14 @@ internal class PackedMap<T : Any, S : Any>(
     /** When [key]'s entry stops being fresh (0: unknown). */
     fun freshUntil(key: String): Long = map[key]?.until ?: 0L
 
+    /** [key]'s slim form, without opening the entry. */
+    fun slimOf(key: String): S? = map[key]?.slim
+
+    fun containsKey(key: String): Boolean = map.containsKey(key)
+
+    /** Every entry's key and slim form (a copy). */
+    fun slimEntries(): List<Pair<String, S>> = map.entries.map { (k, e) -> k to e.slim }
+
     /** The slim form of every entry (a copy). */
     fun slims(): List<S> = map.values.map { it.slim }
 

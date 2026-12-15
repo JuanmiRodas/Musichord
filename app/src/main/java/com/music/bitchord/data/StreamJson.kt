@@ -52,6 +52,45 @@ object StreamJson {
         true
     }.getOrDefault(false)
 
+    /** BitChord Audio: [file]'s top-level object read entry by entry (a store keyed at the top). */
+    fun readRootEntries(file: File, onEntry: (String, JSONObject) -> Unit): Boolean = runCatching {
+        file.bufferedReader(Charsets.UTF_8, 64 * 1024).use { input ->
+            val r = JsonReader(input)
+            r.isLenient = true
+            r.beginObject()
+            while (r.hasNext()) {
+                val key = r.nextName()
+                if (r.peek() == JsonToken.BEGIN_OBJECT) {
+                    val entry = readObject(r)
+                    runCatching { onEntry(key, entry) }
+                } else r.skipValue()
+            }
+            r.endObject()
+        }
+        true
+    }.getOrDefault(false)
+
+    /** BitChord Audio: `{ entries… }` written to [file] through a temporary file, entry by entry. */
+    fun writeRootEntries(file: File, entries: Sequence<Pair<String, JSONObject>>) {
+        val tmp = File(file.parentFile, file.name + ".tmp")
+        tmp.bufferedWriter(Charsets.UTF_8, 64 * 1024).use { out ->
+            out.write("{")
+            var first = true
+            for ((k, v) in entries) {
+                if (!first) out.write(",")
+                first = false
+                out.write(JSONObject.quote(k))
+                out.write(":")
+                out.write(v.toString())
+            }
+            out.write("}")
+        }
+        if (!tmp.renameTo(file)) {
+            tmp.copyTo(file, overwrite = true)
+            tmp.delete()
+        }
+    }
+
     /**
      * Writes `{ top…, "field": { entries… } }` to [file] through a temporary file, each entry
      * turned into text on its own.

@@ -114,7 +114,29 @@ object SongFamily {
     // and your library, kept in song_family.json (synced with your other settings). ─────
 
     const val FILE = "song_family.json"
-    private val index = ConcurrentHashMap<String, Pair<List<Song>?, List<Other>?>>()
+    // BitChord Audio: kept compressed (see PackedMap) — read whole, the 25 MB family map took
+    // well over a hundred MB of the app's 512 as objects.
+    private val index = com.music.bitchord.data.dna.PackedMap<Pair<List<Song>?, List<Other>?>, Int>(
+        encode = { v -> familyJson(v) },
+        decode = { o -> familyFrom(o) },
+        // What is known, without opening the entry: 1 performances, 2 other songs.
+        slim = { v -> (if (v.first != null) 1 else 0) or (if (v.second != null) 2 else 0) },
+        freshUntil = { 0L },
+        recent = 64,
+    )
+
+    private fun familyJson(v: Pair<List<Song>?, List<Other>?>) = org.json.JSONObject().apply {
+        v.first?.let { put("p", org.json.JSONArray(it.map(::songJson))) }
+        v.second?.let { put("o", org.json.JSONArray(it.map { o -> org.json.JSONObject().apply { put("t", o.title); put("a", o.artist); o.album?.let { a -> put("al", a) } } })) }
+    }
+
+    private fun familyFrom(o: org.json.JSONObject): Pair<List<Song>?, List<Other>?> {
+        val perf = o.optJSONArray("p")?.let { a -> (0 until a.length()).map { songFrom(a.getJSONObject(it)) } }
+        val others = o.optJSONArray("o")?.let { a ->
+            (0 until a.length()).map { val x = a.getJSONObject(it); Other(x.optString("t"), x.optString("a"), x.optString("al").ifBlank { null }, null) }
+        }
+        return perf to others
+    }
     private var file: java.io.File? = null
     private val bg = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
     @Volatile private var saveJob: kotlinx.coroutines.Job? = null
@@ -144,23 +166,17 @@ object SongFamily {
 
     /** Read again (after a restore from pCloud). */
     fun load() {
-        val text = runCatching { file?.takeIf { it.isFile }?.readText() }.getOrNull() ?: return
-        runCatching {
-            val root = org.json.JSONObject(text)
-            root.optJSONObject("songs")?.let { songs ->
-                songs.keys().forEach { k ->
-                    val o = songs.getJSONObject(k)
-                    val perf = o.optJSONArray("p")?.let { a -> (0 until a.length()).map { songFrom(a.getJSONObject(it)) } }
-                    val others = o.optJSONArray("o")?.let { a ->
-                        (0 until a.length()).map { val x = a.getJSONObject(it); Other(x.optString("t"), x.optString("a"), x.optString("al").ifBlank { null }, null) }
-                    }
-                    index[k] = perf to others
+        val f = file?.takeIf { it.isFile } ?: return
+        // One entry at a time (StreamJson): read whole, the file was held three times over.
+        com.music.bitchord.data.StreamJson.readEntries(
+            f, "songs",
+            onEntry = { k, o -> index.putJson(k, o) },
+            onTop = { name, v ->
+                if (name == "related" && v is org.json.JSONObject) {
+                    v.keys().forEach { k -> val a = v.getJSONArray(k); related[k] = (0 until a.length()).map { a.getString(it) }.toSet() }
                 }
-            }
-            root.optJSONObject("related")?.let { rel ->
-                rel.keys().forEach { k -> val a = rel.getJSONArray(k); related[k] = (0 until a.length()).map { a.getString(it) }.toSet() }
-            }
-        }
+            },
+        )
     }
 
     private fun remember(song: Song, perf: List<Song>? = null, others: List<Other>? = null) {
@@ -174,17 +190,9 @@ object SongFamily {
         if (saveJob?.isActive == true) return
         saveJob = bg.launch {
             kotlinx.coroutines.delay(20_000)
-            val root = org.json.JSONObject()
-            val songs = org.json.JSONObject()
-            index.forEach { (k, v) ->
-                songs.put(k, org.json.JSONObject().apply {
-                    v.first?.let { put("p", org.json.JSONArray(it.map(::songJson))) }
-                    v.second?.let { put("o", org.json.JSONArray(it.map { o -> org.json.JSONObject().apply { put("t", o.title); put("a", o.artist); o.album?.let { a -> put("al", a) } } })) }
-                })
-            }
-            root.put("songs", songs)
-            root.put("related", org.json.JSONObject().apply { related.forEach { (k, v) -> put(k, org.json.JSONArray(v.toList())) } })
-            runCatching { file?.writeText(root.toString()) }
+            val top = org.json.JSONObject()
+            top.put("related", org.json.JSONObject().apply { related.forEach { (k, v) -> put(k, org.json.JSONArray(v.toList())) } })
+            runCatching { file?.let { com.music.bitchord.data.StreamJson.writeEntries(it, top, "songs", index.jsonEntries()) } }
             appContext?.let { com.music.bitchord.data.sync.SettingsSync.changed(it) }
         }
     }
@@ -213,7 +221,7 @@ object SongFamily {
             // 2. Local performances for everything (no network).
             var n = 0
             for (s in (liked + library).distinctBy { familyKey(it) }) {
-                if (index[familyKey(s)]?.first != null) continue
+                if (((index.slimOf(familyKey(s)) ?: 0) and 1) != 0) continue
                 remember(s, perf = performancesAmong(s, pool, own))
                 if (++n % 200 == 0) kotlinx.coroutines.yield()
             }
@@ -223,7 +231,7 @@ object SongFamily {
             for (s in liked) {
                 BackgroundHours.await()
                 if (com.music.bitchord.data.settings.AppSettings.meteredConnection.value != false) { kotlinx.coroutines.delay(60_000); continue }
-                if (index[familyKey(s)]?.second != null) continue
+                if (((index.slimOf(familyKey(s)) ?: 0) and 2) != 0) continue
                 runCatching { performances(s) }
                 runCatching { remember(s, others = byOtherArtists(s)) }
                 online++

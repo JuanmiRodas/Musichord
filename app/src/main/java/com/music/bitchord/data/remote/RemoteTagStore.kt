@@ -20,7 +20,26 @@ object RemoteTagStore {
 
     private data class Entry(val stamp: Stamp, val tags: RemoteTags.Tags)
 
-    private val entries = ConcurrentHashMap<String, Entry>()
+    /** BitChord Audio: what get() checks before opening an entry. */
+    private data class Slim(val stamp: Stamp, val bitchordId: String?, val lossyWithoutRate: Boolean)
+
+    // BitChord Audio: kept compressed (see PackedMap): tens of thousands of files' tags held as
+    // objects took tens of MB, with the app near its 512 MB.
+    private val entries = com.music.bitchord.data.dna.PackedMap<Entry, Slim>(
+        encode = { e ->
+            JSONObject().apply {
+                e.stamp.size?.let { put("size", it) }
+                e.stamp.modified?.let { put("mod", it) }
+                put("t", json(e.tags))
+            }
+        },
+        decode = { o ->
+            Entry(Stamp(o.optLong("size", -1).takeIf { it >= 0 }, o.optString("mod").ifBlank { null }), tagsFrom(o.getJSONObject("t")))
+        },
+        slim = { e -> Slim(e.stamp, e.tags.bitchordId, !e.tags.lossless && e.tags.codec != null && e.tags.kbps == null) },
+        freshUntil = { 0L },
+        recent = 256,
+    )
 
     @Volatile
     private var file: File? = null
@@ -38,14 +57,8 @@ object RemoteTagStore {
             if (loaded) return
             runCatching {
                 val f = file?.takeIf { it.isFile } ?: return@runCatching
-                val root = JSONObject(f.readText())
-                root.keys().forEach { url ->
-                    val o = root.getJSONObject(url)
-                    entries[url] = Entry(
-                        Stamp(o.optLong("size", -1).takeIf { it >= 0 }, o.optString("mod").ifBlank { null }),
-                        tagsFrom(o.getJSONObject("t")),
-                    )
-                }
+                // One entry at a time: read whole, an 18 MB file held three copies of itself.
+                com.music.bitchord.data.StreamJson.readRootEntries(f) { url, o -> entries.putJson(url, o) }
             }
             loaded = true
         }
@@ -54,17 +67,18 @@ object RemoteTagStore {
     /** The tags for [url] if they were read from this same version of the file. */
     fun get(url: String, stamp: Stamp): RemoteTags.Tags? {
         ensureLoaded()
-        val e = entries[url] ?: return null
+        val slim = entries.slimOf(url) ?: return null
         // Read before bitrates were: a lossy file without one is read again,
         // since its bitrate decides whether it plays over YouTube.
-        if (!e.tags.lossless && e.tags.codec != null && e.tags.kbps == null && stamp.size != null) return null
-        return e.tags.takeIf { e.stamp == stamp || (stamp.size == null && stamp.modified == null) }
+        if (slim.lossyWithoutRate && stamp.size != null) return null
+        if (!(slim.stamp == stamp || (stamp.size == null && stamp.modified == null))) return null
+        return entries[url]?.tags
     }
 
     /** The file's size as last listed, for a bitrate before its tags are read. */
     fun sizeOf(url: String): Long? {
         ensureLoaded()
-        return entries[url]?.stamp?.size
+        return entries.slimOf(url)?.stamp?.size
     }
 
     fun put(url: String, stamp: Stamp, tags: RemoteTags.Tags) {
@@ -76,7 +90,7 @@ object RemoteTagStore {
     /** BitChord Audio: the BITCHORD_ID read from the file at [url], if its tags have been read. */
     fun bitchordIdOf(url: String): String? {
         ensureLoaded()
-        return entries[url]?.tags?.bitchordId
+        return entries.slimOf(url)?.bitchordId
     }
 
     /** BitChord Audio: BITCHORD_ID → the file's address, from the tags read; built on first use. */
@@ -86,7 +100,7 @@ object RemoteTagStore {
     fun urlOfBitchordId(id: String): String? {
         ensureLoaded()
         val map = byBitchordId ?: ConcurrentHashMap<String, String>().also { m ->
-            entries.forEach { (url, e) -> e.tags.bitchordId?.let { m[it] = url } }
+            entries.slimEntries().forEach { (url, sl) -> sl.bitchordId?.let { m[it] = url } }
             byBitchordId = m
         }
         return map[id]
@@ -96,25 +110,7 @@ object RemoteTagStore {
     @Synchronized
     fun flush() {
         val f = file ?: return
-        runCatching {
-            val root = JSONObject()
-            entries.forEach { (url, e) ->
-                root.put(
-                    url,
-                    JSONObject().apply {
-                        e.stamp.size?.let { put("size", it) }
-                        e.stamp.modified?.let { put("mod", it) }
-                        put("t", json(e.tags))
-                    },
-                )
-            }
-            val tmp = File(f.parentFile, f.name + ".tmp")
-            tmp.writeText(root.toString())
-            if (!tmp.renameTo(f)) {
-                f.delete()
-                tmp.renameTo(f)
-            }
-        }
+        runCatching { com.music.bitchord.data.StreamJson.writeRootEntries(f, entries.jsonEntries()) }
     }
 
     private fun json(t: RemoteTags.Tags) = JSONObject().apply {
