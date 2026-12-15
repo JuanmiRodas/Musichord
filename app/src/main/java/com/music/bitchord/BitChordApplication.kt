@@ -364,6 +364,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                 // BitChord Audio: a downloaded song's cover from the copy kept on the phone,
                 // so lists show it offline. See OfflineCovers.
                 add(com.music.bitchord.data.covers.OfflineCovers.CoilInterceptor())
+                // BitChord Audio: the picture inside a pCloud file, for cards with no picture file.
+                add(com.music.bitchord.data.remote.RemoteArtworkStore.CoilInterceptor())
                 add(WebDavCoilAuth())
                 // A larger YouTube cover than the video has 404s; this
                 // falls back to the size every video has. See the class.

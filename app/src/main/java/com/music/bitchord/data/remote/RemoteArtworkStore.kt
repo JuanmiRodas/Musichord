@@ -70,7 +70,10 @@ object RemoteArtworkStore {
 
     private suspend fun extractAndStore(context: Context, song: Song, key: String): String? =
         withContext(Dispatchers.IO) {
+            // BitChord Audio: a pCloud song built from its id alone (Liked Music's link to the library,
+            // a series page, an album of yours) has no localUri: its file is the id's address.
             val url = song.localUri?.takeIf { it.startsWith("http") || it.startsWith("smb://") }
+                ?: com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(song.videoId)
                 ?: return@withContext null
             val picture = RemoteArtReader.picture(url, url.startsWith("smb://"))
                 ?: return@withContext null
@@ -125,6 +128,27 @@ object RemoteArtworkStore {
             if (total <= MAX_DIR_BYTES) return
             total -= it.length()
             it.delete()
+        }
+    }
+
+    /**
+     * BitChord Audio: an address for the picture inside [videoId]'s file, for a card that
+     * only takes a URL (an album of yours with no picture file beside it). Coil turns it into
+     * the extracted picture through [CoilInterceptor]; the file is read once, then cached.
+     */
+    const val EMBEDDED = "bc-embedded:"
+
+    fun embeddedUrlFor(videoId: String): String = EMBEDDED + videoId
+
+    class CoilInterceptor : coil3.intercept.Interceptor {
+        override suspend fun intercept(chain: coil3.intercept.Interceptor.Chain): coil3.request.ImageResult {
+            val data = chain.request.data.toString()
+            if (!data.startsWith(EMBEDDED)) return chain.proceed()
+            val id = data.removePrefix(EMBEDDED)
+            val song = Song(videoId = id, title = "", artist = "", thumbnailUrl = null)
+            val art = runCatching { resolveArt(chain.request.context, song) }.getOrNull()
+                ?: return coil3.request.ErrorResult(null, chain.request, IllegalStateException("No embedded picture in $id"))
+            return chain.withRequest(chain.request.newBuilder().data(art).build()).proceed()
         }
     }
 }

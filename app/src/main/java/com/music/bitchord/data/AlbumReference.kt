@@ -433,6 +433,13 @@ object AlbumReference {
 
     private fun fits(ref: Reference, songs: List<Song>) = score(ref, songs) != null
 
+    /** BitChord Audio: the songs of album [album] missing from [songs], when a fitting reference is kept here (no look-up). */
+    fun knownMissing(album: String, songs: List<Song>): List<Song>? {
+        if (songs.isEmpty() || album.isBlank()) return null
+        val ref = cached(album)?.takeIf { fits(it, songs) } ?: return null
+        return runCatching { layOut(ref, album, null, songs).filter(::isMissing) }.getOrNull()
+    }
+
     // ── The catalogues ──
 
     private fun cached(album: String): Reference? {

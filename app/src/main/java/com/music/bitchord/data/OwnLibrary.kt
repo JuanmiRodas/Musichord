@@ -29,6 +29,34 @@ object OwnLibrary {
 
     private const val TAG = "BitChord"
     const val CLOUD = "☁"
+    /** BitChord Audio: an album in your pCloud and on YouTube Music — it plays from your files. */
+    const val BOTH = "☁▶"
+    /** BitChord Audio: an album only partly in your pCloud (its full track list has more songs). */
+    const val PARTIAL = "◐"
+
+    private val YEAR = Regex("""(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)""")
+
+    /** The year in a card's subtitle ("Álbum • 2013"). */
+    private fun yearIn(text: String): Int? = YEAR.findAll(text).lastOrNull()?.value?.toIntOrNull()
+
+    /** Your album's year: its folder ("2013 - Terminus") or its files' names ("… - 2013.mp3"). */
+    private fun yearOf(tracks: List<Song>): Int? = tracks.asSequence().mapNotNull { t ->
+        val path = runCatching { java.net.URLDecoder.decode(t.videoId.replace("+", "%2B"), "UTF-8") }.getOrDefault(t.videoId)
+        val folder = path.substringBeforeLast('/').substringAfterLast('/')
+        Regex("""^(\d{4}) - """).find(folder)?.groupValues?.get(1)?.toIntOrNull()
+            ?: Regex(""" - (\d{4})\.[A-Za-z0-9]+$""").find(path)?.groupValues?.get(1)?.toIntOrNull()
+    }.firstOrNull()
+
+    /**
+     * Whether you have only part of album [name]: its full track list (the catalogues', kept
+     * once the album has been opened) has songs that aren't among [have] (the title keys of the artist's files).
+     */
+    private fun partial(name: String, tracks: List<Song>, have: Lazy<Set<String>>): Boolean {
+        val missing = com.music.bitchord.data.AlbumReference.knownMissing(name, tracks) ?: return false
+        if (missing.isEmpty()) return false
+        // A song filed on another album of yours (an alias in this album's folder) isn't missing.
+        return missing.any { m -> OwnFileMatcher.allKeys(m.title).none { it in have.value } }
+    }
 
     // ---- YouTube Music uploads ------------------------------------------------------
 
@@ -155,6 +183,8 @@ object OwnLibrary {
     fun albumCover(name: String, tracks: List<Song>): String? {
         tracks.firstOrNull()?.let { com.music.bitchord.data.covers.CoverOverrides.get(it) }?.let { return it }
         return com.music.bitchord.data.AlbumReference.coverOf(name) ?: tracks.firstNotNullOfOrNull { it.thumbnailUrl }
+            // BitChord Audio: no picture file beside the album: the one inside its first file.
+            ?: tracks.firstOrNull(::isPcloud)?.let { com.music.bitchord.data.remote.RemoteArtworkStore.embeddedUrlFor(it.videoId) }
     }
 
     fun isCompilationName(name: String): Boolean {
@@ -400,32 +430,48 @@ object OwnLibrary {
             .distinctBy { OwnFileMatcher.key(it.title) + "|" + (it.albumName ?: "") + "|" + ((seconds(it) ?: 0) / 3) }
             // The page's song list stays a list: your albums carry the rest.
             .take(30)
-        val shown = sections.flatMap { it.items }.map { it.title }
-        val albums = mine.filter { !it.albumName.isNullOrBlank() && WebDavRepository.named(it.albumName!!) && !WebDavRepository.discFolder(it.albumName!!) }
+        // BitChord Audio: each album once. Yours (pCloud) grouped by name; one YouTube Music also
+        // has keeps YouTube's card, marked as in both (it plays from your files); the rest are
+        // pCloud's own cards. Albums newest first by their year.
+        val own = mine.filter { !it.albumName.isNullOrBlank() && WebDavRepository.named(it.albumName!!) && !WebDavRepository.discFolder(it.albumName!!) }
             .groupBy { it.albumName!!.trim() }
-            .filterKeys { name -> shown.none { sameAlbum(it, name) } && likedAlbums.none { sameAlbum(it.title, name) } }
-            // Those with a cover and the most songs first; loose files without one last.
-            .entries.sortedWith(compareBy<Map.Entry<String, List<Song>>>({ e -> e.value.none { it.thumbnailUrl != null } }, { -it.value.size }))
+            .filterKeys { name -> likedAlbums.none { sameAlbum(it.title, name) } }
+        val haveKeys = lazy { mine.flatMapTo(HashSet()) { OwnFileMatcher.allKeys(it.title) } }
+        val ytItems = sections.filter { it.layout == ShelfLayout.CARDS }.flatMap { it.items }
+        val inBoth = HashMap<String, List<Song>>() // a YouTube card's browse id → your tracks of it
+        val matchedOwn = HashSet<String>()
+        for (item in ytItems) {
+            val key = item.browseId ?: continue
+            val name = own.keys.firstOrNull { sameAlbum(item.title, it) } ?: continue
+            inBoth[key] = own.getValue(name)
+            matchedOwn += name
+        }
+        val albums = own.filterKeys { it !in matchedOwn }
+            .entries
             .mapNotNull { (name, tracks) ->
                 val id = pageOf(name, tracks) ?: return@mapNotNull null
                 val source = if (tracks.any(::isPcloud)) "pCloud" else "YouTube Music"
+                val year = yearOf(tracks)
                 ShelfItem(
                     title = name,
-                    subtitle = "$CLOUD $source",
+                    subtitle = "${if (partial(name, tracks, haveKeys)) PARTIAL else CLOUD} $source" + (year?.let { " · $it" } ?: ""),
                     thumbnailUrl = albumCover(name, tracks),
                     videoId = null,
                     browseId = id,
                 )
             }
-        val out = sections.toMutableList()
+        fun marked(item: ShelfItem): ShelfItem {
+            val tracks = item.browseId?.let { inBoth[it] } ?: return item
+            val icon = if (partial(item.title, tracks, haveKeys)) PARTIAL else BOTH
+            return item.copy(subtitle = "$icon ${item.subtitle}".trim())
+        }
+        val out = sections.map { shelf -> if (shelf.items.any { i -> i.browseId?.let { it in inBoth } == true }) shelf.copy(items = shelf.items.map(::marked)) else shelf }.toMutableList()
         if (albums.isNotEmpty() || likedAlbums.isNotEmpty()) {
             val i = out.indexOfFirst { s -> s.layout == ShelfLayout.CARDS && Regex("(?i)album|álbum|アルバム").containsMatchIn(s.title) }
-            // The albums you like songs from (a live album YouTube Music's shelf leaves out) and
-            // your own with covers first; YouTube Music's after; covers-less files last.
-            val withCover = albums.filter { it.thumbnailUrl != null }
-            val bare = albums.filter { it.thumbnailUrl == null }
-            if (i >= 0) out[i] = out[i].copy(items = likedAlbums + withCover + out[i].items + bare)
-            else out.add(0, HomeShelf(title = albumsTitle, items = likedAlbums + withCover + bare))
+            val joined = if (i >= 0) likedAlbums + out[i].items + albums else likedAlbums + albums
+            val sorted = joined.sortedByDescending { yearIn(it.subtitle) ?: 0 }
+            if (i >= 0) out[i] = out[i].copy(items = sorted)
+            else out.add(0, HomeShelf(title = albumsTitle, items = sorted))
         }
         if (extraSongs.isNotEmpty() || albums.isNotEmpty()) {
             TrackLog.d(TAG, "own library: '$artist' — ${extraSongs.size} of your songs and ${albums.size} of your albums added to the page")
