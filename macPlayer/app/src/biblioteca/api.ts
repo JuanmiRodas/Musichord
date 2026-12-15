@@ -10,8 +10,18 @@ import { queryClient } from '@/lib/queryClient';
  * play from `bitchord-lib://file/…`; covers come from `bitchord-lib://cover/…`,
  * as seen from the folder they're opened in.
  */
+/** BitChord Audio: the series a song belongs to (catalog/folders.json), and its section there (Openings…). */
+export interface LibSeries {
+  type: string;
+  id: string;
+  name: string;
+  dir: string;
+  section: string;
+}
+
 export interface LibSong {
   p: string;
+  sr: LibSeries | null;
   id: string | null;
   y: string[];
   t: string | null;

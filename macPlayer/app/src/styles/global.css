@@ -659,3 +659,16 @@
     }
   }
 }
+
+/* BitChord Audio: nothing animates while the window is out of sight or in the background (lib/renderGate.ts). */
+html[data-render-idle] *,
+html[data-render-idle] *::before,
+html[data-render-idle] *::after {
+  animation-play-state: paused !important;
+}
+
+/* BitChord Audio: the Library view shows a scroll bar (the app hides them elsewhere). */
+#scrollable-page.bc-scrollbar {
+  scrollbar-width: thin;
+  scrollbar-color: color-mix(in srgb, var(--systemPrimary, #888) 35%, transparent) transparent;
+}

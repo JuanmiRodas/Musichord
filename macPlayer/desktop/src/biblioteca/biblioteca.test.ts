@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { aliasTarget } from './alias';
 import { diffEntries, folderMoves, looksLikeOutage, type Entry } from './diff';
 import { webdavId } from './paths';
+import { barsBox } from './protocol';
 
 const e = (p: string, size: number, ino = 0): Entry => ({ p, raw: p, ino, size, mtime: 1000, kind: 'audio' });
 
@@ -59,5 +60,24 @@ describe('webdavId', () => {
     expect(webdavId('ewebdav.pcloud.com', 'Pokémon/Singles/a (b).m4a')).toBe(
       'webdav:https://ewebdav.pcloud.com/Biblioteca/Pok%C3%A9mon/Singles/a%20(b).m4a',
     );
+  });
+});
+
+describe('barsBox', () => {
+  const bitmap = (w: number, h: number, inside: (x: number, y: number) => boolean) => {
+    const bmp = new Uint8Array(w * h * 4);
+    for (let y = 0; y < h; y++)
+      for (let x = 0; x < w; x++) {
+        const v = inside(x, y) ? 200 : 0;
+        bmp.set([v, v, v, 255], (y * w + x) * 4);
+      }
+    return bmp;
+  };
+  it('cuts the black bars around a square artwork in a 4:3 thumbnail', () => {
+    const bmp = bitmap(480, 360, (x, y) => y >= 45 && y < 315 && x >= 105 && x < 375);
+    expect(barsBox(bmp, 480, 360)).toEqual({ x: 105, y: 45, width: 270, height: 270 });
+  });
+  it('leaves an image without bars alone', () => {
+    expect(barsBox(bitmap(400, 300, () => true), 400, 300)).toBeNull();
   });
 });

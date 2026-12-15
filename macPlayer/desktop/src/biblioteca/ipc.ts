@@ -103,11 +103,41 @@ function songs() {
     for (const a of link.also ?? []) byF.set(nfc(a), link);
   }
   const out = [];
+  const series = seriesFolders();
+  const roots = Object.keys(series).sort((a, b) => a.length - b.length);
+  const byName = new Map<string, string>();
+  for (const dir of roots) {
+    const name = nfc(nameOf(dir)).toLowerCase();
+    if (!byName.has(name)) byName.set(name, dir);
+  }
+  const dirSeries = new Map<string, string | null>();
+  /** BitChord Audio: the outermost series folder holding [dir] (catalog/folders.json), or null. */
+  const seriesDirOf = (dir: string): string | null => {
+    const known = dirSeries.get(dir);
+    if (known !== undefined) return known;
+    const parts = dir.split('/');
+    let found: string | null = null;
+    for (let i = 1; i <= parts.length && !found; i++) {
+      const d = parts.slice(0, i).join('/');
+      if (series[d]) found = d;
+    }
+    dirSeries.set(dir, found);
+    return found;
+  };
   for (const e of biblioteca().index.entries.values()) {
     if (e.kind !== 'audio') continue;
     const link = byF.get(e.p);
     const t = e.tags ?? {};
+    // BitChord Audio: the series a song belongs to (its folder, else its ANIME_SERIES tag), and its
+    // section there (Openings, Endings, Películas…): the Library view nests series songs in one block.
+    const dir = seriesDirOf(parentOf(e.p)) ?? (t.series ? (byName.get(nfc(t.series).toLowerCase()) ?? null) : null);
+    let sr = null;
+    if (dir) {
+      const inside = e.p.startsWith(`${dir}/`) ? e.p.slice(dir.length + 1).split('/') : [];
+      sr = { type: series[dir]!.type, id: series[dir]!.id, name: nameOf(dir), dir, section: inside.length > 1 ? inside[0]! : 'Other' };
+    }
     out.push({
+      sr,
       p: e.p,
       id: link?.id ?? t.bitchordId ?? null,
       y: link?.y ?? [],

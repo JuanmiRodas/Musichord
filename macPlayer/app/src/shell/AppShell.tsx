@@ -1,6 +1,7 @@
 ﻿import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useBibliotecaEvents } from '@/biblioteca/api';
 import { useLikesSync } from '@/biblioteca/likesSync';
+import { countPlays } from '@/biblioteca/plays';
 import { resumeSession } from '@/party/listenTogether';
 import { startPartySync } from '@/party/partySync';
 import { useDiscordPresence } from '@/playback/discordPresence';
@@ -48,6 +49,7 @@ export function AppShell() {
   // BitChord Audio: Biblioteca's watcher events, and BitChord Likes ⇄ YouTube Music.
   useBibliotecaEvents();
   useLikesSync();
+  countPlays();
   useDiscordPresence();
   // Listen Together: pick a party back up after a reload, and keep the player in step with it.
   useEffect(() => {

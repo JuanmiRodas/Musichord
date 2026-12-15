@@ -1,3 +1,4 @@
+import { renderIdle, subscribeRenderIdle } from '@/lib/renderGate';
 import { useQuery } from '@tanstack/react-query';
 import { useSyncExternalStore } from 'react';
 import { create } from 'zustand';
@@ -16,9 +17,14 @@ export function useReducedMotion(): boolean {
   return useSyncExternalStore(
     (onChange) => {
       reducedMotion?.addEventListener('change', onChange);
-      return () => reducedMotion?.removeEventListener('change', onChange);
+      // BitChord Audio: no motion either while the window is out of sight or in the background.
+      const unsubscribe = subscribeRenderIdle(onChange);
+      return () => {
+        reducedMotion?.removeEventListener('change', onChange);
+        unsubscribe();
+      };
     },
-    () => reducedMotion?.matches ?? false,
+    () => (reducedMotion?.matches ?? false) || renderIdle(),
   );
 }
 

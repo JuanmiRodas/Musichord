@@ -1,4 +1,4 @@
-import { protocol, type CustomScheme } from 'electron';
+import { nativeImage, protocol, type CustomScheme } from 'electron';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join, normalize, sep } from 'node:path';
@@ -107,8 +107,79 @@ interface Image {
   data: Uint8Array;
   type: string;
 }
-const imageResponse = (image: Image, cors: Record<string, string>) =>
-  new Response(Buffer.from(image.data), { headers: { ...cors, 'Content-Type': image.type, 'Cache-Control': 'max-age=3600' } });
+const imageResponse = (image: Image, cors: Record<string, string>) => {
+  const framed = withoutBars(image);
+  return new Response(Buffer.from(framed.data), { headers: { ...cors, 'Content-Type': framed.type, 'Cache-Control': 'max-age=3600' } });
+};
+
+const trimmed = new Map<string, Image>();
+
+/**
+ * BitChord Audio: a cover taken from a video (a YouTube thumbnail embedded as
+ * the song's art) carries black bars around the artwork, so it never filled
+ * its square. The bars (whole rows or columns of near-black) are cut off.
+ * Only a cover that isn't square already is looked at: a square cover with a
+ * black background is the artwork itself.
+ */
+export function withoutBars(image: Image): Image {
+  const key = createHash('sha1').update(image.data).digest('hex');
+  const known = trimmed.get(key);
+  if (known) return known;
+  let out = image;
+  try {
+    const img = nativeImage.createFromBuffer(Buffer.from(image.data));
+    const { width: w, height: h } = img.getSize();
+    if (w > 0 && h > 0 && Math.abs(w / h - 1) > 0.04) {
+      const box = barsBox(img.toBitmap(), w, h);
+      if (box) out = { data: img.crop(box).toJPEG(92), type: 'image/jpeg' };
+    }
+  } catch {
+    // Not an image nativeImage reads: served as it is.
+  }
+  if (trimmed.size > 400) trimmed.delete(trimmed.keys().next().value!);
+  trimmed.set(key, out);
+  return out;
+}
+
+/** The part of a BGRA bitmap inside its near-black bars, or null when it has none. */
+export function barsBox(bmp: Uint8Array, w: number, h: number): { x: number; y: number; width: number; height: number } | null {
+  const dark = (x: number, y: number) => {
+    const i = (y * w + x) * 4;
+    return bmp[i]! < 28 && bmp[i + 1]! < 28 && bmp[i + 2]! < 28;
+  };
+  const stepX = Math.max(1, Math.floor(w / 64));
+  const stepY = Math.max(1, Math.floor(h / 64));
+  const rowDark = (y: number, x0: number, x1: number) => {
+    let light = 0;
+    for (let x = x0; x <= x1; x += stepX) if (!dark(x, y) && ++light > 1) return false;
+    return true;
+  };
+  const colDark = (x: number, y0: number, y1: number) => {
+    let light = 0;
+    for (let y = y0; y <= y1; y += stepY) if (!dark(x, y) && ++light > 1) return false;
+    return true;
+  };
+  let top = 0;
+  while (top < h / 3 && rowDark(top, 0, w - 1)) top++;
+  let bottom = h - 1;
+  while (bottom > (h * 2) / 3 && rowDark(bottom, 0, w - 1)) bottom--;
+  let left = 0;
+  while (left < w / 3 && colDark(left, top, bottom)) left++;
+  let right = w - 1;
+  while (right > (w * 2) / 3 && colDark(right, top, bottom)) right--;
+  // Bars thinner than 2% are an edge of the artwork, not bars.
+  const minY = h * 0.02;
+  const minX = w * 0.02;
+  if (top < minY) top = 0;
+  if (h - 1 - bottom < minY) bottom = h - 1;
+  if (left < minX) left = 0;
+  if (w - 1 - right < minX) right = w - 1;
+  if (top === 0 && left === 0 && bottom === h - 1 && right === w - 1) return null;
+  const width = right - left + 1;
+  const height = bottom - top + 1;
+  if (width < w / 3 || height < h / 3) return null;
+  return { x: left, y: top, width, height };
+}
 
 /** covers.json releases by folder (refreshed every 10 minutes). */
 function coversMap(lib: Biblioteca): Map<string, string> {

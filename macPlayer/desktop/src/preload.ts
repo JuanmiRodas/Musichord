@@ -24,6 +24,12 @@ import {
  */
 contextBridge.exposeInMainWorld('bitchordDesktop', {
   platform: process.platform,
+  // BitChord Audio: whether the window can be seen and has focus (main.ts), to stop drawing when not.
+  onRenderState: (callback: (state: { visible: boolean; focused: boolean }) => void) => {
+    const handler = (_event: unknown, state: { visible: boolean; focused: boolean }) => callback(state);
+    ipcRenderer.on('bitchord-window:render', handler);
+    return () => ipcRenderer.removeListener('bitchord-window:render', handler);
+  },
   settings: {
     get: () => ipcRenderer.invoke('bitchord-desktop:settings'),
     set: (change: unknown) => ipcRenderer.invoke('bitchord-desktop:set-settings', change),

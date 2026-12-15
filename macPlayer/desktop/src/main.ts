@@ -258,6 +258,17 @@ function createMainWindow(): void {
   mainWindow.once('ready-to-show', () => !hidden && mainWindow?.show());
   thumbar?.attach(mainWindow);
 
+  // BitChord Audio: the page is told when the window can't be seen (minimised, hidden, in
+  // the background) so it stops drawing animations then. Playback goes on; only what's
+  // drawn stops, which kept the GPU busy (and the Mac warm) with nobody looking.
+  const win = mainWindow;
+  const sendRenderState = () => {
+    if (win.isDestroyed()) return;
+    win.webContents.send('bitchord-window:render', { visible: win.isVisible() && !win.isMinimized(), focused: win.isFocused() });
+  };
+  for (const event of ['minimize', 'restore', 'hide', 'show', 'focus', 'blur'] as const) win.on(event as 'focus', sendRenderState);
+  win.webContents.on('did-finish-load', sendRenderState);
+
   // Tell the page when the window enters or leaves OS full screen, so the
   // full-screen player can show or hide its own toggle accordingly.
   // The page needs both flags: a maximized window already fills the screen (so

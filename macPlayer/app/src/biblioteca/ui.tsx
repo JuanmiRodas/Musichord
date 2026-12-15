@@ -18,11 +18,14 @@ export function LibImage({
   className = '',
   kind = 'album',
   rounded = 'rounded-[6px]',
+  crop = false,
 }: {
   src: string | null;
   className?: string;
   kind?: 'album' | 'folder';
   rounded?: string;
+  /** A YouTube 4:3 thumbnail: zoomed so the square artwork inside it fills the frame (no black bars). */
+  crop?: boolean;
 }) {
   const [failed, setFailed] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -42,7 +45,7 @@ export function LibImage({
           draggable={false}
           onLoad={() => setLoaded(true)}
           onError={() => setFailed(true)}
-          className={`absolute inset-0 size-full object-cover transition-opacity duration-200 ${loaded ? 'opacity-100' : 'opacity-0'}`}
+          className={`absolute inset-0 size-full object-cover transition-opacity duration-200 ${crop ? 'scale-[1.34]' : ''} ${loaded ? 'opacity-100' : 'opacity-0'}`}
         />
       )}
     </div>
