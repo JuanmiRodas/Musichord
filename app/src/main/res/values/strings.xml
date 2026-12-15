@@ -2231,4 +2231,6 @@
     <string name="version_kind_tv_size">TV size</string>
     <string name="version_kind_remix">Remixes</string>
     <string name="version_kind_live">Live</string>
+    <string name="youtube_likes_title">Liked on YouTube</string>
+    <string name="youtube_likes_subtitle">YouTube Music only</string>
 </resources>

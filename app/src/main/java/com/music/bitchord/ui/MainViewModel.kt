@@ -136,7 +136,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 ShelfItem(
                     title = text(R.string.liked_music_pin_title),
                     subtitle = text(R.string.liked_music_pin_subtitle),
-                    thumbnailUrl = LIKED_MUSIC_ART,
+                    // BitChord Audio: BitChord's list (YouTube's likes and the ones kept here) has
+                    // the app's icon; YouTube's own list ("Me gusta", in the library) its thumbs-up.
+                    thumbnailUrl = bitchordLikesArt(),
                     videoId = null,
                     browseId = YtMusicRepository.LIKED_MUSIC,
                 ),
@@ -3010,6 +3012,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * BitChord Audio: YouTube Music's own liked list, as the library feed lists it, becomes
+     * "Me gusta" — YouTube's likes only — beside BitChord's "Música que te gusta" on Home.
+     */
+    private fun withYouTubeLikesCard(shelves: List<HomeShelf>): List<HomeShelf> = shelves.map { shelf ->
+        if (shelf.items.none { it.browseId in LikedMusicCache.IDS }) shelf
+        else shelf.copy(items = shelf.items.map { item ->
+            if (item.browseId in LikedMusicCache.IDS) item.copy(title = text(R.string.youtube_likes_title), browseId = YOUTUBE_LIKES)
+            else item
+        })
+    }
+
+    private fun bitchordLikesArt(): String =
+        "android.resource://${getApplication<Application>().packageName}/mipmap/ic_launcher"
+
+    /**
+     * BitChord Audio: YouTube Music's liked songs alone — without the likes kept here for songs
+     * YouTube doesn't have — read from the copy kept of Liked Music, else from YouTube.
+     */
+    private fun openYouTubeLikes(title: String, thumbnailUrl: String?) {
+        _detailStack.value += DetailPage(
+            browseId = YOUTUBE_LIKES,
+            title = title,
+            subtitle = text(R.string.youtube_likes_subtitle),
+            thumbnailUrl = thumbnailUrl ?: LIKED_MUSIC_ART,
+            songs = UiState.Loading,
+            type = BrowseType.PLAYLIST,
+        )
+        viewModelScope.launch {
+            val local = com.music.bitchord.data.LocalLikes.liked.value.keys
+            val songs = LikedMusicCache.likedSongs.value.takeIf { it.isNotEmpty() }
+                ?: withContext(Dispatchers.IO) { LikedMusicCache.load(_activeProfileId.value)?.songs }
+                ?: withContext(Dispatchers.IO) { YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull()?.songs }
+            val state: UiState<List<Song>> = songs?.filterNot { it.videoId in local }?.takeIf { it.isNotEmpty() }
+                ?.let { UiState.Success(it) } ?: UiState.Error(text(R.string.no_tracks_here))
+            _detailStack.value = _detailStack.value.map {
+                if (it.browseId == YOUTUBE_LIKES && it.songs is UiState.Loading) it.copy(songs = state) else it
+            }
+        }
+    }
+
     fun loadLibrary() {
         if (!_signedIn.value) return
         val identity = listenerKey()
@@ -3029,6 +3072,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val shelves = withContext(Dispatchers.Default) {
                     runCatching { com.music.bitchord.data.OwnLibrary.mergeLibrary(page.shelves, text(R.string.albums), text(R.string.artists)) }.getOrDefault(page.shelves)
                 }
+                    .let(::withYouTubeLikesCard)
                 if (page.isEmpty && shelves.isEmpty()) UiState.Error(text(R.string.library_empty))
                 else UiState.Success(page.copy(likedContinuation = null, shelves = shelves))
             },
@@ -3742,6 +3786,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     companion object {
         /** YouTube Music's own Liked Music cover. */
+        /** BitChord Audio: the page of YouTube Music's own liked songs ("Me gusta"). */
+        const val YOUTUBE_LIKES = "bitchord:youtube-likes"
         private const val LIKED_MUSIC_ART = "https://www.gstatic.com/youtube/media/ytm/images/pbg/liked-music-@576.png"
         /** Today's Top Picks row, kept so the next launch paints it before any request. */
         private const val TOP_PICKS_FILE = "top_picks_v4.json"
@@ -3900,6 +3946,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         ) return
         if (browseId.startsWith(SPOTIFY_PAGE_PREFIX)) {
             openSpotifyPage(browseId, title, subtitle, thumbnailUrl)
+            return
+        }
+        if (browseId == YOUTUBE_LIKES) {
+            openYouTubeLikes(title, thumbnailUrl)
             return
         }
         if (com.music.bitchord.data.catalog.SeriesCatalog.isPage(browseId)) {
@@ -4191,8 +4241,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     it.copy(
                         songs = pageState,
                         sections = sections,
-                        thumbnailUrl = artwork ?: it.thumbnailUrl,
-                        title = name ?: it.title,
+                        // BitChord Audio: BitChord's liked list keeps its own name and icon.
+                        thumbnailUrl = if (browseId in LikedMusicCache.IDS && it.thumbnailUrl != null) it.thumbnailUrl else artwork ?: it.thumbnailUrl,
+                        title = if (browseId in LikedMusicCache.IDS && it.title.isNotBlank()) it.title else name ?: it.title,
                         subtitle = credit ?: it.subtitle,
                         suggestedSongs = suggested,
                         continuation = more,

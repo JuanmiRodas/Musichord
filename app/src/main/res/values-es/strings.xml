@@ -2250,4 +2250,6 @@
     <string name="version_kind_tv_size">Versiones TV</string>
     <string name="version_kind_remix">Remixes</string>
     <string name="version_kind_live">En directo</string>
+    <string name="youtube_likes_title">Me gusta</string>
+    <string name="youtube_likes_subtitle">Solo YouTube Music</string>
 </resources>
