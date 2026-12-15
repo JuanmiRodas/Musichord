@@ -52,7 +52,13 @@ object CatalogStore {
 
     fun init(context: Context) {
         dir = File(context.filesDir, "series_catalog/v3").apply { mkdirs() }
-        runCatching { File(dir, "manifest.json").takeIf { it.isFile }?.readText()?.let(::readManifest) }
+        // BitChord Audio: the kept manifest counts as read when it was written — a new start of
+        // the app doesn't read the whole list again; that's once a day (or for a page it lacks).
+        runCatching {
+            File(dir, "manifest.json").takeIf { it.isFile }?.let { f ->
+                if (readManifest(f.readText())) checkedAt = f.lastModified()
+            }
+        }
         runCatching {
             File(dir, "stamps.json").takeIf { it.isFile }?.readText()?.let { t ->
                 val o = JSONObject(t)

@@ -73,7 +73,8 @@ object SongSeries {
         if (bare.isEmpty()) return null
         val o = shard("recs/${bare.first()}.json")?.optJSONObject(bare) ?: return null
         val series = o.optString("series").takeIf { it.isNotBlank() } ?: return null
-        val kind = kindOf(o.optString("type"))
+        // BitChord Audio: only a series or a game has a page to open — an artist's song has no button.
+        val kind = kindOf(o.optString("type")) ?: return null
         val ins = o.optJSONArray("in")
         val places = (0 until (ins?.length() ?: 0)).mapNotNull { ins?.optJSONObject(it) }
             .filter { it.optString("series").ifBlank { series } == series }
@@ -117,10 +118,11 @@ object SongSeries {
         val series = e.optString("series").takeIf { it.isNotBlank() } ?: return null
         // The song it stands for, when the catalog has it: the page opens right on it.
         val section = e.optString("section").takeIf { it.isNotBlank() && it != "album" }
+        // The song's own entry says what it is: an artist's song (discography) has no series page.
         e.optString("rec").takeIf { it.isNotBlank() }?.let { rec ->
-            rec(rec)?.let { return if (it.section == null) it.copy(section = section) else it }
+            return rec(rec)?.let { if (it.section == null) it.copy(section = section) else it }
         }
-        val kind = kindOf(e.optString("type").ifBlank { e.optString("kind") })
+        val kind = kindOf(e.optString("type").ifBlank { e.optString("kind") }) ?: return null
         return tag("$kind/$series", section = section, rec = e.optString("rec").takeIf { it.isNotBlank() })
     }
 
@@ -134,7 +136,7 @@ object SongSeries {
         }
         val o = best?.let { folders.optJSONObject(it) } ?: return null
         val id = o.optString("id").takeIf { it.isNotBlank() } ?: return null
-        return tag("${kindOf(o.optString("type"))}/$id")
+        return tag("${kindOf(o.optString("type")) ?: return null}/$id")
     }
 
     private fun tag(key: String, section: String? = null, show: String? = null, slot: String? = null, rec: String? = null): Tag {
@@ -157,8 +159,10 @@ object SongSeries {
 
     private fun nfc(s: String) = Normalizer.normalize(s, Normalizer.Form.NFC)
 
-    private fun kindOf(type: String) = when (type) {
+    /** The page kind of a catalog type; null for an artist (or anything that isn't a series or a game). */
+    private fun kindOf(type: String): String? = when (type.lowercase()) {
         "game", "games" -> "games"
-        else -> "anime"
+        "anime", "series", "" -> "anime"
+        else -> null
     }
 }
