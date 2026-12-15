@@ -1,0 +1,81 @@
+name: BitChord Audio for Mac
+
+# The Mac player (macPlayer/): upstream BitChord's desktop app (Electron) with
+# the fork's Biblioteca: Music collection, Library view of BitChord Likes,
+# series pages and the watcher that keeps the mapping in step. Built on a
+# GitHub Mac and published as a pre-release, so the phone's updater never sees it.
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'macPlayer/**'
+      - '.github/workflows/mac-player.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: mac-player
+  cancel-in-progress: true
+
+jobs:
+  dmg:
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: macPlayer
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: macPlayer/package.json
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: macPlayer/pnpm-lock.yaml
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      - name: Version
+        working-directory: macPlayer/desktop
+        run: npm pkg set version="2.0.${{ github.run_number }}"
+
+      - name: Typecheck
+        run: |
+          pnpm --filter @bitchord/desktop typecheck
+          pnpm --filter @bitchord/app exec tsc -p .
+
+      - name: Tests
+        run: |
+          pnpm --filter @bitchord/desktop test
+          pnpm --filter @bitchord/app test
+
+      - name: Build the site and the app
+        run: pnpm --filter @bitchord/desktop build:app
+        env:
+          VITE_PARTY_SERVER_URL: ${{ secrets.VITE_PARTY_SERVER_URL || vars.VITE_PARTY_SERVER_URL || 'https://party.example.com' }}
+          BITCHORD_ADDON_AUTH_URL: ${{ secrets.BITCHORD_ADDON_AUTH_URL }}
+
+      - name: Package
+        working-directory: macPlayer/desktop
+        run: pnpm exec electron-builder --mac --publish never
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Publish pre-release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: mac-player-2.0.${{ github.run_number }}
+          name: BitChord Audio for Mac 2.0.${{ github.run_number }}
+          prerelease: true
+          make_latest: false
+          body: |
+            BitChord Audio for Mac (Apple Silicon): the player with your Biblioteca (Music collection, Library of BitChord Likes, series pages) and the watcher that logs your changes and keeps the mapping in step.
+            Ad-hoc signed: after copying it to Applications, run `xattr -cr "/Applications/BitChord Audio.app"` once.
+          files: macPlayer/desktop/release/*.dmg

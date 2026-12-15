@@ -9,6 +9,8 @@ on:
     paths-ignore:
       - 'macLibrary/**'
       - '.github/workflows/mac.yml'
+      - 'macPlayer/**'
+      - '.github/workflows/mac-player.yml'
       - 'LIBRARY_PLAN.md'
   workflow_dispatch:
 

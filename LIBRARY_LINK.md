@@ -255,3 +255,35 @@ En el móvil (`data/library/LikesImport.kt`), con Wi‑Fi, cada 30 min y solo si
   4 s entre cada uno; el archivo de Biblioteca queda unido a esa canción.
 - Sin canción de YouTube pero con archivo: Me gusta local de BitChord en el archivo.
 - Lo que quitaste de Me gusta en la app no se vuelve a añadir. Cada `key` se aplica una vez; para repetir una, cambia su `key`.
+
+### 2026-12-15 · Mac (BitChord Audio for Mac) · BitChord Likes y registro del vigilante
+
+**BitChord Likes** es la lista maestra de Me gusta: más amplia que la de YouTube Music y funciona sin ella.
+Vive en `Biblioteca/.bitchord-library/likes/`, un archivo por dispositivo (solo se añaden líneas, nadie
+sobrescribe a nadie):
+
+```jsonc
+// likes/<dispositivo>.jsonl   (mac-<equipo>.jsonl, phone-<modelo>.jsonl…)
+{"at": 1797360000000, "op": "like", "key": "832f457e-…", "f": "Pokémon/…/04 - ….m4a", "y": "lCNE7wS0Akw",
+ "t": "Challenger!!", "a": "Rica Matsumoto (松本梨香)", "l": "…", "s": 230.2, "via": "mac"}
+{"at": 1797360500000, "op": "unlike", "key": "y:Cx_OhfuuHnM", "via": "phone"}
+// likes/likes.json: la lista unida (la reescribe el Mac); para leer, no para escribir
+```
+
+- `key`: el `id` de `song-links.json` si es un archivo de Biblioteca; si no, `y:<videoId>`; si no, `k:<título|artista>`.
+  Las claves de una misma grabación se unen con `song-links.json` (`f`, `also`, `y`).
+- Manda la última operación (`at`) de cada canción, venga del dispositivo que venga. `via`: mac, phone, ytm, import.
+- YouTube Music (el Mac, cada 30 min con la sesión iniciada): lo que tiene Me gusta allí y no está aquí entra con
+  `via: "ytm"`; lo que se quitó allí después de verlo se quita aquí; lo que se quitó aquí se quita allí; lo que tiene
+  Me gusta aquí con `y` y nunca se vio allí se marca allí (uno cada 4 s, como mucho 150 por pasada).
+- **Para el móvil (pendiente):** escribir sus Me gusta y «ya no me gusta» en `likes/phone-<modelo>.jsonl` y leer
+  `likes/*.jsonl` para la estrella y la lista.
+
+**Registro del vigilante** (`changes/YYYY-MM.jsonl`): una línea por cambio que el Mac ve en Biblioteca
+(`add`, `remove`, `move` con `from`/`to`, `modify`, `folder-move`, `mapped` con `touched`, `note`, `held`).
+Tras cada tanda, el vigilante actualiza solo: `song-links.json` (`f`, `also`, dirección WebDAV antigua en `o`,
+canciones nuevas, `gone: true` en las borradas, que se conservan), `catalog/moves/`, `catalog/paths/`, todas las
+fichas del catálogo que nombran la ruta o la carpeta antigua, `catalog/folders.json`, `manifest.json` y los
+`00 - Lista completa.m3u` / `00 - Dónde está cada canción.txt` de las carpetas afectadas. Copia de cada archivo antes
+de escribirlo en `claude-changes/watcher/<fecha>/`. A las canciones nuevas sin `BITCHORD_ID` se lo pone BitChord
+Library (orden `tags` en su buzón), con el mismo valor que les dio `song-links.json`.

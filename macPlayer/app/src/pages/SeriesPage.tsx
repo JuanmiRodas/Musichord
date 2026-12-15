@@ -1,0 +1,206 @@
+import { useQuery } from '@tanstack/react-query';
+import { FolderOpen } from 'lucide-react';
+import { useMemo, useState } from 'react';
+import { Link, useParams } from 'react-router';
+import { PageHeader } from '@/components/PageHeader';
+import { EmptyState } from '@/components/music/States';
+import { playList } from '@/components/music/play';
+import type { Track } from '@/data/music/types';
+import { catalogImage, catalogUrl, coverUrl, lib, libKey, libTrack } from '@/biblioteca/api';
+import { CloudMark, formatDuration, LibImage, Pill } from '@/biblioteca/ui';
+import { usePlayer } from '@/state/player';
+import { collectionHref } from './CollectionPage';
+
+/**
+ * BitChord Audio: a series page (anime or game), read from the catalog in
+ * Biblioteca/.bitchord-library/catalog (SERIES_PAGES_SPEC.md, v3), as the
+ * phone shows it: sections as tabs, the library copy first (§4.2), YouTube
+ * Music for what isn't in the collection, releases linking to their folder.
+ */
+type Json = Record<string, unknown>;
+
+interface Song {
+  rec?: string;
+  names?: { canonical?: string; jp?: string; en?: string };
+  artists?: { name?: string }[];
+  seconds?: number;
+  year?: number;
+  release?: { title?: string; cover?: string | null };
+  library?: { path?: string } | null;
+  ytm?: { videoId?: string } | null;
+}
+
+interface Found {
+  song: Song;
+  label: string | null;
+}
+
+interface Release {
+  id: string;
+  title: string;
+  cover: string | null;
+  folder: string | null;
+  date: string | null;
+  type: string | null;
+}
+
+const fetchJson = async (path: string): Promise<Json> => {
+  const response = await fetch(catalogUrl(path));
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return (await response.json()) as Json;
+};
+
+/** Every song object in a section file, with the nearest label above it (slot, theme, group). */
+function collect(node: unknown, label: string | null, songs: Found[], releases: Release[]) {
+  if (Array.isArray(node)) {
+    for (const item of node) collect(item, label, songs, releases);
+    return;
+  }
+  if (!node || typeof node !== 'object') return;
+  const o = node as Json;
+  if (typeof o.rec === 'string' && o.names) {
+    songs.push({ song: o as Song, label });
+    return;
+  }
+  if (typeof o.id === 'string' && o.id.startsWith('rel:') && typeof o.title === 'string') {
+    releases.push({
+      id: o.id,
+      title: o.title,
+      cover: (o.cover as string) ?? null,
+      folder: (o.folder as string) ?? null,
+      date: (o.date as string) ?? null,
+      type: (o.type as string) ?? null,
+    });
+  }
+  const here = [o.slot, o.theme, o.title && !o.rec ? o.title : null].filter((v) => typeof v === 'string').join(' · ') || label;
+  for (const [k, v] of Object.entries(o)) if (k !== 'names' && v && typeof v === 'object') collect(v, here, songs, releases);
+}
+
+const titleOf = (s: Song) => s.names?.canonical ?? s.names?.en ?? 'Untitled';
+const artistOf = (s: Song) => (s.artists ?? []).map((a) => a.name).filter(Boolean).join(', ');
+
+function trackOf(s: Song): Track | null {
+  const path = s.library?.path;
+  if (path) return libTrack(path, { title: titleOf(s), artist: artistOf(s), album: s.release?.title ?? null, duration: s.seconds ?? null });
+  const id = s.ytm?.videoId;
+  if (!id) return null;
+  return {
+    videoId: id,
+    title: titleOf(s),
+    artists: (s.artists ?? []).map((a) => ({ name: a.name ?? '', id: null })),
+    album: s.release?.title ? { name: s.release.title, id: null } : null,
+    durationSec: s.seconds ? Math.round(s.seconds) : null,
+    explicit: false,
+    thumbnail: catalogImage(s.release?.cover) ?? null,
+    index: null,
+    plays: null,
+  };
+}
+
+export default function SeriesPage() {
+  const { type = 'anime', id = '' } = useParams();
+  const page = useQuery({ queryKey: ['biblioteca', 'series', type, id], queryFn: () => fetchJson(`${type}/${id}/page.json`), enabled: !!lib });
+  const sections = (page.data?.sections as { id: string; title?: { en?: string }; count?: number; file?: string; parts?: string[] }[]) ?? [];
+  const [tab, setTab] = useState<string | null>(null);
+  const current = sections.find((s) => s.id === tab) ?? sections[0];
+
+  if (!lib) return <EmptyState title="Series" detail="Series pages are available in the Mac app." />;
+  if (page.isError) return <EmptyState title="Series page not found" detail={`${type}/${id}`} />;
+  if (!page.data) return null;
+  const names = page.data.names as { canonical?: string; jp?: string; en?: string } | undefined;
+  const hero = page.data.hero as { poster?: string } | undefined;
+  const years = page.data.years as number[] | undefined;
+  return (
+    <>
+      <div className="mx-(--body-gutter) flex items-end gap-6 pt-8">
+        <LibImage src={catalogImage(hero?.poster)} className="w-40 shrink-0 shadow-md" rounded="rounded-[10px]" />
+        <div className="min-w-0">
+          <PageHeader title={names?.canonical ?? id} />
+          <p className="mx-(--body-gutter) type-body text-secondary">
+            {[names?.jp, names?.en, years?.length ? years.join('–') : null].filter(Boolean).join(' · ')}
+          </p>
+        </div>
+      </div>
+      <div className="mx-(--body-gutter) mt-5 flex flex-wrap gap-2">
+        {sections.map((s) => (
+          <Pill key={s.id} active={current?.id === s.id} onClick={() => setTab(s.id)}>
+            {s.title?.en ?? s.id}
+            {s.count ? ` · ${s.count}` : ''}
+          </Pill>
+        ))}
+      </div>
+      {current && <Section base={`${type}/${id}`} section={current} title={names?.canonical ?? id} />}
+    </>
+  );
+}
+
+function Section({ base, section, title }: { base: string; section: { id: string; file?: string; parts?: string[] }; title: string }) {
+  const files = section.parts ?? (section.file ? [section.file] : []);
+  const data = useQuery({
+    queryKey: ['biblioteca', 'series-section', base, section.id],
+    queryFn: () => Promise.all(files.map((f) => fetchJson(`${base}/${f}`).catch(() => null))),
+  });
+  const playingKey = usePlayer((s) => s.nowPlaying?.videoId ?? null);
+  const { songs, releases } = useMemo(() => {
+    const songs: Found[] = [];
+    const releases: Release[] = [];
+    for (const d of data.data ?? []) if (d) collect(d, null, songs, releases);
+    return { songs, releases };
+  }, [data.data]);
+
+  if (data.isLoading) return <p className="mx-(--body-gutter) mt-6 type-body text-secondary">Loading…</p>;
+  const playable = songs.map((f) => trackOf(f.song));
+  const queue = playable.filter((t): t is Track => !!t);
+  const play = (t: Track) => playList(queue, Math.max(0, queue.indexOf(t)), { source: { title: `${title} · ${section.id}`, type: 'playlist' } });
+  return (
+    <div className="mx-(--body-gutter) mt-5 mb-12">
+      {releases.length > 0 && (
+        <ul className="mb-8 grid grid-cols-[repeat(auto-fill,minmax(150px,1fr))] gap-x-5 gap-y-6">
+          {releases.map((r) => {
+            const body = (
+              <>
+                <LibImage src={catalogImage(r.cover)} className="w-full shadow-sm" />
+                <div className="mt-2 line-clamp-2 type-body-emphasized text-primary">{r.title}</div>
+                <div className="type-body-reduced text-secondary">{[r.type, r.date].filter(Boolean).join(' · ')}</div>
+              </>
+            );
+            return <li key={r.id}>{r.folder ? <Link to={collectionHref(r.folder)}>{body}</Link> : body}</li>;
+          })}
+        </ul>
+      )}
+      {songs.map(({ song, label }, i) => {
+        const track = playable[i];
+        const path = song.library?.path;
+        const current = !!track && (playingKey === track.videoId || (!!path && playingKey === libKey(path)));
+        return (
+          <div
+            key={`${song.rec}-${i}`}
+            role="button"
+            tabIndex={0}
+            onDoubleClick={() => track && play(track)}
+            onKeyDown={(e) => e.key === 'Enter' && track && play(track)}
+            className={`grid h-13 grid-cols-[44px_minmax(0,3fr)_22px_minmax(0,2fr)_minmax(0,2fr)_52px_28px] items-center gap-x-3 rounded-[6px] px-2 hover:bg-quinary ${track ? '' : 'opacity-45'} ${current ? 'text-[var(--keyColor)]' : 'text-primary'}`}
+          >
+            <LibImage src={path ? coverUrl(path) : catalogImage(song.release?.cover)} className="size-10" rounded="rounded-[4px]" />
+            <span className="min-w-0">
+              <span className="block truncate type-body">{titleOf(song)}</span>
+              {label && <span className="block truncate type-caption-1 text-secondary">{label}</span>}
+            </span>
+            <span>{path && <CloudMark />}</span>
+            <span className="truncate type-body-reduced text-secondary">{artistOf(song)}</span>
+            <span className="truncate type-body-reduced text-secondary">{song.release?.title ?? ''}</span>
+            <span className="text-end type-body-reduced text-secondary tabular-nums">{formatDuration(song.seconds)}</span>
+            <span>
+              {path && (
+                <button type="button" title="Show in Finder" onClick={() => void lib!.reveal(path)} className="text-tertiary hover:text-primary">
+                  <FolderOpen size={14} />
+                </button>
+              )}
+            </span>
+          </div>
+        );
+      })}
+      {!songs.length && !releases.length && <EmptyState title="Nothing in this section yet" />}
+    </div>
+  );
+}
