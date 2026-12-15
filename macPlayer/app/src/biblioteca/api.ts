@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { useEffect } from 'react';
+import { useNavigate } from 'react-router';
 import type { Track } from '@/data/music/types';
 import { queryClient } from '@/lib/queryClient';
 
@@ -114,7 +115,21 @@ interface BibliotecaApi {
   likes(): Promise<Like[]>;
   like(ops: { op: 'like' | 'unlike'; key?: string; f?: string; y?: string; t?: string; a?: string; l?: string; s?: number }[]): Promise<Like[]>;
   syncYouTube(liked: { y: string; t?: string; a?: string; l?: string; s?: number }[]): Promise<{ likeThere: string[]; unlikeThere: string[] }>;
+  review(): Promise<ReviewItem[]>;
+  reviewSeen(paths: string[] | null): Promise<ReviewItem[]>;
+  move(rel: string, folder: string): Promise<string>;
+  folderChoices(): Promise<string[]>;
   onEvent(callback: (event: { type: string; path?: string }) => void): () => void;
+}
+
+export interface ReviewItem {
+  at: number;
+  path: string;
+  title: string;
+  artist: string;
+  reason: string;
+  videoId: string;
+  seen: boolean;
 }
 
 export const lib: BibliotecaApi | null =
@@ -190,6 +205,7 @@ export const libKeys = {
   songs: ['biblioteca', 'songs'] as const,
   likes: ['biblioteca', 'likes'] as const,
   changes: ['biblioteca', 'changes'] as const,
+  review: ['biblioteca', 'review'] as const,
   folder: (dir: string) => ['biblioteca', 'folder', dir] as const,
 };
 
@@ -197,22 +213,25 @@ export const useLibStatus = () => useQuery({ queryKey: libKeys.status, queryFn: 
 export const useLibSettings = () => useQuery({ queryKey: libKeys.settings, queryFn: () => lib!.settings(), enabled: !!lib, staleTime: Infinity });
 export const useLibSongs = () => useQuery({ queryKey: libKeys.songs, queryFn: () => lib!.songs(), enabled: !!lib, staleTime: 60_000 });
 export const useLikes = () => useQuery({ queryKey: libKeys.likes, queryFn: () => lib!.likes(), enabled: !!lib, staleTime: 60_000 });
+export const useReview = () => useQuery({ queryKey: libKeys.review, queryFn: () => lib!.review(), enabled: !!lib });
 export const useChanges = () => useQuery({ queryKey: libKeys.changes, queryFn: () => lib!.changes(1000), enabled: !!lib });
 export const useLibFolder = (dir: string) =>
   useQuery({ queryKey: libKeys.folder(dir), queryFn: () => lib!.folder(dir), enabled: !!lib, staleTime: 30_000 });
 
 /** Keeps the queries fresh as the watcher reports changes. Mounted once (AppShell). */
 export function useBibliotecaEvents(): void {
+  const navigate = useNavigate();
   useEffect(() => {
     if (!lib) return;
     return lib.onEvent((event) => {
+      if (event.type === 'navigate' && event.path) navigate(event.path);
       if (event.type === 'status') void queryClient.invalidateQueries({ queryKey: libKeys.status });
       if (event.type === 'changes') {
         void queryClient.invalidateQueries({ queryKey: ['biblioteca'] });
       }
       if (event.type === 'folder' && event.path !== undefined) void queryClient.invalidateQueries({ queryKey: libKeys.folder(event.path) });
     });
-  }, []);
+  }, [navigate]);
 }
 
 // ── Own files first ─────────────────────────────────────────────────────────

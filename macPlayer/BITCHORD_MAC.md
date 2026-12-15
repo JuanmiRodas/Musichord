@@ -22,8 +22,8 @@ Upstream BitChord's desktop app (`web/` of kushagrasinghx/BitChord, Electron + R
 | `app/src/pages/WatcherPage.tsx` | Watcher status, log and settings |
 | `app/src/playback/youtube/engine.ts`, `addons/resolve.ts` | Biblioteca songs play as `src:biblioteca::<path>`; a YouTube song that is a Biblioteca file (song-links `y`) plays the file |
 
+| `desktop/src/biblioteca/importer.ts`, `app/src/biblioteca/importer.ts`, `app/src/pages/ReviewPage.tsx` | New likes not in Biblioteca: YouTube Music audio → WAV → AAC 256 (afconvert) → tags + cover + BITCHORD_ID + YTM_VIDEO_ID → placed (folder of a credited artist that has one, then the catalog's series `Other/`, then a new artist folder), song-links entry with `y`, notification and "Review new songs". Automatic only for likes made after it first ran; older ones with "Download all" |
+
 ## Still to do
-- Download new likes that aren't in Biblioteca, name and place them (folder of a credited artist that already has
-  one, then the catalog's series, then a new folder of the main artist), log it and show a "review new songs" list.
 - Phone: write and read `likes/*.jsonl`.
 - Offline sync of only the Library's songs to the Mac (to replace the full pCloud Sync).

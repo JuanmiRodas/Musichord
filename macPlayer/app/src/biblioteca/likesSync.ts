@@ -5,6 +5,7 @@ import { useSignedIn } from '@/data/music/queries';
 import { queryClient } from '@/lib/queryClient';
 import { trackLog } from '@/playback/trackLog';
 import { lib, libKeys } from './api';
+import { importMissing } from './importer';
 
 /**
  * BitChord Audio: BitChord Likes ⇄ YouTube Music. Every 30 minutes while
@@ -49,6 +50,8 @@ export async function syncLikesWithYouTube(): Promise<void> {
       await setTrackLiked(videoId, like).catch((error: unknown) => trackLog.w(`BitChord Likes: couldn't ${like ? 'like' : 'unlike'} ${videoId}: ${String(error)}`));
       await new Promise((r) => setTimeout(r, PACE_MS));
     }
+    // New likes that aren't in Biblioteca yet: downloaded and placed.
+    await importMissing();
   } catch (error) {
     trackLog.w(`BitChord Likes: YouTube Music sync failed: ${String(error)}`);
   } finally {

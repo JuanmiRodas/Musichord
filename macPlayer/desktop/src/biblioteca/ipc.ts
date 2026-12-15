@@ -5,7 +5,9 @@ import { recentLines } from './changeLog';
 import { Likes, type LikeOp, type SongLink } from './likes';
 import { nameOf, nfc, parentOf } from './paths';
 import { Biblioteca } from './service';
-import { bibliotecaSettings, updateBibliotecaSettings, type BibliotecaSettings } from './settings';
+import { bibliotecaSettings, dataDir, updateBibliotecaSettings, type BibliotecaSettings } from './settings';
+import { folderChoices, importSong, markReviewed, moveSong, notifyPlaced, placeFor, reviewList, type ImportMeta } from './importer';
+import { writeFileSync } from 'node:fs';
 
 /**
  * BitChord Audio: the page's access to Biblioteca (preload.ts exposes it as
@@ -163,6 +165,36 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
     return likesStore().list();
   });
   on('biblioteca:sync-youtube', (liked) => (Array.isArray(liked) ? likesStore().syncYouTube(liked as { y: string }[]) : null));
+  // Liked songs brought into Biblioteca (importer.ts) and their review.
+  on('biblioteca:import', (bytes, kind, meta) => {
+    if (!(bytes instanceof Uint8Array) || (kind !== 'wav' && kind !== 'm4a') || !meta || typeof meta !== 'object') return null;
+    return importSong(biblioteca(), likesStore, bytes, kind, meta as ImportMeta);
+  });
+  on('biblioteca:import-since', () => {
+    // Automatic downloads only for likes made after the feature first ran.
+    const file = join(dataDir(), 'import-since.json');
+    try {
+      return (JSON.parse(readFileSync(file, 'utf8')) as { since: number }).since;
+    } catch {
+      const since = Date.now();
+      writeFileSync(file, JSON.stringify({ since }));
+      return since;
+    }
+  });
+  on('biblioteca:notify-placed', (count) => {
+    notifyPlaced(typeof count === 'number' ? count : 0, () => {
+      const w = window();
+      if (!w || w.isDestroyed()) return;
+      w.show();
+      w.focus();
+      w.webContents.send('biblioteca:event', { type: 'navigate', path: '/review' });
+    });
+  });
+  on('biblioteca:review', () => reviewList());
+  on('biblioteca:review-seen', (paths) => markReviewed(Array.isArray(paths) ? (paths as string[]) : null));
+  on('biblioteca:move', (rel, folder) => moveSong(biblioteca(), str(rel), str(folder)));
+  on('biblioteca:folder-choices', () => folderChoices(biblioteca()));
+  on('biblioteca:place-preview', (meta) => placeFor(biblioteca(), meta as ImportMeta));
   on('biblioteca:parent', (rel) => parentOf(nfc(str(rel))));
 
   lib.onEvent((event) => {

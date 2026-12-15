@@ -36,6 +36,7 @@ export const pages: PageRoute[] = [
   { path: '/mylibrary', load: () => import('@/pages/MyLibraryPage'), skeleton: <PlainSkeleton /> },
   { path: '/collection/*', load: () => import('@/pages/CollectionPage'), skeleton: <PlainSkeleton /> },
   { path: '/series/:type/:id', load: () => import('@/pages/SeriesPage'), skeleton: <PlainSkeleton /> },
+  { path: '/review', load: () => import('@/pages/ReviewPage'), skeleton: <PlainSkeleton /> },
   { path: '/watcher', load: () => import('@/pages/WatcherPage'), skeleton: <PlainSkeleton /> },
   { path: '/spotify', load: () => import('@/pages/SpotifyPage'), skeleton: <PlainSkeleton /> },
   { path: '/spotify/playlist/:id', load: () => import('@/pages/SpotifyPlaylistPage'), skeleton: <PlaylistSkeleton /> },

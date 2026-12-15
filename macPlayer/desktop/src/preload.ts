@@ -71,6 +71,13 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     likes: () => ipcRenderer.invoke('biblioteca:likes'),
     like: (ops: unknown[]) => ipcRenderer.invoke('biblioteca:like', ops),
     syncYouTube: (liked: unknown[]) => ipcRenderer.invoke('biblioteca:sync-youtube', liked),
+    importSong: (audio: Uint8Array, kind: string, meta: unknown) => ipcRenderer.invoke('biblioteca:import', audio, kind, meta),
+    importSince: () => ipcRenderer.invoke('biblioteca:import-since'),
+    notifyPlaced: (count: number) => ipcRenderer.invoke('biblioteca:notify-placed', count),
+    review: () => ipcRenderer.invoke('biblioteca:review'),
+    reviewSeen: (paths: string[] | null) => ipcRenderer.invoke('biblioteca:review-seen', paths),
+    move: (rel: string, folder: string) => ipcRenderer.invoke('biblioteca:move', rel, folder),
+    folderChoices: () => ipcRenderer.invoke('biblioteca:folder-choices'),
     onEvent: (callback: (event: unknown) => void) => {
       const handler = (_event: unknown, value: unknown) => callback(value);
       ipcRenderer.on('biblioteca:event', handler);

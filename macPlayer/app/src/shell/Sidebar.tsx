@@ -1,5 +1,5 @@
-import { ArrowUpRight, Eye, Heart, Library, ListMusic, Settings } from 'lucide-react';
-import { lib } from '@/biblioteca/api';
+import { ArrowUpRight, Eye, Heart, Inbox, Library, ListMusic, Settings } from 'lucide-react';
+import { lib, useReview } from '@/biblioteca/api';
 import type { MouseEvent } from 'react';
 import { MdOutlineExtension } from 'react-icons/md';
 import { useLocation, useNavigate } from 'react-router';
@@ -133,8 +133,10 @@ function BibliotecaNav({ onNavigate }: { onNavigate: () => void }) {
   const rows = [
     { to: '/mylibrary', label: 'Library', Glyph: Heart },
     { to: '/collection', label: 'Music collection', Glyph: Library },
+    { to: '/review', label: 'Review new songs', Glyph: Inbox },
     { to: '/watcher', label: 'Watcher', Glyph: Eye },
   ];
+  const unseen = useReview().data?.filter((r) => !r.seen).length ?? 0;
   return (
     <>
       <h2 className={sectionHeader}>Biblioteca</h2>
@@ -146,6 +148,9 @@ function BibliotecaNav({ onNavigate }: { onNavigate: () => void }) {
                 <Glyph size={18} strokeWidth={1.8} />
               </span>
               <span className={navLabel}>{label}</span>
+              {to === '/review' && unseen > 0 && (
+                <span className="ml-auto rounded-full bg-[var(--keyColor)] px-1.5 type-caption-1 text-white tabular-nums">{unseen}</span>
+              )}
             </SectionNavLink>
           </li>
         ))}
