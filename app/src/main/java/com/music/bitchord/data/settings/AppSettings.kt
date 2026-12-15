@@ -1304,6 +1304,12 @@ object AppSettings {
         scrobbleDelayPercent.value = prefs.getFloat(KEY_SCROBBLE_DELAY_PERCENT, 0.5f)
         scrobbleDelaySeconds.value = prefs.getInt(KEY_SCROBBLE_DELAY_SECONDS, 180)
         listenBrainzEnabled.value = prefs.getBoolean(KEY_LISTENBRAINZ_ENABLED, false)
+        // BitChord Audio: switched off once, as asked (every listen was refused: the MetaBrainz
+        // account's email isn't verified). It can be turned on again in Settings.
+        if (!prefs.getBoolean("listenbrainz_off_2026_12", false)) {
+            prefs.edit().putBoolean("listenbrainz_off_2026_12", true).putBoolean(KEY_LISTENBRAINZ_ENABLED, false).apply()
+            listenBrainzEnabled.value = false
+        }
         listenBrainzToken.value = secret(KEY_LISTENBRAINZ_TOKEN)
         listenBrainzPrimaryArtistOnly.value = prefs.getBoolean(KEY_LISTENBRAINZ_PRIMARY_ARTIST_ONLY, false)
         spotifySpdcToken.value = secret(KEY_SPOTIFY_SPDC_TOKEN)

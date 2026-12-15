@@ -48,9 +48,62 @@ private val authenticatedClient by lazy {
 object LyricsHealth {
     private val last = java.util.concurrent.ConcurrentHashMap<String, String>()
 
+    // BitChord Audio: a host that keeps failing (gone, refusing, paid, timing out) is left out
+    // of lookups for a few days, then tried again once — not asked at every song.
+    private const val FAILS_TO_REST = 6
+    private const val REST_MS = 3L * 24 * 60 * 60 * 1000
+    private val streak = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    private val restUntil = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /** Where the resting hosts are kept across runs (the app's files). */
+    @Volatile var dir: java.io.File? = null
+        set(value) {
+            field = value
+            runCatching {
+                java.io.File(value ?: return, FILE).takeIf { it.isFile }?.readLines()?.forEach { line ->
+                    val (h, t) = line.split('\t').takeIf { it.size == 2 } ?: return@forEach
+                    t.toLongOrNull()?.let { restUntil[h] = it }
+                }
+            }
+        }
+    private const val FILE = "lyrics_hosts_resting.txt"
+
+    private fun hostOf(url: String): String? = runCatching { java.net.URI(url).host }.getOrNull()
+
+    /** Whether [url]'s host is resting: not asked now. */
+    fun resting(url: String): Boolean {
+        val host = hostOf(url) ?: return false
+        val until = restUntil[host] ?: return false
+        if (System.currentTimeMillis() < until) return true
+        restUntil.remove(host)
+        save()
+        return false
+    }
+
+    private fun save() {
+        val d = dir ?: return
+        runCatching { java.io.File(d, FILE).writeText(restUntil.entries.joinToString("\n") { "${it.key}\t${it.value}" }) }
+    }
+
+    /** Hosts left out for now. */
+    fun restingHosts(): List<String> = restUntil.filterValues { it > System.currentTimeMillis() }.keys.sorted()
+
     fun note(url: String, outcome: String) {
-        val host = runCatching { java.net.URI(url).host }.getOrNull() ?: return
+        val host = hostOf(url) ?: return
         last[host] = outcome
+        // A 404 is "no lyrics for this song" at most of these: not a broken host.
+        if (outcome == "ok" || outcome == "HTTP 404") {
+            streak.remove(host)
+            return
+        }
+        val n = (streak[host] ?: 0) + 1
+        if (n >= FAILS_TO_REST) {
+            streak.remove(host)
+            restUntil[host] = System.currentTimeMillis() + REST_MS
+            save()
+        } else {
+            streak[host] = n
+        }
     }
 
     /** Hosts whose last answer was a failure, as "host: outcome". */
@@ -58,7 +111,7 @@ object LyricsHealth {
 }
 
 private inline fun <T> noting(url: String, block: () -> T?): T? = try {
-    block()
+    if (LyricsHealth.resting(url)) null else block()
 } catch (e: Exception) {
     LyricsHealth.note(url, e.javaClass.simpleName)
     null

@@ -393,7 +393,7 @@ object SourceMap {
         if (hit == null && (JapaneseNames.mayHaveJapanese(s.title) || !JapaneseReading.isJapanese(s.artist))) {
             val names = runCatching { JapaneseNames.of(s) }.getOrDefault(JapaneseNames.Names.NONE)
             if (!names.isEmpty) {
-                for (q in names.queries(s.artist).take(4)) {
+                for (q in names.queries(s.artist).take(2)) {
                     val more = runCatching { saavn.search(q, limit = 12) }.getOrNull().orEmpty()
                     hit = more.firstOrNull { same(it, names.artists) }
                     if (hit != null) {

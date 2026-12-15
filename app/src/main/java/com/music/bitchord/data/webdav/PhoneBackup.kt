@@ -50,14 +50,26 @@ object PhoneBackup {
     val state: StateFlow<State> = _state.asStateFlow()
 
     /** Songs (by their local file) already in pCloud, sent or found there. */
-    private fun sent(): Set<String> = prefs?.getStringSet(KEY_SENT, emptySet()).orEmpty()
+    private fun sent(): Set<String> = sentSet ?: HashSet(prefs?.getStringSet(KEY_SENT, emptySet()).orEmpty()).also { sentSet = it }
+
+    // BitChord Audio: kept in memory and written every few files, not copied whole per file.
+    @Volatile private var sentSet: HashSet<String>? = null
+    private var unsaved = 0
 
     private fun markSent(keys: Collection<String>) {
         if (keys.isEmpty()) return
         if (prefs?.getBoolean(KEY_EVER, false) != true) prefs?.edit()?.putBoolean(KEY_EVER, true)?.apply()
-        val all = sent() + keys
-        prefs?.edit()?.putStringSet(KEY_SENT, all)?.apply()
+        val all = sent() as HashSet<String>
+        synchronized(all) { all += keys }
+        unsaved += keys.size
+        if (unsaved >= 20) flushSent()
         _state.value = _state.value.copy(sent = all.size)
+    }
+
+    private fun flushSent() {
+        val all = sentSet ?: return
+        unsaved = 0
+        prefs?.edit()?.putStringSet(KEY_SENT, synchronized(all) { HashSet(all) })?.apply()
     }
 
     @OptIn(FlowPreview::class)
@@ -77,6 +89,14 @@ object PhoneBackup {
             combine(AppSettings.meteredConnection, _on, Downloads.saved) { metered, on, saved -> Triple(metered, on, saved.size) }
                 .debounce(60_000L)
                 .collect { (metered, on, _) -> if (on && metered == false) runNow() }
+        }
+        // BitChord Audio: the backup is night work (01–07, the app left alone); it starts then.
+        scope.launch {
+            while (true) {
+                com.music.bitchord.data.BackgroundHours.await()
+                if (_on.value && AppSettings.meteredConnection.value == false) runNow()
+                kotlinx.coroutines.delay(60 * 60_000L)
+            }
         }
     }
 
@@ -100,10 +120,15 @@ object PhoneBackup {
      */
     private suspend fun mirrorRoot(top: String, user: String, pass: String): String? {
         val music = WebDavClient.joinUrl(top, "Music").trimEnd('/') + "/"
-        if (WebDavClient.exists(music, user, pass).getOrDefault(false)) return music
+        // BitChord Audio: a check pCloud refuses (rather than answers "not there") is no reason
+        // to walk the whole drive folder by folder looking for the mirror.
+        val musicThere = WebDavClient.exists(music, user, pass)
+        if (musicThere.getOrDefault(false)) return music
         prefs?.getString("mirror_root", null)?.let { saved ->
-            if (WebDavClient.exists(saved, user, pass).getOrDefault(false)) return saved
+            val there = WebDavClient.exists(saved, user, pass)
+            if (there.getOrDefault(false) || there.isFailure) return saved
         }
+        if (musicThere.isFailure) return music
         if (prefs?.getBoolean(KEY_EVER, false) != true) return music
         var level = listOf(top)
         repeat(4) {
@@ -141,6 +166,8 @@ object PhoneBackup {
         // Asked for by hand: on Wi-Fi it goes, switch and battery saver aside.
         if (forced) return true
         if (!_on.value) return false
+        // BitChord Audio: only at night with the app left alone — never under the music you play.
+        if (!com.music.bitchord.data.BackgroundHours.now()) return false
         val pm = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         return pm?.isPowerSaveMode != true
     }
@@ -154,6 +181,7 @@ object PhoneBackup {
      */
     fun uploadMissing() {
         prefs?.edit()?.remove(KEY_SENT)?.apply()
+        sentSet = null
         forced = true
         TrackLog.d(TAG, "phone backup: checking every file on the phone against pCloud (asked by hand)")
         runNow()
@@ -287,6 +315,7 @@ object PhoneBackup {
                 }
                 TrackLog.d(TAG, "phone backup: done for now — ${sent().size} file(s) in pCloud, $remaining left")
             } finally {
+                flushSent()
                 forced = false
                 _state.value = _state.value.copy(running = false, current = null, waiting = remaining)
                 running.unlock()

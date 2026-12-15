@@ -17,6 +17,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -92,6 +93,7 @@ object LibraryLinks {
     /** pCloud's "size|date" of the copy read last (this run). */
     @Volatile private var lastStamp: String? = null
 
+    @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun init(context: Context) {
         if (dir != null) return
         dir = context.filesDir
@@ -100,7 +102,8 @@ object LibraryLinks {
                 .onFailure { TrackLog.w(TAG, "song links: the kept copy isn't readable: ${it.message}") }
             // The hearts follow Liked Music as it loads and changes.
             launch {
-                LikedMusicCache.likedIds.map { it.size }.distinctUntilChanged().collect { if (recs.isNotEmpty()) apply() }
+                // BitChord Audio: once Liked Music has settled (it loads in steps), not at each step.
+                LikedMusicCache.likedIds.map { it.size }.distinctUntilChanged().debounce(3_000).collect { if (recs.isNotEmpty()) apply() }
             }
             while (true) {
                 if (AppSettings.meteredConnection.value != null) runCatching { sync() }
@@ -242,8 +245,14 @@ object LibraryLinks {
      * so a heart, a download or a queue item of any of them is that song's. And likes made
      * here of old files that are gone move onto the library's file.
      */
+    @Volatile private var appliedFor: String? = null
+
     private fun apply() {
         val liked = LikedMusicCache.likedIds.value
+        // BitChord Audio: worked out once for the same links and the same likes.
+        val signature = "${System.identityHashCode(recs)}|${liked.size}|${LocalLikes.liked.value.size}"
+        if (signature == appliedFor) return
+        appliedFor = signature
         val pairs = HashMap<String, String>()
         var moved = 0
         for (rec in recs) {

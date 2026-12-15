@@ -95,8 +95,16 @@ object DnaPeople {
 
     fun init(context: Context) {
         file = File(context.filesDir, FILE)
-        scope.launch { load() }
     }
+
+    // BitChord Audio: read from disk the first time something asks (the song's DNA page, the
+    // night's fill), not when the app opens — tens of MB nobody needed to play music.
+    @Volatile private var loading: Deferred<Unit>? = null
+    private fun startLoad(): Deferred<Unit> = synchronized(this) {
+        loading ?: scope.async { runCatching { load() }; Unit }.also { loading = it }
+    }
+    suspend fun ensureLoaded() { startLoad().await() }
+    private val loaded: Boolean get() = loading?.isCompleted == true
 
     fun load() {
         // BitChord Audio: read person by person, never the whole file as one text.
@@ -108,7 +116,7 @@ object DnaPeople {
     }
 
     private fun scheduleSave() {
-        if (saveJob?.isActive == true) return
+        if (saveJob?.isActive == true || !loaded) return
         saveJob = scope.launch {
             delay(15_000)
             runCatching {
@@ -121,7 +129,7 @@ object DnaPeople {
         }
     }
 
-    fun cached(name: String): Person? = cache[SongDna.personKey(name)]
+    fun cached(name: String): Person? { startLoad(); return cache[SongDna.personKey(name)] }
 
     private fun fresh(p: Person) =
         System.currentTimeMillis() - p.fetchedAt < if (p.failed.isNotEmpty()) retryAfter(p.tries) else FRESH_MS
@@ -164,6 +172,7 @@ object DnaPeople {
 
     /** [credit]'s page: what is kept, or looked up now. [ids]: every credit of theirs on the song. */
     suspend fun get(credit: SongDna.Credit, force: Boolean = false, background: Boolean = false): Person {
+        ensureLoaded()
         val key = SongDna.personKey(credit.name)
         if (!force) cache[key]?.takeIf(::fresh)?.let { return it }
         inFlight[key]?.let { if (!force) return it.await() }

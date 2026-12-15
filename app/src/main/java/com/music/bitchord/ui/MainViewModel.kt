@@ -687,7 +687,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             stage = "the lyrics services"
             // BitChord Audio: the manual search ("Search all") runs alongside, exactly as
             // it does by hand — same names, same sources — and the best of everything wins.
-            val fullSearch = async {
+            // BitChord Audio: started only once the usual sources have answered without word-by-word
+            // lyrics — not alongside them, which asked every source twice at each song.
+            val fullSearch = async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 val asSong = Song(
                     videoId = videoId, title = title, artist = artist, thumbnailUrl = null, albumName = album,
                     durationText = (durationMs / 1000).let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" },
@@ -718,7 +720,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // as it is by hand, the same names and sources, and the best of everything is
             // taken: a word-by-word copy only the manual search turned up was being missed.
             var best = bestAuto
-            if (generation == lyricsGeneration) {
+            val wordByWord = bestAuto != null && linesScore(bestAuto.result.lines) >= com.music.bitchord.data.lyrics.LyricsQuality.WORD
+            if (wordByWord) {
+                fullSearch.cancel()
+                com.music.bitchord.data.TrackLog.d("BitChord", "lyrics for '$title': word by word from ${bestAuto?.result?.source?.label}; no full search")
+            }
+            if (generation == lyricsGeneration && !wordByWord) {
                 stage = "the full search"
                 val all = fullSearch.await()
                 val manual = all.maxByOrNull { linesScore(it.lines) }
@@ -735,6 +742,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (lyricsProviderResults[source] == null) providerFinished(generation, source, top)
                 }
             }
+            // A lazy search never started would hold this lookup open.
+            fullSearch.cancel()
             val found: LyricsRepository.Result? = best?.result
             best?.let { currentLyricsRequest = LyricsRequest(videoId, it.spelling.title, it.spelling.artist, durationMs, album) }
             com.music.bitchord.data.TrackLog.d(
@@ -2489,7 +2498,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startSearchPipeline()
         startSuggestPipeline()
         startTypeaheadMediaPipeline()
-        loadHome()
+        // BitChord Audio: YouTube Music's home page once the music is playing (4 s at most),
+        // not in the same seconds as everything the song needs to start.
+        viewModelScope.launch {
+            com.music.bitchord.data.StartupGate.awaitMusic()
+            loadHome()
+        }
         // Explore waits for its tab (see [onExploreShown]): its category list
         // and the dozen-odd artwork browses after it went out at launch with
         // Home's own requests, to the same host, for a page not yet opened.

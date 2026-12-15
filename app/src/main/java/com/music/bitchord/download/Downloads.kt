@@ -841,7 +841,11 @@ object Downloads {
         synchronized(recordLock) {
             if (exporting?.isActive == true) return
             exporting = ownScope.launch(Dispatchers.IO) {
-                val uris = _saved.value.values.filter { it.startsWith("file:") && "/files/downloads/" in it }.distinct()
+                // BitChord Audio: .webm can't go to Music (Android has no such audio type there):
+                // left inside the app instead of failing again at every start.
+                val uris = _saved.value.values.filter {
+                    it.startsWith("file:") && "/files/downloads/" in it && !it.endsWith(".webm", ignoreCase = true)
+                }.distinct()
                 if (uris.isEmpty()) return@launch
                 var moved = 0
                 for (from in uris) {

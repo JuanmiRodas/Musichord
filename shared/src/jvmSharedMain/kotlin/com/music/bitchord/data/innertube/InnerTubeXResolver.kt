@@ -102,7 +102,7 @@ object InnerTubeXResolver {
      */
     private fun warm(delayMs: Long) {
         warmup?.cancel()
-        warmup = scope.launch {
+        warmup = scope.launch(WarmingUp) {
             delay(delayMs)
             val start = MonotonicClock.nowMs()
             runCatching {
@@ -139,13 +139,21 @@ object InnerTubeXResolver {
             ?.drop(KEPT_PLAYERS)?.forEach { it.delete() }
     }
 
+    /** Marks the warm-up's coroutine: no PoToken is minted for it. */
+    private object WarmingUp : kotlin.coroutines.AbstractCoroutineContextElement(WarmingUpKey)
+    private object WarmingUpKey : kotlin.coroutines.CoroutineContext.Key<WarmingUp>
+
     /** The installed PoToken provider, or one that can mint nothing when there is not one. */
     private val tokenProvider = object : TokenProvider {
         override val capabilities: TokenProviderCapabilities
             get() = poTokens?.capabilities ?: TokenProviderCapabilities(providers = emptySet(), usesWebView = false)
 
-        override suspend fun getPoToken(videoId: String, visitorData: String, cookie: String?): PoTokenResult? =
-            poTokens?.getPoToken(videoId, visitorData, cookie)
+        override suspend fun getPoToken(videoId: String, visitorData: String, cookie: String?): PoTokenResult? {
+            // BitChord Audio: the warm-up doesn't open the hidden BotGuard WebView (up to ~290 MB
+            // of native memory at start-up); it is made the first time a track needs a token.
+            if (kotlinx.coroutines.currentCoroutineContext()[WarmingUp] != null) return null
+            return poTokens?.getPoToken(videoId, visitorData, cookie)
+        }
 
         override suspend fun close() {
             poTokens?.close()

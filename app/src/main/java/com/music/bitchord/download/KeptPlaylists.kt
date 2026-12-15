@@ -127,9 +127,30 @@ object KeptPlaylists {
         }
         if (newOwned.isNotEmpty()) save()
         if (missing.isEmpty() || !AppSettings.downloadsAllowedNow) return
+        // BitChord Audio: a few new songs go now; a big batch waits for the night hours
+        // (01–07, the app left alone) so it never competes with what you are playing.
+        if (missing.size > BULK && !com.music.bitchord.data.BackgroundHours.now()) {
+            if (nightWaits.put(k, missing) == null) {
+                TrackLog.d(TAG, "kept downloaded: ${missing.size} songs of '${title ?: k}' wait for the night")
+                scope.launch {
+                    com.music.bitchord.data.BackgroundHours.await()
+                    val batch = nightWaits.remove(k).orEmpty()
+                        .filter { runCatching { Downloads.localCopyOf(it.videoId) }.getOrNull() == null && Downloads.active.value[it.videoId] == null }
+                    if (batch.isNotEmpty() && AppSettings.downloadsAllowedNow) {
+                        TrackLog.d(TAG, "kept downloaded: ${batch.size} songs of '${title ?: k}' to download tonight")
+                        Downloads.enqueueAll(ctx, batch, title)
+                    }
+                }
+            }
+            return
+        }
         TrackLog.d(TAG, "kept downloaded: ${missing.size} songs of '${title ?: k}' to download")
         Downloads.enqueueAll(ctx, missing, title)
     }
+
+    /** BitChord Audio: more new songs than this at once wait for the night. */
+    private const val BULK = 10
+    private val nightWaits = ConcurrentHashMap<String, List<Song>>()
 
     /** Whether [videoId] is on the phone because a kept list has it. */
     fun owned(videoId: String): Boolean = owners[videoId]?.isNotEmpty() == true

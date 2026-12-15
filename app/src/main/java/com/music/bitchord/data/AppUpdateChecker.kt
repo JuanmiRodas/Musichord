@@ -83,11 +83,15 @@ object AppUpdateChecker {
         check()
     }
 
+    /** BitChord Audio: one check at a time — the app's start and its screen asked at once. */
+    private val checking = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private const val RECHECK_MS = 20L * 60 * 1000
 
     suspend fun check() = withContext(Dispatchers.IO) {
+        if (!checking.compareAndSet(false, true)) return@withContext
         lastCheckAt = System.currentTimeMillis()
-        runCatching {
+        try { runCatching {
             // BitChord Audio: GitHub's API allows 60 calls an hour per address without an
             // account, shared by every device behind the same router. When it says no, the
             // release is read from github.com's own pages, which that limit doesn't touch.
@@ -106,7 +110,8 @@ object AppUpdateChecker {
                 val shaUrl = apkName?.let { release.assets["$it.sha256"] }
                 _available.value = UpdateInfo(latest, release.pageUrl, apkUrl, release.notes, patchUrl, shaUrl)
             }
-        }.onFailure { TrackLog.w("BitChord", "update check failed: ${it.message}") }
+        }.onFailure { TrackLog.w("BitChord", "update check failed: ${it.message}") } } finally { checking.set(false) }
+        Unit
     }
 
     /** BitChord Audio: a release as read from the API or from its web page: its files by name. */

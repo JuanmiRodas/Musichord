@@ -251,13 +251,13 @@ object PlaybackTracker {
         // through [StreamResolver] so it is shared with — and usually already
         // warmed by — the resolve that is starting this very track.
         val signatureTimestamp = StreamResolver.signatureTimestamp(videoId)
-        // BitChord Audio: asked twice, then the history entry goes without it (the request
-        // takes none too) — it used to be asked again every 2 s for minutes.
+        // BitChord Audio: asked once, then the history entry goes without it (the request
+        // takes none too) — a second ask cost two more 5-second waits on YouTube at each song.
         if (signatureTimestamp == null) {
             val tries = (missingTimestamp[videoId] ?: 0) + 1
             if (missingTimestamp.size > 200) missingTimestamp.clear()
             missingTimestamp[videoId] = tries
-            if (tries < 2) {
+            if (tries < 1) {
                 TrackLog.w(TAG, "no signature timestamp yet; asking once more for $videoId")
                 return@withLock false
             }

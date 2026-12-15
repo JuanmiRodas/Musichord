@@ -1437,7 +1437,13 @@ object SourceResolver {
             }.orEmpty()
         // The runtime learnt from [lengthLater] holds for every spelling asked.
         var learntLength: Int? = null
-        for ((query, askedAs) in asked) {
+        // BitChord Audio: JioSaavn is asked twice at most per song — the title with the artist,
+        // then the Japanese names when known (else the title alone) — not every spelling.
+        val plain = TrackMatcher.queries(target).size
+        val toAsk = if (source.kind == SourceKind.JIOSAAVN) {
+            asked.take(1) + asked.drop(plain).take(1).ifEmpty { asked.drop(1).take(1) }
+        } else asked
+        for ((query, askedAs) in toAsk) {
             var matchOn = if (askedAs.durationSec == null && learntLength != null) {
                 askedAs.copy(durationSec = learntLength)
             } else askedAs

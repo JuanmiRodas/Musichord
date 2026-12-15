@@ -1044,6 +1044,7 @@ class PlaybackService : MediaLibraryService() {
             // the legs that were measured were the ones running in the
             // background for tracks nobody was waiting on.
             if (isPlaying) {
+                com.music.bitchord.data.StartupGate.playing()
                 trackSelectedAt?.let {
                     TrackLog.d(
                         "BitChord",

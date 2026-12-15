@@ -49,6 +49,7 @@ object TranslationMirror : LyricsTranslation.Mirror {
             sentFile = File(now, SENT).also { s -> if (s.isFile) sent.addAll(s.readLines()) }
         }
         LyricsTranslation.cacheDir = app.filesDir
+        LyricsHealth.dir = app.filesDir
         LyricsTranslation.mirror = this
         scope.launch { catchUp() }
     }

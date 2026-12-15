@@ -175,7 +175,7 @@ object SongDna {
     fun personKey(name: String): String = OwnFileMatcher.key(name).ifEmpty { name.trim().lowercase() }
 
     /** Everything known, for the people pages (who worked on what in your library). */
-    fun all(): Collection<Dna> = cache.slims()
+    fun all(): Collection<Dna> { startLoad(); return cache.slims() }
 
     fun keyOf(song: Song): String = OwnFileMatcher.key(bareTitle(song.title)) + "|" + OwnFileMatcher.key(firstArtist(song.artist))
 
@@ -218,8 +218,16 @@ object SongDna {
         DnaKeys.init(context)
         DnaPeople.init(context)
         DnaJapan.init(context)
-        scope.launch { load() }
     }
+
+    // BitChord Audio: read from disk the first time something asks (the song's DNA page, the
+    // night's fill), not when the app opens — tens of MB nobody needed to play music.
+    @Volatile private var loading: Deferred<Unit>? = null
+    private fun startLoad(): Deferred<Unit> = synchronized(this) {
+        loading ?: scope.async { runCatching { load() }; Unit }.also { loading = it }
+    }
+    suspend fun ensureLoaded() { startLoad().await() }
+    private val loaded: Boolean get() = loading?.isCompleted == true
 
     /** Read again (after a restore from pCloud). */
     fun load() {
@@ -233,7 +241,7 @@ object SongDna {
     }
 
     private fun scheduleSave() {
-        if (saveJob?.isActive == true) return
+        if (saveJob?.isActive == true || !loaded) return
         saveJob = scope.launch {
             delay(15_000)
             // Song by song: never all of them as one text in memory.
@@ -253,6 +261,7 @@ object SongDna {
      * answer is kept too: no facts and the "researched" source).
      */
     suspend fun research(song: Song): Dna? {
+        ensureLoaded()
         val key = keyOf(song)
         val d = cache[key] ?: return null
         if (RESEARCHED in d.sources) return d
@@ -276,7 +285,7 @@ object SongDna {
     private const val OLD_RESEARCHED = "web research"
 
     /** What is already known for [song], without asking anyone. */
-    fun cached(song: Song): Dna? = cache[keyOf(song)]
+    fun cached(song: Song): Dna? { startLoad(); return cache[keyOf(song)] }
 
     private fun fresh(d: Dna): Boolean =
         d.version == VERSION && timeFresh(d)
@@ -301,6 +310,7 @@ object SongDna {
 
     /** [song]'s DNA: what is kept, or looked up now ([force]: looked up again anyway). */
     suspend fun get(song: Song, force: Boolean = false): Dna {
+        ensureLoaded()
         val key = keyOf(song)
         if (!force) cache[key]?.takeIf(::fresh)?.let { return it }
         val running = inFlight[key]
@@ -340,6 +350,8 @@ object SongDna {
         // BitChord Audio: marked as the night's own work — its YouTube requests take turns.
         filling = scope.launch(com.music.bitchord.data.YouTubeLimit.Background) {
             delay(120_000)
+            BackgroundHours.await()
+            ensureLoaded()
             while (true) {
                 BackgroundHours.await()
                 val pool = (
