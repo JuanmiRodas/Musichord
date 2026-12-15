@@ -276,8 +276,10 @@ sobrescribe a nadie):
 - YouTube Music (el Mac, cada 30 min con la sesión iniciada): lo que tiene Me gusta allí y no está aquí entra con
   `via: "ytm"`; lo que se quitó allí después de verlo se quita aquí; lo que se quitó aquí se quita allí; lo que tiene
   Me gusta aquí con `y` y nunca se vio allí se marca allí (uno cada 4 s, como mucho 150 por pasada).
-- **Para el móvil (pendiente):** escribir sus Me gusta y «ya no me gusta» en `likes/phone-<modelo>.jsonl` y leer
-  `likes/*.jsonl` para la estrella y la lista.
+- **Móvil** (`data/library/BitChordLikes.kt`): cada Me gusta o «ya no me gusta» (de YouTube Music o de un archivo de
+  Biblioteca) se añade a `likes/phone-<modelo>.jsonl` al minuto, o cada 30 min con Wi‑Fi. Lee los `*.jsonl` de los otros
+  dispositivos (solo si cambió su tamaño o fecha) y aplica como Me gusta local las canciones que solo son archivos
+  (sin `y`); las de YouTube Music llegan por Liked Music, porque el Mac las marca allí.
 
 **Registro del vigilante** (`changes/YYYY-MM.jsonl`): una línea por cambio que el Mac ve en Biblioteca
 (`add`, `remove`, `move` con `from`/`to`, `modify`, `folder-move`, `mapped` con `touched`, `note`, `held`).

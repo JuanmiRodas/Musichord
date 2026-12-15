@@ -1185,6 +1185,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 onSuccess = {
                     // Liked Music is now out of date either way.
                     libraryStale = true
+                    // BitChord Audio: shared with the Mac through BitChord Likes (likes/phone-<model>.jsonl).
+                    if (status == LikeStatus.LIKE || previous == LikeStatus.LIKE) {
+                        val song = com.music.bitchord.data.LocalLikes.seenSong(videoId)
+                            ?: com.music.bitchord.data.model.Song(videoId, "", "", null)
+                        com.music.bitchord.data.library.BitChordLikes.record(song, status == LikeStatus.LIKE)
+                    }
                     // BitChord Audio: checked against Liked Music itself, and shown there at once.
                     verifyLike(videoId, status)
                     if (status != LikeStatus.LIKE) dropFromLikedLists(videoId)

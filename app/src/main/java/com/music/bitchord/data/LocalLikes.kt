@@ -475,6 +475,8 @@ object LocalLikes {
         }
         // BitChord Audio: these likes live nowhere else — to pCloud right away.
         CloudBackup.soon(PREFS)
+        // BitChord Audio: and into BitChord Likes, shared with the Mac.
+        com.music.bitchord.data.library.BitChordLikes.record(song, like)
     }
 
     /** The YouTube song [song] is, by name, artist and length — or null. */
