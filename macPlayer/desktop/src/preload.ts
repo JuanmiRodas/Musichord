@@ -74,6 +74,7 @@ contextBridge.exposeInMainWorld('bitchordDesktop', {
     seriesFor: (items: unknown) => ipcRenderer.invoke('biblioteca:series-for', items),
     discographyArtists: () => ipcRenderer.invoke('biblioteca:discography-artists'),
     discography: (disco: unknown) => ipcRenderer.invoke('biblioteca:discography', disco),
+    releasesOf: (videoId: string) => ipcRenderer.invoke('biblioteca:releases-of', videoId),
     changes: (limit?: number) => ipcRenderer.invoke('biblioteca:changes', limit),
     rescan: (dir?: string) => ipcRenderer.invoke('biblioteca:rescan', dir ?? ''),
     reveal: (rel: string) => ipcRenderer.invoke('biblioteca:reveal', rel),

@@ -69,6 +69,7 @@ import { useTrackLog } from '@/playback/trackLog';
 import { useVersionSwitch, versionsOf } from '@/playback/versionSwitch';
 import { describeStream } from '@/shell/NerdStats';
 import { albumPageFor, artistPageFor } from '@/shell/nowPlayingLinks';
+import { useSongReleases, type ReleaseRef } from '@/biblioteca/api';
 import { openSongInfo } from '@/shell/SongInfoDialog';
 import { convertVersion, revertToOriginal, upgradeQuality, usePlayer } from '@/state/player';
 import { copyText, toast } from '@/state/toast';
@@ -381,6 +382,29 @@ function copyLog(track: Track) {
   void copyText(text.join('\n'), `Copied ${lines.length} log line${lines.length === 1 ? '' : 's'}`);
 }
 
+const RELEASE_TYPE: Record<string, string> = { single: 'Single', ep: 'EP', album: 'Album', compilation: 'Compilation' };
+
+/** BitChord Audio: the releases a recording is on, oldest first; each opens its album page. */
+function ReleaseChoices({ releases, onBack, onOpen }: { releases: ReleaseRef[]; onBack: () => void; onOpen: (id: string) => void }) {
+  return (
+    <>
+      <MenuItem icon={<ChevronLeft size={14} />} onSelect={onBack}>
+        Also on
+      </MenuItem>
+      <MenuSeparator />
+      {releases.map((r) => (
+        <MenuItem
+          key={`${r.id}:${r.y}`}
+          description={[RELEASE_TYPE[r.type] ?? r.type, r.year, `track ${r.n}`].filter(Boolean).join(' · ')}
+          onSelect={() => onOpen(r.id)}
+        >
+          {r.title}
+        </MenuItem>
+      ))}
+    </>
+  );
+}
+
 function TrackMenuItems({
   track,
   variant,
@@ -392,7 +416,9 @@ function TrackMenuItems({
   source?: QueueSource | null;
   onClose: () => void;
 }) {
-  const [view, setView] = useState<'main' | 'playlists' | 'sleep-timer'>('main');
+  const [view, setView] = useState<'main' | 'playlists' | 'sleep-timer' | 'releases'>('main');
+  // BitChord Audio: every album, single and compilation this recording is on (Biblioteca's mapping).
+  const songReleases = useSongReleases(isAddonKey(track.videoId) ? null : track.videoId);
   const signedIn = useSignedIn();
   const automix = usePlayer((s) => s.automix);
   const sleepEndsAt = useSleepTimer((s) => s.endsAt);
@@ -404,6 +430,19 @@ function TrackMenuItems({
 
   if (view === 'playlists') {
     return <PlaylistChoices videoId={track.videoId} onDone={onClose} onBack={() => setView('main')} />;
+  }
+  if (view === 'releases' && songReleases.data) {
+    return (
+      <ReleaseChoices
+        releases={songReleases.data.releases}
+        onBack={() => setView('main')}
+        onOpen={(id) => {
+          onClose();
+          useUi.getState().setFullScreen(false);
+          navigate(`/album/${encodeURIComponent(id)}`);
+        }}
+      />
+    );
   }
   if (view === 'sleep-timer') {
     return <SleepTimerChoices onBack={() => setView('main')} onDone={onClose} />;
@@ -521,6 +560,16 @@ function TrackMenuItems({
           onSelect={() => go(() => albumPageFor(track.videoId, track.album, fallbackQuery))}
         >
           Open album
+        </MenuItem>
+      )}
+      {(songReleases.data?.releases.length ?? 0) > 0 && (
+        <MenuItem
+          icon={<AlbumIcon size={17} />}
+          description={`${songReleases.data!.releases.length} albums, singles and compilations`}
+          trailing={<ChevronRight size={14} />}
+          onSelect={() => setView('releases')}
+        >
+          Also on
         </MenuItem>
       )}
       {showArtist && (

@@ -19,7 +19,7 @@ const CHECK_EVERY_MS = 10 * 60_000;
 
 export interface DiscographyApi {
   discographyArtists(): Promise<{ name: string; records: number; liked: number; doneAt: number }[]>;
-  discography(disco: unknown): Promise<{ added: number; unsure: number; releases: number }>;
+  discography(disco: unknown): Promise<{ added: number; unsure: number; releases: number; mapped?: number }>;
 }
 const api = lib as unknown as (DiscographyApi & typeof lib) | null;
 
@@ -93,7 +93,7 @@ export async function readDiscographies(manual = false, limit = Infinity): Promi
       const result = await api.discography(disco ?? { artist: artist.name, artistId: null, releases: [] });
       total += result.added;
       done++;
-      if (result.added || result.unsure) trackLog.i(`Discography: ${artist.name}: ${result.releases} releases, ${result.added} ids added, ${result.unsure} unsure`);
+      if (result.added || result.unsure || result.mapped) trackLog.i(`Discography: ${artist.name}: ${result.releases} releases, ${result.mapped ?? 0} recordings mapped, ${result.added} ids added, ${result.unsure} unsure`);
     }
   } finally {
     running = false;

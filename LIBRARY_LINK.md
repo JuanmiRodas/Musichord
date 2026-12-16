@@ -313,3 +313,25 @@ japonés), misma versión (live, remix, cover, instrumental…) y duración a ±
 añade. Así una canción reproducida desde un recopilatorio (p. ej. «ZARD Best Request ~35th Anniversary~») se reconoce
 como tu archivo. Copia de `song-links.json` antes del primer cambio de cada día en
 `claude-changes/discography/<fecha>/`; cada artista deja una línea en `changes/<mes>.jsonl`.
+
+### 2026-12-16 · Mac · `releases/`: en qué álbumes y recopilatorios está cada canción
+
+El mismo trabajo nocturno escribe, para cada grabación de Biblioteca **y** de los Me gusta (también las que no son
+archivo), todos los lanzamientos de YouTube Music donde sale. No se carga al abrir la app: el reproductor lo consulta
+al reproducir una canción, leyendo solo dos trozos pequeños.
+
+```
+.bitchord-library/releases/
+  videos/<1.er carácter del videoId en minúscula; no alfanumérico → _>.json
+      { "<videoId>": "<clave de grabación>" }
+  recordings/<1.er carácter hex de sha1(clave)>.json
+      { "<clave>": { "t": título, "a": artista, "f"?: ruta en Biblioteca, "y": [todos sus videoIds],
+                     "releases": [ { "id": "MPREb_…", "title", "type": "single|ep|album|compilation",
+                                     "year": 1993|null, "thumbnail": url|null, "y": videoId en ese lanzamiento,
+                                     "n": nº de pista } ] } }   // releases ordenados por año
+```
+
+La clave es el `id` de `song-links.json` si la grabación es un archivo de Biblioteca; si no, la clave de BitChord
+Likes. Al reproducir el videoId X: `videos/<x>.json[X]` → clave → `recordings/<sha1>.json[clave]`: `f` dice qué
+archivo propio sonar y `releases` en qué álbumes, singles y recopilatorios está (con su portada). Los archivos se
+fusionan en cada pasada (no se pierde lo de otros artistas) y se escriben de forma atómica.

@@ -2,7 +2,7 @@ import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { recentLines } from './changeLog';
-import { applyDiscography, discographyArtists, type ArtistDiscography } from './discography';
+import { applyDiscography, discographyArtists, releasesOf, type ArtistDiscography } from './discography';
 import { Likes, type LikeOp, type SongLink } from './likes';
 import { nameOf, nfc, parentOf } from './paths';
 import { Biblioteca } from './service';
@@ -317,9 +317,11 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
   });
   on('biblioteca:songs', () => songs());
   // YouTube Music releases of each artist (the page reads them; song-links learns their ids).
-  on('biblioteca:discography-artists', () => discographyArtists(songLinks(), new Set(likesStore().list().map((l) => l.key))));
+  on('biblioteca:discography-artists', () => discographyArtists(songLinks(), likesStore().list()));
+  // BitChord Audio: asked when a song plays, never at start.
+  on('biblioteca:releases-of', (videoId) => releasesOf(biblioteca().root, typeof videoId === 'string' ? videoId : ''));
   on('biblioteca:discography', (disco) => {
-    const result = applyDiscography(biblioteca().root, disco as ArtistDiscography);
+    const result = applyDiscography(biblioteca().root, disco as ArtistDiscography, likesStore().list());
     linksCache = null;
     return result;
   });

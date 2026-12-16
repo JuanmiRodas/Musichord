@@ -115,6 +115,25 @@ export interface Like {
   via?: string;
 }
 
+/** BitChord Audio: one YouTube Music release a recording is on (`releases/`, LIBRARY_LINK.md). */
+export interface ReleaseRef {
+  id: string;
+  title: string;
+  type: string;
+  year: number | null;
+  thumbnail: string | null;
+  y: string;
+  n: number;
+}
+export interface RecordingReleases {
+  key: string;
+  t: string;
+  a?: string;
+  f?: string;
+  y: string[];
+  releases: ReleaseRef[];
+}
+
 interface BibliotecaApi {
   status(): Promise<LibStatus>;
   settings(): Promise<LibSettings>;
@@ -122,6 +141,7 @@ interface BibliotecaApi {
   folder(dir: string): Promise<LibFolder>;
   songs(): Promise<LibSong[]>;
   seriesFor(items: { key: string; y?: string[]; album?: string }[]): Promise<Record<string, LibSeries>>;
+  releasesOf(videoId: string): Promise<RecordingReleases | null>;
   changes(limit?: number): Promise<LogLine[]>;
   rescan(dir?: string): Promise<void>;
   reveal(rel: string): Promise<boolean>;
@@ -262,7 +282,28 @@ export async function ownFileFor(videoId: string): Promise<LibSong | null> {
     for (const s of songs) for (const y of s.y) if (!byVideoId.has(y)) byVideoId.set(y, s);
     builtFrom = songs;
   }
-  return byVideoId!.get(videoId) ?? null;
+  const direct = byVideoId!.get(videoId);
+  if (direct) return direct;
+  // BitChord Audio: the recording mapping knows the other releases (best-ofs, compilations) too.
+  const rec = await releasesOfSong(videoId);
+  return rec?.f ? (songs.find((s) => s.p === rec.f) ?? null) : null;
+}
+
+/** The recording [videoId] is and every album, single and compilation it is on; asked when a song plays. */
+export function releasesOfSong(videoId: string): Promise<RecordingReleases | null> {
+  if (!lib?.releasesOf || !videoId) return Promise.resolve(null);
+  return queryClient
+    .fetchQuery({ queryKey: ['biblioteca', 'releases', videoId], queryFn: () => lib!.releasesOf(videoId), staleTime: 10 * 60_000 })
+    .catch(() => null);
+}
+
+export function useSongReleases(videoId: string | null) {
+  return useQuery({
+    queryKey: ['biblioteca', 'releases', videoId],
+    queryFn: () => lib!.releasesOf(videoId!),
+    enabled: !!lib?.releasesOf && !!videoId,
+    staleTime: 10 * 60_000,
+  });
 }
 
 // ── The player's star and BitChord Likes ─────────────────────────────────────

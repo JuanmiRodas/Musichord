@@ -85,19 +85,39 @@ function readIndex(): Record<string, { at: number; releases: number; added: numb
   }
 }
 
-/** The artists of song-links, most liked and biggest first, with when each was last read. */
-export function discographyArtists(links: SongLink[], likedIds: Set<string>) {
+/** The main credit of a name: "Aitana, Fangoria" → "Aitana". */
+const firstCredit = (name: string) => name.split(/\s*(?:,|、|&|＆|\bfeat\.?|\bft\.?|×|\sx\s|\swith\s)\s*/)[0]!.trim();
+
+/** A liked song as the mapping needs it (BitChord Likes). */
+export interface LikedSong {
+  key: string;
+  f?: string;
+  y?: string[];
+  t?: string;
+  a?: string;
+  s?: number;
+}
+
+/**
+ * The artists of Biblioteca (song-links) and of your likes, most liked and
+ * biggest first, with when each was last read.
+ */
+export function discographyArtists(links: SongLink[], likes: LikedSong[]) {
+  const likedIds = new Set(likes.map((l) => l.key));
   const byArtist = new Map<string, { name: string; records: number; liked: number }>();
-  for (const link of links) {
-    if (link.gone || !link.a) continue;
-    const name = link.a.split(/\s*(?:,|、|&|＆|\bfeat\.?|\bft\.?|×|\sx\s|\swith\s)\s*/)[0]!.trim();
+  const add = (artist: string | undefined, liked: boolean, record: boolean) => {
+    if (!artist) return;
+    const name = firstCredit(artist);
     const key = mainArtist(name);
-    if (!key || /^(varios artistas|various artists)/i.test(name)) continue;
+    if (!key || /^(varios artistas|various artists)/i.test(name)) return;
     const entry = byArtist.get(key) ?? { name, records: 0, liked: 0 };
-    entry.records++;
-    if (likedIds.has(link.id)) entry.liked++;
+    if (record) entry.records++;
+    if (liked) entry.liked++;
     byArtist.set(key, entry);
-  }
+  };
+  for (const link of links) if (!link.gone) add(link.a, likedIds.has(link.id), true);
+  const linkIds = new Set(links.map((l) => l.id));
+  for (const like of likes) if (!linkIds.has(like.key)) add(like.a, true, false);
   const index = readIndex();
   return [...byArtist.entries()]
     .map(([key, v]) => ({ ...v, doneAt: index[key]?.at ?? 0 }))
@@ -113,77 +133,233 @@ export function cachedDiscography(artist: string): ArtistDiscography | null {
   }
 }
 
+/** One release a recording is on, as the mapping keeps it. */
+export interface ReleaseRef {
+  /** YouTube Music album id (MPREb_…). */
+  id: string;
+  title: string;
+  /** album, single, ep, compilation (best-of, collection…). */
+  type: string;
+  year: number | null;
+  thumbnail: string | null;
+  /** The recording's video id on this release, and its track number. */
+  y: string;
+  n: number;
+}
+
+const COMPILATION = /\b(best|greatest|hits|collection|selection|singles|anthology|complete|essential|memorial|golden|request|anniversary)\b|ベスト|コレクション|セレクション/i;
+function releaseType(r: YtRelease): string {
+  const kind = /^\s*(single|ep|album)/i.exec(r.subtitle)?.[1]?.toLowerCase() ?? 'album';
+  return kind === 'album' && COMPILATION.test(r.title) ? 'compilation' : kind;
+}
+const yearOf = (subtitle: string) => {
+  const m = /\b(19|20)\d\d\b/.exec(subtitle);
+  return m ? Number(m[0]) : null;
+};
+
+type SongLinksFile = { version: number; updated: number; songs: (SongLink & { y?: string[] })[] };
+function readSongLinks(file: string): SongLinksFile | null {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8')) as SongLinksFile;
+  } catch {
+    return null;
+  }
+}
+
+type Recording = { key: string; t: string; a?: string; s?: number; f?: string; y: Set<string>; record?: SongLink & { y?: string[] } };
+
 /**
- * Adds the video ids of [disco]'s tracks to the song-links records they are.
- * Returns how many ids were added and how many tracks were left out as unsure.
+ * Maps [disco]'s releases onto the recordings of Biblioteca and of your likes:
+ *  - song-links.json: each record's `y` gains the video ids of its other releases;
+ *  - .bitchord-library/releases/: video id → recording, and recording → every release it is on
+ *    (title, type, year, cover, its track there), so a player knows at once, for any copy it
+ *    plays, which file is yours and which albums and compilations the song is on.
+ * A track is a recording's when its video id is already one of the recording's, or when the
+ * main artist, title (romaji or Japanese), version and length (±4 s) all agree and no other
+ * recording fits. Returns the ids added and the tracks left out as unsure.
  */
-export function applyDiscography(root: string, disco: ArtistDiscography): { added: number; unsure: number; releases: number } {
+export function applyDiscography(root: string, disco: ArtistDiscography, likes: LikedSong[] = []): { added: number; unsure: number; releases: number; mapped: number } {
   writeFileSync(artistFile(disco.artist), JSON.stringify(disco));
   const file = join(root, '.bitchord-library', 'song-links.json');
-  let data: { version: number; updated: number; songs: (SongLink & { y?: string[] })[] };
-  try {
-    data = JSON.parse(readFileSync(file, 'utf8')) as typeof data;
-  } catch {
-    return { added: 0, unsure: 0, releases: disco.releases.length };
-  }
+  const data = readSongLinks(file);
+  const artistKey = mainArtist(disco.artist);
   const owner = new Map<string, string>();
-  for (const s of data.songs) for (const y of s.y ?? []) owner.set(y, s.id);
-  // This artist's recordings by title key.
-  const records = new Map<string, (SongLink & { y?: string[] })[]>();
-  for (const s of data.songs) {
-    if (s.gone || !s.t || !sameArtist(disco.artist, s.a)) continue;
-    if (mainArtist(s.a ?? '') !== mainArtist(disco.artist)) continue;
-    for (const k of titleKeys(s.t)) records.set(k, [...(records.get(k) ?? []), s]);
+  for (const s of data?.songs ?? []) for (const y of s.y ?? []) owner.set(y, s.id);
+
+  // The recordings of this artist: Biblioteca's (song-links) and the liked songs that aren't files.
+  const recordings: Recording[] = [];
+  for (const s of data?.songs ?? []) {
+    if (s.gone || !s.t || mainArtist(firstCredit(s.a ?? '')) !== artistKey) continue;
+    recordings.push({ key: s.id, t: s.t, a: s.a, s: s.s, f: s.f, y: new Set(s.y ?? []), record: s });
   }
+  const recordIds = new Set(recordings.map((r) => r.key));
+  for (const like of likes) {
+    if (!like.t || recordIds.has(like.key) || mainArtist(firstCredit(like.a ?? '')) !== artistKey) continue;
+    if ((like.y ?? []).some((y) => owner.has(y))) continue; // Its recording is a file: covered above.
+    recordings.push({ key: like.key, t: like.t, a: like.a, s: like.s, f: like.f, y: new Set(like.y ?? []) });
+  }
+  const byVideo = new Map<string, Recording>();
+  const byKey = new Map<string, Recording[]>();
+  for (const r of recordings) {
+    for (const y of r.y) byVideo.set(y, r);
+    for (const k of titleKeys(r.t)) byKey.set(k, [...(byKey.get(k) ?? []), r]);
+  }
+
   let added = 0;
   let unsure = 0;
-  const lines = [];
+  const lines: string[] = [];
+  const found = new Map<string, { recording: Recording; refs: ReleaseRef[] }>();
   for (const release of disco.releases) {
-    for (const track of release.tracks) {
-      if (!track.videoId || owner.has(track.videoId)) continue;
-      // Only the artist's own tracks (a compilation of several artists lists others too).
-      if (track.artists.length && !track.artists.some((a) => mainArtist(a.split(/\s*(?:,|&|feat\.?)\s*/)[0] ?? a) === mainArtist(disco.artist))) continue;
-      const found = new Map<string, SongLink & { y?: string[] }>();
-      for (const k of titleKeys(track.title)) for (const s of records.get(k) ?? []) found.set(s.id, s);
-      const fits = [...found.values()].filter((s) => !s.s || !track.durationSec || Math.abs(s.s - track.durationSec) <= 4);
-      if (fits.length !== 1) {
-        if (fits.length > 1) unsure++;
-        continue;
+    const type = releaseType(release);
+    const year = yearOf(release.subtitle);
+    release.tracks.forEach((track, i) => {
+      if (!track.videoId) return;
+      if (track.artists.length && !track.artists.some((a) => mainArtist(firstCredit(a)) === artistKey)) return;
+      let recording = byVideo.get(track.videoId);
+      if (!recording) {
+        const candidates = new Map<string, Recording>();
+        for (const k of titleKeys(track.title)) for (const r of byKey.get(k) ?? []) candidates.set(r.key, r);
+        const fits = [...candidates.values()].filter((r) => !r.s || !track.durationSec || Math.abs(r.s - track.durationSec) <= 4);
+        if (fits.length !== 1) {
+          if (fits.length > 1) unsure++;
+          return;
+        }
+        const r = fits[0]!;
+        // No length on either side: only when the whole title is the same.
+        if ((!r.s || !track.durationSec) && norm(r.t) !== norm(track.title)) {
+          unsure++;
+          return;
+        }
+        if (owner.has(track.videoId) && owner.get(track.videoId) !== r.key) {
+          unsure++;
+          return;
+        }
+        recording = r;
+        r.y.add(track.videoId);
+        byVideo.set(track.videoId, r);
+        if (r.record) {
+          r.record.y = [...(r.record.y ?? []), track.videoId];
+          owner.set(track.videoId, r.key);
+          added++;
+          lines.push(`${track.title} (${release.title}) → ${r.f}`);
+        }
       }
-      const song = fits[0]!;
-      // No length on either side: only when the whole title is the same.
-      if ((!song.s || !track.durationSec) && norm(song.t ?? '') !== norm(track.title)) {
-        unsure++;
-        continue;
+      const entry = found.get(recording.key) ?? { recording, refs: [] };
+      if (!entry.refs.some((x) => x.id === release.id && x.y === track.videoId)) {
+        entry.refs.push({ id: release.id, title: release.title, type, year, thumbnail: release.thumbnail, y: track.videoId, n: i + 1 });
       }
-      song.y = [...(song.y ?? []), track.videoId];
-      owner.set(track.videoId, song.id);
-      added++;
-      lines.push(`${track.title} (${release.title}) → ${song.f}`);
-    }
+      found.set(recording.key, entry);
+    });
   }
-  if (added) {
-    const stamp = new Date().toISOString().slice(0, 10);
-    const backupDir = join(root, '.bitchord-library', 'claude-changes', 'discography', stamp);
-    const backup = join(backupDir, 'song-links.json');
-    if (!existsSync(backup)) {
-      mkdirSync(backupDir, { recursive: true });
-      copyFileSync(file, backup);
-    }
+
+  if (added && data) {
+    backupOnce(root, file, 'song-links.json');
     data.updated = Date.now();
-    const tmp = `${file}.tmp`;
-    writeFileSync(tmp, JSON.stringify(data));
-    renameSync(tmp, file);
+    atomic(file, JSON.stringify(data));
+  }
+  const mapped = writeReleases(root, [...found.values()]);
+  if (added || mapped) {
     logLines(root, [
       {
         at: Date.now(),
         kind: 'note',
-        text: `YouTube Music releases of ${disco.artist}: ${added} more ids in song-links (${disco.releases.length} releases read, ${unsure} tracks left out as unsure). ${lines.slice(0, 20).join('; ')}`,
+        text: `YouTube Music releases of ${disco.artist}: ${disco.releases.length} read, ${mapped} recordings mapped to their releases, ${added} more ids in song-links, ${unsure} tracks left out as unsure. ${lines.slice(0, 15).join('; ')}`,
       },
     ]);
   }
   const index = readIndex();
-  index[mainArtist(disco.artist)] = { at: Date.now(), releases: disco.releases.length, added };
+  index[artistKey] = { at: Date.now(), releases: disco.releases.length, added };
   writeFileSync(indexFile(), JSON.stringify(index));
-  return { added, unsure, releases: disco.releases.length };
+  return { added, unsure, releases: disco.releases.length, mapped };
+}
+
+function atomic(abs: string, text: string) {
+  const tmp = `${abs}.tmp`;
+  writeFileSync(tmp, text);
+  renameSync(tmp, abs);
+}
+
+function backupOnce(root: string, abs: string, name: string) {
+  const stamp = new Date().toISOString().slice(0, 10);
+  const dir = join(root, '.bitchord-library', 'claude-changes', 'discography', stamp);
+  const target = join(dir, name);
+  if (existsSync(target) || !existsSync(abs)) return;
+  mkdirSync(dir, { recursive: true });
+  copyFileSync(abs, target);
+}
+
+const shardOfKey = (key: string) => createHash('sha1').update(key).digest('hex')[0]!;
+const shardOfVideo = (id: string) => id[0]!.toLowerCase().replace(/[^a-z0-9]/, '_');
+
+/**
+ * `.bitchord-library/releases/`:
+ *   videos/<1st char of the id, lower case>.json      { "<videoId>": "<recording key>" }
+ *   recordings/<1st hex of sha1(key)>.json            { "<recording key>": { t, a, f?, y: [...], releases: [ReleaseRef] } }
+ * The recording key is the song-links id for a Biblioteca file, else the BitChord Likes key.
+ */
+function writeReleases(root: string, entries: { recording: Recording; refs: ReleaseRef[] }[]): number {
+  if (!entries.length) return 0;
+  const base = join(root, '.bitchord-library', 'releases');
+  mkdirSync(join(base, 'videos'), { recursive: true });
+  mkdirSync(join(base, 'recordings'), { recursive: true });
+  const read = <T>(abs: string): T => {
+    try {
+      return JSON.parse(readFileSync(abs, 'utf8')) as T;
+    } catch {
+      return {} as T;
+    }
+  };
+  const recShards = new Map<string, Record<string, unknown>>();
+  const vidShards = new Map<string, Record<string, string>>();
+  for (const { recording, refs } of entries) {
+    const rs = shardOfKey(recording.key);
+    if (!recShards.has(rs)) recShards.set(rs, read(join(base, 'recordings', `${rs}.json`)));
+    const previous = (recShards.get(rs)![recording.key] as { releases?: ReleaseRef[] } | undefined)?.releases ?? [];
+    const merged = [...previous.filter((p) => !refs.some((r) => r.id === p.id && r.y === p.y)), ...refs].sort(
+      (a, b) => (a.year ?? 9999) - (b.year ?? 9999) || a.title.localeCompare(b.title),
+    );
+    recShards.get(rs)![recording.key] = {
+      t: recording.t,
+      a: recording.a,
+      ...(recording.f ? { f: recording.f } : {}),
+      y: [...recording.y],
+      releases: merged,
+    };
+    for (const y of recording.y) {
+      const vs = shardOfVideo(y);
+      if (!vidShards.has(vs)) vidShards.set(vs, read(join(base, 'videos', `${vs}.json`)));
+      vidShards.get(vs)![y] = recording.key;
+    }
+  }
+  for (const [s, obj] of recShards) atomic(join(base, 'recordings', `${s}.json`), JSON.stringify(obj));
+  for (const [s, obj] of vidShards) atomic(join(base, 'videos', `${s}.json`), JSON.stringify(obj));
+  return entries.length;
+}
+
+export interface RecordingReleases {
+  key: string;
+  t: string;
+  a?: string;
+  f?: string;
+  y: string[];
+  releases: ReleaseRef[];
+}
+
+/**
+ * BitChord Audio: at play time, the recording [videoId] is and every release it is on, from
+ * `releases/`. Reads only the two small shards it needs.
+ */
+export function releasesOf(root: string, videoId: string): RecordingReleases | null {
+  if (!videoId) return null;
+  const base = join(root, '.bitchord-library', 'releases');
+  try {
+    const videos = JSON.parse(readFileSync(join(base, 'videos', `${shardOfVideo(videoId)}.json`), 'utf8')) as Record<string, string>;
+    const key = videos[videoId];
+    if (!key) return null;
+    const recordings = JSON.parse(readFileSync(join(base, 'recordings', `${shardOfKey(key)}.json`), 'utf8')) as Record<string, Omit<RecordingReleases, 'key'>>;
+    const entry = recordings[key];
+    return entry ? { key, ...entry } : null;
+  } catch {
+    return null;
+  }
 }
