@@ -4146,7 +4146,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // picked, else the one inside its first file.
                 // The album's real cover from the catalogues (unless you picked one): a file's
                 // art is often another release's, or a single's.
-                (com.music.bitchord.data.OwnLibrary.albumNameOf(browseId) ?: LocalGroups.albumNameOf(browseId))?.let { album ->
+                // BitChord Audio: the album the Mac linked the folder to: its cover first.
+                val linked = runCatching { com.music.bitchord.data.library.Releases.cachedAlbumFor(local.data) }.getOrNull()
+                linked?.thumbnail?.let { artwork = it }
+                if (linked?.thumbnail == null) (com.music.bitchord.data.OwnLibrary.albumNameOf(browseId) ?: LocalGroups.albumNameOf(browseId))?.let { album ->
                     val first = (group?.songs ?: local.data).firstOrNull { !com.music.bitchord.data.AlbumReference.isMissing(it) }
                     if (first == null || com.music.bitchord.data.covers.CoverOverrides.get(first) == null) {
                         com.music.bitchord.data.AlbumReference.coverOf(album, group?.songs ?: local.data)?.let { artwork = it }
@@ -4848,6 +4851,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * The one place each of those is read, so opening a page, refreshing it
      * and queueing it from a menu can't disagree about what is on it.
      */
+    /** BitChord Audio: [songs]' album as the Mac linked it (releases/albums/), or null when it hasn't. */
+    private suspend fun linkedAlbumSongs(songs: List<Song>): List<Song>? = runCatching {
+        val album = com.music.bitchord.data.library.Releases.albumFor(songs) ?: return@runCatching null
+        withContext(Dispatchers.Default) { com.music.bitchord.data.library.Releases.songsOf(album) }.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
     private suspend fun localPageState(browseId: String): UiState<List<Song>>? {
         val context = getApplication<Application>()
         fun nonEmpty(songs: List<Song>, empty: () -> String): UiState<List<Song>> =
@@ -4857,6 +4866,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.music.bitchord.data.OwnLibrary.albumSongs(browseId)?.let { songs ->
             // With the album's whole list from the catalogues when one has it: the songs
             // you lack greyed in their places.
+            // BitChord Audio: the album the Mac linked this folder to — YouTube Music's tracklist,
+            // order and cover with your files in their places — when it has one.
+            linkedAlbumSongs(songs)?.let { return nonEmpty(it) { text(R.string.no_tracks_here) } }
             val name = com.music.bitchord.data.OwnLibrary.albumNameOf(browseId)
             val full = if (name != null) runCatching { com.music.bitchord.data.AlbumReference.complete(name, songs) }.getOrDefault(songs) else songs
             return nonEmpty(full) { text(R.string.no_tracks_here) }
@@ -4889,6 +4901,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     .ifEmpty { com.music.bitchord.data.webdav.WebDavRepository.saved().orEmpty() }
                 if (library.isNotEmpty()) {
                     val songs = LocalGroups.songsOf(browseId, library)
+                    linkedAlbumSongs(songs)?.let { return nonEmpty(it) { text(R.string.no_tracks_here) } }
                     val name = LocalGroups.albumNameOf(browseId)
                     val full = if (name != null) runCatching { com.music.bitchord.data.AlbumReference.complete(name, songs) }.getOrDefault(songs) else songs
                     return nonEmpty(full) { text(R.string.no_tracks_here) }

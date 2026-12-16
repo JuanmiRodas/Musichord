@@ -9,6 +9,7 @@ import android.util.JsonToken
 import com.music.bitchord.data.StreamJson
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.catalog.SeriesCatalog
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.webdav.WebDavClient
 import kotlinx.coroutines.sync.Mutex
@@ -35,7 +36,7 @@ object Releases {
     private const val TAG = "BitChord"
     private const val ROOT = ".bitchord-library/releases/"
     private const val DB = "song_releases.db"
-    private const val DB_VERSION = 1
+    private const val DB_VERSION = 2
     private const val LIST_EVERY_MS = 15L * 60 * 1000
 
     class Release(val id: String, val title: String, val type: String, val year: Int?, val thumbnail: String?, val videoId: String?, val track: Int?)
@@ -67,11 +68,17 @@ object Releases {
             db.execSQL("CREATE INDEX videos_s ON videos(s)")
             db.execSQL("CREATE TABLE recs (k TEXT PRIMARY KEY, json TEXT NOT NULL, s TEXT NOT NULL) WITHOUT ROWID")
             db.execSQL("CREATE INDEX recs_s ON recs(s)")
+            db.execSQL("CREATE TABLE folders (p TEXT PRIMARY KEY, id TEXT NOT NULL, s TEXT NOT NULL) WITHOUT ROWID")
+            db.execSQL("CREATE INDEX folders_s ON folders(s)")
+            db.execSQL("CREATE TABLE albums (id TEXT PRIMARY KEY, json TEXT NOT NULL, s TEXT NOT NULL) WITHOUT ROWID")
+            db.execSQL("CREATE INDEX albums_s ON albums(s)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             db.execSQL("DROP TABLE IF EXISTS videos")
             db.execSQL("DROP TABLE IF EXISTS recs")
+            db.execSQL("DROP TABLE IF EXISTS folders")
+            db.execSQL("DROP TABLE IF EXISTS albums")
             onCreate(db)
         }
     }
@@ -79,7 +86,10 @@ object Releases {
     fun init(context: Context) {
         if (helper != null) return
         helper = Helper(context.applicationContext)
-        prefs = context.getSharedPreferences("bitchord_song_releases", Context.MODE_PRIVATE)
+        prefs = context.getSharedPreferences("bitchord_song_releases", Context.MODE_PRIVATE).also { p ->
+            // A new database layout starts empty: the shards are fetched again.
+            if (p.getInt("db", 0) != DB_VERSION) p.edit().clear().putInt("db", DB_VERSION).apply()
+        }
         dir = context.cacheDir
     }
 
@@ -89,6 +99,11 @@ object Releases {
         val c = videoId.firstOrNull()?.lowercaseChar() ?: '_'
         return if (c in 'a'..'z' || c in '0'..'9') c.toString() else "_"
     }
+
+    private fun sha1(s: String): ByteArray = MessageDigest.getInstance("SHA-1").digest(s.toByteArray(Charsets.UTF_8))
+
+    /** First two hex digits of sha1([s]) (the albums/ and folders/ shards). */
+    private fun shard2(s: String): String = "%02x".format(sha1(s)[0].toInt() and 0xFF)
 
     private fun keyShard(key: String): String =
         MessageDigest.getInstance("SHA-1").digest(key.toByteArray(Charsets.UTF_8))[0].toInt().let { "%x".format((it shr 4) and 0xF) }
@@ -161,7 +176,12 @@ object Releases {
         val tmp = File(dir ?: return@withLock, "releases-$folder-$shard.json")
         try {
             WebDavClient.download(base + name, user, pass, tmp).getOrNull()?.takeIf { it > 0 } ?: return@withLock
-            val rows = if (folder == "videos") importVideos(tmp, shard) else importRecordings(tmp, shard)
+            val rows = when (folder) {
+                "videos" -> importStrings(tmp, shard, "videos", "v", "k")
+                "folders" -> importStrings(tmp, shard, "folders", "p", "id")
+                "albums" -> importObjects(tmp, shard, "albums", "id")
+                else -> importObjects(tmp, shard, "recs", "k")
+            }
             if (rows >= 0) {
                 prefs?.edit()?.putString(prefKey, stamp)?.apply()
                 cache.evictAll()
@@ -172,14 +192,14 @@ object Releases {
         }
     }
 
-    /** `{ "<videoId>": "<key>" }` into the database, replacing the shard's rows. -1 if unreadable. */
-    private fun importVideos(file: File, shard: String): Int {
+    /** `{ "<name>": "<value>" }` into [table], replacing the shard's rows. -1 if unreadable. */
+    private fun importStrings(file: File, shard: String, table: String, k: String, v: String): Int {
         val db = db() ?: return -1
         var n = 0
         db.beginTransaction()
         try {
-            db.delete("videos", "s = ?", arrayOf(shard))
-            val st = db.compileStatement("INSERT OR REPLACE INTO videos (v, k, s) VALUES (?, ?, ?)")
+            db.delete(table, "s = ?", arrayOf(shard))
+            val st = db.compileStatement("INSERT OR REPLACE INTO $table ($k, $v, s) VALUES (?, ?, ?)")
             file.bufferedReader(Charsets.UTF_8, 64 * 1024).use { input ->
                 val r = JsonReader(input)
                 r.isLenient = true
@@ -195,7 +215,7 @@ object Releases {
             }
             db.setTransactionSuccessful()
         } catch (e: Exception) {
-            TrackLog.w(TAG, "song releases: videos/$shard.json not readable: ${e.message}")
+            TrackLog.w(TAG, "song releases: $table/$shard.json not readable: ${e.message}")
             return -1
         } finally {
             db.endTransaction()
@@ -203,21 +223,21 @@ object Releases {
         return n
     }
 
-    /** `{ "<key>": {…} }` into the database, replacing the shard's rows. -1 if unreadable. */
-    private fun importRecordings(file: File, shard: String): Int {
+    /** `{ "<key>": {…} }` into [table], replacing the shard's rows. -1 if unreadable. */
+    private fun importObjects(file: File, shard: String, table: String, k: String): Int {
         val db = db() ?: return -1
         var n = 0
         db.beginTransaction()
         try {
-            db.delete("recs", "s = ?", arrayOf(shard))
-            val ok = StreamJson.readRootEntries(file) { k, o ->
-                db.insertWithOnConflict("recs", null, ContentValues().apply {
-                    put("k", k); put("json", o.toString()); put("s", shard)
+            db.delete(table, "s = ?", arrayOf(shard))
+            val ok = StreamJson.readRootEntries(file) { key, o ->
+                db.insertWithOnConflict(table, null, ContentValues().apply {
+                    put(k, key); put("json", o.toString()); put("s", shard)
                 }, SQLiteDatabase.CONFLICT_REPLACE)
                 n++
             }
             if (!ok) {
-                TrackLog.w(TAG, "song releases: recordings/$shard.json not readable")
+                TrackLog.w(TAG, "song releases: $table/$shard.json not readable")
                 return -1
             }
             db.setTransactionSuccessful()
@@ -252,5 +272,125 @@ object Releases {
             ytm = if (ys == null) emptyList() else List(ys.length()) { ys.optString(it) }.filter { it.isNotBlank() },
             releases = releases,
         )
+    }
+
+    // ── BitChord Audio: albums (releases/albums/, folders/) — a folder of yours as its album ──
+
+    class AlbumTrack(val disc: Int, val number: Int, val title: String, val videoId: String?, val seconds: Int?, val file: String?)
+
+    class Album(
+        /** "MPREb_…" (YouTube Music's album) or "dir:<folder>" (only in your library). */
+        val id: String,
+        val artist: String,
+        val title: String,
+        val type: String,
+        val year: Int?,
+        val thumbnail: String?,
+        val folders: List<String>,
+        val tracks: List<AlbumTrack>,
+    ) {
+        val onYouTube: Boolean get() = id.startsWith("MPREb")
+    }
+
+    private fun albumOf(o: JSONObject): Album? {
+        val id = o.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val fs = o.optJSONArray("folders")
+        val ts = o.optJSONArray("tracks")
+        val tracks = ArrayList<AlbumTrack>()
+        if (ts != null) for (i in 0 until ts.length()) {
+            val t = ts.optJSONObject(i) ?: continue
+            tracks += AlbumTrack(
+                disc = t.optInt("d", 1).coerceAtLeast(1),
+                number = t.optInt("n", i + 1),
+                title = t.optString("t"),
+                videoId = t.optString("y").takeIf { it.isNotBlank() && it != "null" },
+                seconds = t.optDouble("s", 0.0).toInt().takeIf { it > 0 },
+                file = t.optString("f").takeIf { it.isNotBlank() && it != "null" },
+            )
+        }
+        return Album(
+            id = id,
+            artist = o.optString("artist"),
+            title = o.optString("title"),
+            type = o.optString("type"),
+            year = o.optInt("year", 0).takeIf { it > 0 },
+            thumbnail = o.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" },
+            folders = if (fs == null) emptyList() else List(fs.length()) { fs.optString(it) }.filter { it.isNotBlank() },
+            tracks = tracks,
+        )
+    }
+
+    private fun albumIdOfFolder(folder: String): String? = runCatching {
+        db()?.rawQuery("SELECT id FROM folders WHERE p = ? LIMIT 1", arrayOf(folder))?.use { if (it.moveToFirst()) it.getString(0) else null }
+    }.getOrNull()
+
+    private fun albumById(id: String): Album? = runCatching {
+        db()?.rawQuery("SELECT json FROM albums WHERE id = ? LIMIT 1", arrayOf(id))?.use { if (it.moveToFirst()) albumOf(JSONObject(it.getString(0))) else null }
+    }.getOrNull()
+
+    /** The Biblioteca folder (relative, NFC) of the library file [fileId], or null. */
+    fun folderOf(fileId: String): String? {
+        if (!com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(fileId)) return null
+        val url = fileId.removePrefix("webdav:")
+        val decoded = runCatching { java.net.URLDecoder.decode(url.replace("+", "%2B"), "UTF-8") }.getOrDefault(url)
+        val path = java.text.Normalizer.normalize(decoded.substringAfter("://").substringAfter('/'), java.text.Normalizer.Form.NFC)
+        val i = path.indexOf("Biblioteca/")
+        if (i < 0) return null
+        return path.substring(i + "Biblioteca/".length).substringBeforeLast('/', "").takeIf { it.isNotBlank() }
+    }
+
+    /** The album the Mac linked the folder most of [songs] are in to — this phone's copy only. */
+    fun cachedAlbumFor(songs: List<Song>): Album? {
+        if (helper == null) return null
+        val folder = songs.mapNotNull { folderOf(it.videoId) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return null
+        return albumIdOfFolder(folder)?.let(::albumById)
+    }
+
+    /**
+     * The album the Mac linked [songs]' folder to, fetching its two shards first when pCloud has
+     * newer ones. Null for a folder not linked (yet): the page is then built as before.
+     */
+    suspend fun albumFor(songs: List<Song>): Album? {
+        if (helper == null) return null
+        val folder = songs.mapNotNull { folderOf(it.videoId) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return null
+        withTimeoutOrNull(8_000) {
+            runCatching {
+                ensure("folders", shard2(folder))
+                albumIdOfFolder(folder)?.let { ensure("albums", shard2(it)) }
+            }
+        }
+        val album = albumIdOfFolder(folder)?.let(::albumById) ?: return null
+        TrackLog.d(TAG, "album '$folder' → ${album.title} (${if (album.onYouTube) "YouTube Music" else "only yours"}, ${album.tracks.size} tracks, ${album.tracks.count { it.file != null }} your files)")
+        return album
+    }
+
+    /**
+     * [album]'s page: its tracks in order — your file where you have one (the best copy), else
+     * YouTube Music's track — one row per track, with the album's cover.
+     */
+    fun songsOf(album: Album): List<Song> = album.tracks.mapNotNull { t ->
+        val cover = album.thumbnail
+        val mine = t.file?.let(LibraryLinks::fileIdOf)?.let { id ->
+            com.music.bitchord.data.webdav.WebDavRepository.song(id) ?: LibraryLinks.songFor(id)
+        }
+        when {
+            mine != null -> mine.copy(
+                trackNumber = t.number,
+                albumName = album.title,
+                albumId = album.id.takeIf { album.onYouTube } ?: mine.albumId,
+                thumbnailUrl = cover ?: mine.thumbnailUrl,
+            )
+            t.videoId != null -> Song(
+                videoId = t.videoId,
+                title = t.title,
+                artist = album.artist,
+                thumbnailUrl = cover,
+                durationText = t.seconds?.let { "%d:%02d".format(it / 60, it % 60) },
+                albumName = album.title,
+                albumId = album.id.takeIf { album.onYouTube },
+                trackNumber = t.number,
+            )
+            else -> null
+        }
     }
 }

@@ -374,3 +374,8 @@ archivo etiquetado con él (también en carpetas de series).
 - Al abrir un álbum: `folders/<sha1(carpeta)>` → id → `albums/<sha1(id)>`. No se lee nada al arrancar.
 - `audit.json` solo informa; no se mueve ni se borra nada. Se rehace por artista en cada pasada nocturna o con
   «Check albums now» en la página Watcher.
+- Álbumes (móvil): al abrir un álbum de la biblioteca se piden `folders/<sha1(carpeta)>` y `albums/<sha1(id)>` de la
+  carpeta donde están la mayoría de sus canciones (guardados en `song_releases.db`). Si existe, la página es ese
+  álbum: las pistas, el orden y la portada del Mac (de YouTube Music si es `MPREb_`), con tu archivo `f` en su sitio y
+  la pista de YouTube Music donde no lo tienes. Si no, la página se hace como antes.
+
