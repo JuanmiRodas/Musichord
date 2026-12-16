@@ -74,7 +74,7 @@ object LikesImport {
         val entry = WebDavClient.listFiles(folder, user, pass).getOrNull()
             ?.firstOrNull { it.displayName == PATH.substringAfterLast('/') } ?: return@withLock
         val stamp = "${entry.size}|${entry.modified}"
-        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements4", false)) return@withLock
+        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements5", false)) return@withLock
         val text = WebDavClient.readText(lib + SeriesCatalog.encodePath(PATH), user, pass, 8 * 1024 * 1024)
             .onFailure { TrackLog.w(TAG, "likes import: reading it failed: ${it.message}") }
             .getOrNull() ?: return@withLock
@@ -83,7 +83,7 @@ object LikesImport {
             return@withLock
         }
         p.edit().putString("stamp", stamp).putBoolean("done", false).apply()
-        var onYouTube = 0; var local = 0; var already = 0; var unliked = 0; var nowhere = 0; var failed = 0; var replaced = 0
+        var onYouTube = 0; var local = 0; var already = 0; var unliked = 0; var nowhere = 0; var failed = 0; var replaced = 0; var removed = 0
         val liked = LikedMusicCache.likedIds.value
         for (i in 0 until likes.length()) {
             val o = likes.optJSONObject(i) ?: continue
@@ -91,6 +91,18 @@ object LikesImport {
             // BitChord Audio: a song the reviewer replaced (a cover, a TV size… liked on YouTube
             // Music) by the library's file — applied as a replacement, also when it was once
             // applied as a plain like.
+            // BitChord Audio: a like the reviewer said to take away (no file stands for it).
+            if (key.startsWith(REMOVE)) {
+                if (p.getBoolean("q:$key", false)) continue
+                when (remove(o, key.removePrefix(REMOVE))) {
+                    Outcome.WAIT -> return@withLock
+                    Outcome.FAILED -> { failed++; delay(YT_PAUSE_MS); continue }
+                    Outcome.REPLACED -> { removed++; delay(YT_PAUSE_MS) }
+                    Outcome.KEPT -> {}
+                }
+                p.edit().putBoolean("q:$key", true).apply()
+                continue
+            }
             if (key.startsWith(REPLACE)) {
                 // Entries without `y` (the reviewer named the YouTube song by title and artist
                 // only) were once taken as plain likes: they are looked up in Liked Music now.
@@ -132,15 +144,83 @@ object LikesImport {
             }
             p.edit().putBoolean("k:$key", true).apply()
         }
-        p.edit().putBoolean("done", true).putBoolean("replacements4", true).apply()
+        p.edit().putBoolean("done", true).putBoolean("replacements5", true).apply()
         TrackLog.d(
             TAG,
             "likes import: $onYouTube liked in YouTube Music, $local liked here (your files), $already liked already, " +
-                "$unliked left alone (you un-liked them), $nowhere with neither a file nor a YouTube song, $replaced replaced by your file, $failed failed (tried again later)",
+                "$unliked left alone (you un-liked them), $nowhere with neither a file nor a YouTube song, $replaced replaced by your file, $removed taken away, $failed failed (tried again later)",
+        )
+        runCatching { check(likes) }
+    }
+
+    /**
+     * BitChord Audio: after a run, whether the reviewer's likes are in place — each file liked
+     * (here or through its own YouTube song), each replaced or removed version no longer liked —
+     * with the ones that aren't named in the log.
+     */
+    private fun check(likes: org.json.JSONArray) {
+        val liked = LikedMusicCache.likedIds.value
+        val local = LocalLikes.liked.value
+        var inPlace = 0; var total = 0
+        val notLiked = ArrayList<String>(); val stillLiked = ArrayList<String>()
+        for (i in 0 until likes.length()) {
+            val o = likes.optJSONObject(i) ?: continue
+            val key = o.optString("key")
+            val name = "'${o.optString("t")}' · ${o.optString("a")}"
+            if (key.startsWith(REMOVE)) {
+                total++
+                val old = o.optString("y").takeIf { it.length == 11 } ?: likedMatch(o, key.removePrefix(REMOVE), emptyList())
+                if (old != null && old in liked && !LikedMusicCache.wasUnliked(old)) stillLiked += name else inPlace++
+                continue
+            }
+            val file = fileSongOf(o) ?: continue
+            total++
+            if (LikedMusicCache.wasUnliked(file.videoId)) { inPlace++; continue }
+            val own = LibraryLinks.youTubeIdsOf(file.videoId)
+            var ok = local.containsKey(file.videoId) || own.any { it in liked }
+            if (!ok) notLiked += name
+            if (key.startsWith(REPLACE)) {
+                val old = o.optString("y").takeIf { it.length == 11 } ?: likedMatch(o, key.removePrefix(REPLACE), own)
+                val same = old != null && old in own && com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(file.artist, o.optString("a"))
+                if (old != null && !same && old in liked && !LikedMusicCache.wasUnliked(old)) { stillLiked += name; ok = false }
+            }
+            if (ok) inPlace++
+        }
+        TrackLog.d(
+            TAG,
+            "likes check: $inPlace of $total reviewer likes in place" +
+                (if (notLiked.isEmpty()) "" else "; ${notLiked.size} files not liked: ${notLiked.take(15).joinToString()}") +
+                (if (stillLiked.isEmpty()) "" else "; ${stillLiked.size} earlier versions still liked: ${stillLiked.take(15).joinToString()}"),
         )
     }
 
     private const val REPLACE = "reviewer:sustituir:"
+    private const val REMOVE = "reviewer:quitar:"
+
+    /**
+     * BitChord Audio: the reviewer's «quitar»: the liked song (`y`, or named by the key as
+     * «sustituir» names it) is un-liked in YouTube Music, here and in BitChord Likes.
+     */
+    private suspend fun remove(o: JSONObject, named: String): Outcome {
+        if (LikedMusicCache.likedSongs.value.isEmpty() && o.optString("y").length != 11) return Outcome.WAIT
+        val old = o.optString("y").takeIf { it.length == 11 } ?: likedMatch(o, named, emptyList())
+        // A like kept only here (a file, a download) under that name.
+        val mine = LocalLikes.liked.value.values.filter { named.isNotEmpty() && letters(it.title + it.artist) == named }
+        mine.forEach { LocalLikes.setLocal(it, false) }
+        if (old == null) {
+            TrackLog.d(TAG, "likes import: '${o.optString("t")}' · ${o.optString("a")} to take away" + if (mine.isEmpty()) " isn't liked" else " un-liked here")
+            return if (mine.isEmpty()) Outcome.KEPT else Outcome.REPLACED
+        }
+        if (AppSettings.meteredConnection.value != false) return Outcome.WAIT
+        if (old in LikedMusicCache.likedIds.value || !LikedMusicCache.wasUnliked(old)) {
+            if (YtMusicRepository.rate(old, LikeStatus.INDIFFERENT).isFailure) return Outcome.FAILED
+        }
+        LikedMusicCache.markUnliked(listOf(old))
+        LocalLikes.liked.value[old]?.let { LocalLikes.setLocal(it, false) }
+        runCatching { BitChordLikes.record(songOf(o, old), false) }
+        TrackLog.d(TAG, "likes import: '${o.optString("t")}' · ${o.optString("a")} ($old) taken away")
+        return Outcome.REPLACED
+    }
 
     private enum class Outcome { REPLACED, KEPT, WAIT, FAILED }
 

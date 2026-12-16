@@ -262,6 +262,12 @@ En el móvil (`data/library/LikesImport.kt`), con Wi‑Fi, cada 30 min y solo si
   de YouTube del propio archivo, no se mueve nada. Si no hay `y` (el revisor la nombró solo por título y artista:
   la clave es `reviewer:sustituir:` + título y artista en minúsculas, solo letras y números), la app busca esa canción
   en su Me gusta de YouTube Music: las mismas letras que la clave, o el mismo título a ±4 s de `s`.
+- `key` que empieza por `reviewer:quitar:` + título y artista (como en «sustituir»), con `t`, `a`, `s` y, si se
+  sabe, `y`: el revisor decidió **quitar** ese Me gusta sin poner otro. La app le quita el Me gusta en YouTube
+  Music, lo marca como quitado (no vuelve) y anota `unlike` en BitChord Likes; si era un Me gusta local con ese
+  título y artista, también lo quita. No lleva `f`.
+- Después de cada pasada la app escribe en el log `likes check: N of M reviewer likes in place`, con los archivos
+  que no tienen Me gusta y las versiones anteriores que siguen con Me gusta.
 
 ### 2026-12-15 · Mac (BitChord Audio for Mac) · BitChord Likes y registro del vigilante
 
