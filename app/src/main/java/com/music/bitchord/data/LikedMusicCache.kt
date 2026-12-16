@@ -27,7 +27,7 @@ object LikedMusicCache {
     const val FULL_REFRESH_MS = 7L * 24 * 60 * 60 * 1000
 
     data class Saved(val songs: List<Song>, val savedAt: Long) {
-        val stale: Boolean get() = System.currentTimeMillis() - savedAt > FULL_REFRESH_MS
+        val stale: Boolean get() = resyncDue || System.currentTimeMillis() - savedAt > FULL_REFRESH_MS
     }
 
     @Volatile
@@ -37,6 +37,20 @@ object LikedMusicCache {
         dir = File(context.filesDir, "liked_music_cache").apply { mkdirs() }
         placements = context.getSharedPreferences("bitchord_liked_placements", Context.MODE_PRIVATE)
         unliked = context.getSharedPreferences("bitchord_unliked", Context.MODE_PRIVATE)
+        resyncDue = (placements?.getInt(RESYNC_KEY, 0) ?: RESYNC) < RESYNC
+    }
+
+    // BitChord Audio: lists saved before un-likes were kept out of them still hold songs
+    // un-liked since (SARD UNDERGROUND covers the reviewer replaced): walked once in full.
+    private const val RESYNC = 1
+    private const val RESYNC_KEY = "~resync"
+    @Volatile private var resyncDue = false
+
+    /** The whole of YouTube's Liked Music was just walked and saved. */
+    fun walkedWhole() {
+        if (!resyncDue) return
+        resyncDue = false
+        placements?.edit()?.putInt(RESYNC_KEY, RESYNC)?.apply()
     }
 
     // ── BitChord Audio: un-likes that stay un-liked ──────────────────────
@@ -54,8 +68,24 @@ object LikedMusicCache {
     var onStillLiked: ((List<Song>) -> Unit)? = null
 
     fun markUnliked(ids: Collection<String>) {
+        if (ids.isEmpty()) return
         val now = System.currentTimeMillis()
         unliked?.edit()?.apply { ids.forEach { putLong(it, now) } }?.apply()
+        // BitChord Audio: out of every saved list at once. Left in, the saved list "listed" the
+        // song again once the catch-up window passed, which cleared the un-like and brought
+        // the song back to the page with an empty star.
+        dropFromSaved(ids.toSet())
+    }
+
+    private fun dropFromSaved(ids: Set<String>) {
+        val files = dir?.listFiles { f -> f.name.startsWith("liked_") && f.name.endsWith(".json") } ?: return
+        for (f in files) {
+            val saved = runCatching { SongListStore.load(f) }.getOrNull() ?: continue
+            val left = saved.songs.filterNot { it.videoId in ids }
+            if (left.size == saved.songs.size) continue
+            runCatching { SongListStore.save(f, left) }
+            if (_likedIds.value.any { it in ids }) publish(_likedSongs.value.filterNot { it.videoId in ids })
+        }
     }
 
     fun clearUnliked(id: String) {
@@ -75,7 +105,11 @@ object LikedMusicCache {
      */
     fun wasUnliked(id: String): Boolean = unliked?.contains(id) == true
 
-    /** [songs] without the ones un-liked here; those still listed are reported. */
+    /**
+     * [songs] — a list YouTube itself just returned — without the ones un-liked here; those
+     * still listed are reported. Only YouTube's own pages can say a song was liked again
+     * elsewhere: a saved list, a kept page or the app's own lists go through [starred].
+     */
     fun alive(songs: List<Song>): List<Song> {
         if (unliked?.all.isNullOrEmpty()) return songs
         // Listed by YouTube after the catch-up window: liked again elsewhere.
@@ -83,6 +117,12 @@ object LikedMusicCache {
         val (gone, kept) = songs.partition { isUnliked(it.videoId) }
         if (gone.isNotEmpty()) onStillLiked?.invoke(gone)
         return kept
+    }
+
+    /** BitChord Audio: [songs] without any song un-liked here and not liked again since. */
+    fun starred(songs: List<Song>): List<Song> {
+        if (unliked?.all.isNullOrEmpty()) return songs
+        return songs.filterNot { wasUnliked(it.videoId) }
     }
 
     private var placements: android.content.SharedPreferences? = null
@@ -142,7 +182,7 @@ object LikedMusicCache {
     fun load(profile: String?): Saved? {
         val f = file(profile) ?: return null
         val saved = SongListStore.load(f) ?: return null
-        return Saved(saved.songs.distinctBy { it.videoId }.filterNot { isUnliked(it.videoId) }, saved.savedAt).takeIf { it.songs.isNotEmpty() }
+        return Saved(starred(saved.songs.distinctBy { it.videoId }), saved.savedAt).takeIf { it.songs.isNotEmpty() }
             ?.also {
                 // The first list read this run is the account's, until one is saved.
                 if (lastProfile == null) lastProfile = profile
@@ -182,7 +222,7 @@ object LikedMusicCache {
         val localOnly = runCatching {
             LocalLikes.liked.value.keys.filterTo(HashSet()) { !LocalLikes.isYouTubeId(it) }
         }.getOrDefault(emptySet<String>())
-        val songs = placed(alive(songs0.distinctBy { it.videoId }.filterNot { it.videoId in localOnly }))
+        val songs = placed(starred(songs0.distinctBy { it.videoId }.filterNot { it.videoId in localOnly }))
         if (songs.isEmpty()) return
         lastProfile = profile
         publish(songs)
@@ -217,6 +257,6 @@ object LikedMusicCache {
         val reach = fresh.size + 50
         val anchor = fresh.asReversed().firstNotNullOfOrNull { savedIndex[it.videoId]?.takeIf { i -> i < reach } } ?: return null
         val inFresh = fresh.mapTo(HashSet()) { it.videoId }
-        return placed((fresh + saved.drop(anchor + 1).filterNot { it.videoId in inFresh }).distinctBy { it.videoId })
+        return placed((fresh + starred(saved.drop(anchor + 1)).filterNot { it.videoId in inFresh }).distinctBy { it.videoId })
     }
 }

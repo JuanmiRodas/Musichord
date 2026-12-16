@@ -74,7 +74,7 @@ object LikesImport {
         val entry = WebDavClient.listFiles(folder, user, pass).getOrNull()
             ?.firstOrNull { it.displayName == PATH.substringAfterLast('/') } ?: return@withLock
         val stamp = "${entry.size}|${entry.modified}"
-        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements6", false) && p.getBoolean("names2", false)) return@withLock
+        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements6", false) && p.getBoolean("names2", false) && p.getBoolean("names3", false)) return@withLock
         val text = WebDavClient.readText(lib + SeriesCatalog.encodePath(PATH), user, pass, 8 * 1024 * 1024)
             .onFailure { TrackLog.w(TAG, "likes import: reading it failed: ${it.message}") }
             .getOrNull() ?: return@withLock
@@ -109,6 +109,30 @@ object LikesImport {
             }
             if (untied > 0) TrackLog.d(TAG, "likes import: $untied files untied from the version they replace")
             p.edit().putBoolean("names2", true).apply()
+        }
+        // BitChord Audio: every like here from the reviewer goes by the artist the reviewer named
+        // (the library's names put the series or "Anime" there for many), and any like still
+        // named from a file name ("01" as the artist) is named as the library has it. Once.
+        if (!p.getBoolean("names3", false)) {
+            var renamed = 0
+            for (i in 0 until likes.length()) {
+                val o = likes.optJSONObject(i) ?: continue
+                val k = o.optString("key")
+                if (k.startsWith(REMOVE)) continue
+                runCatching {
+                    val file = fileSongOf(o) ?: return@runCatching
+                    val mine = LocalLikes.liked.value[file.videoId] ?: return@runCatching
+                    // A «sustituir» names the version it replaces (another artist): the file's own names.
+                    val named = if (k.startsWith(REPLACE)) file else plainNamed(o, file)
+                    if (mine.title != named.title || mine.artist != named.artist) { LocalLikes.rewrite(named); renamed++ }
+                }
+            }
+            val repaired = LocalLikes.repairNames { id ->
+                LibraryLinks.songFor(id) ?: com.music.bitchord.data.webdav.WebDavRepository.song(id)
+            }
+            val left = LocalLikes.liked.value.values.count { LocalLikes.fileNamed(it) }
+            TrackLog.d(TAG, "likes import: $renamed likes here named as the reviewer named them, $repaired named from the library, $left still named from a file name")
+            p.edit().putBoolean("names3", true).apply()
         }
         var onYouTube = 0; var local = 0; var already = 0; var unliked = 0; var nowhere = 0; var failed = 0; var replaced = 0; var removed = 0
         val liked = LikedMusicCache.likedIds.value
@@ -165,7 +189,7 @@ object LikesImport {
                     delay(YT_PAUSE_MS)
                 }
                 file != null -> {
-                    if (LocalLikes.liked.value.containsKey(file.videoId)) already++ else { LocalLikes.setLocal(file, true); local++ }
+                    if (LocalLikes.liked.value.containsKey(file.videoId)) already++ else { LocalLikes.setLocal(plainNamed(o, file), true); local++ }
                 }
                 else -> nowhere++
             }
@@ -223,7 +247,19 @@ object LikesImport {
             if (key.startsWith(REPLACE)) {
                 val old = o.optString("y").takeIf { it.length == 11 } ?: likedMatch(o, key.removePrefix(REPLACE), own)
                 val same = old != null && old in own && com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(file.artist, o.optString("a"))
-                if (old != null && !same && old in liked && !LikedMusicCache.wasUnliked(old)) { stillLiked += name; ok = false }
+                if (old != null && !same && old in liked && !LikedMusicCache.wasUnliked(old)) {
+                    stillLiked += name
+                    // Taken away again on the next run, like a like that didn't take.
+                    if (ok) {
+                        val p = prefs
+                        val tries = p?.getInt("t:$key", 0) ?: 2
+                        if (tries < 2) {
+                            p?.edit()?.putInt("t:$key", tries + 1)?.remove("k:$key")?.remove("r3:$key")?.putBoolean("done", false)?.apply()
+                            retry++
+                        }
+                    }
+                    ok = false
+                }
             }
             if (ok) inPlace++
         }
@@ -355,6 +391,12 @@ object LikesImport {
         val f = path.orEmpty()
         val a = o.optString("a").takeIf { it.isNotBlank() && LibraryLinks.artistInPath(it, f) } ?: f.substringBefore('/')
         return song.copy(title = o.optString("t").ifBlank { f.substringAfterLast('/').substringBeforeLast('.') }, artist = a)
+    }
+
+    /** BitChord Audio: a plain like's file under the artist the reviewer named for it. */
+    private fun plainNamed(o: JSONObject, file: Song): Song {
+        val a = o.optString("a").split(';').map { it.trim() }.filter { it.isNotEmpty() }.joinToString(", ")
+        return if (a.isBlank()) file else file.copy(artist = a)
     }
 
     private fun songOf(o: JSONObject, yt: String) = Song(

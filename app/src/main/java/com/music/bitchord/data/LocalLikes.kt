@@ -477,15 +477,39 @@ object LocalLikes {
      * BitChord Audio: a local like's song written again (its title and artist as your file has
      * them), keeping its place. Nothing when [song] isn't liked here or is already the same.
      */
-    fun rewrite(song: Song) {
-        val old = _liked.value[song.videoId] ?: return
-        if (old.title == song.title && old.artist == song.artist) return
+    fun rewrite(song0: Song) {
+        val old = _liked.value[song0.videoId] ?: return
+        if (old.title == song0.title && old.artist == song0.artist) return
+        // Only the names change: the cover, album and length it had stay.
+        val song = old.copy(title = song0.title, artist = song0.artist, albumName = song0.albumName ?: old.albumName)
         val anchor = anchors[song.videoId] ?: TOP
         _liked.value = _liked.value + (song.videoId to song)
         prefs?.edit()?.putString(LIKED + song.videoId, songJson(song, anchor))?.apply()
         CloudBackup.soon(PREFS)
         TrackLog.d("BitChord", "likes: '${old.title}' · ${old.artist} shown as your file: '${song.title}' · ${song.artist}")
     }
+
+    /**
+     * BitChord Audio: likes here whose names were read off a file name ("01" as the artist,
+     * "Title - Artist - 2009" as the title) are named as the library has them, via [lookup].
+     * Returns how many were renamed.
+     */
+    fun repairNames(lookup: (String) -> Song?): Int {
+        var n = 0
+        for (s in _liked.value.values.toList()) {
+            if (!fileNamed(s)) continue
+            val named = runCatching { lookup(s.videoId) }.getOrNull() ?: continue
+            if (named.artist.isBlank() || TRACK_NO.matches(named.artist.trim())) continue
+            rewrite(named)
+            n++
+        }
+        return n
+    }
+
+    private val TRACK_NO = Regex("^[0-9]{1,3}([-.][0-9]{1,3})?$")
+    private val FILE_TITLE = Regex(" - .+ - (19|20)[0-9]{2}$")
+    internal fun fileNamed(s: Song): Boolean =
+        s.artist.isBlank() || TRACK_NO.matches(s.artist.trim()) || FILE_TITLE.containsMatchIn(s.title)
 
     fun setLocal(song: Song, like: Boolean) {
         val id = song.videoId

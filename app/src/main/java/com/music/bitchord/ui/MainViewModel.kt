@@ -450,10 +450,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** BitChord Audio: Liked Music as shown — YouTube's list with your local likes placed in. */
-    private fun withLocalLikes(list: List<Song>): List<Song> {
+    private fun withLocalLikes(list0: List<Song>): List<Song> {
         val local = com.music.bitchord.data.LocalLikes
-        val mine = local.liked.value.values.filter { m -> list.none { it.videoId == m.videoId } }.map(local::withCover)
+        val list = starredOnly(list0)
+        val ids = list.mapTo(HashSet()) { it.videoId }
+        val mine = local.liked.value.values.filter { m -> m.videoId !in ids }.map(local::withCover)
         return if (mine.isEmpty()) list else local.placeAmong(mine, list)
+    }
+
+    /**
+     * BitChord Audio: the liked page holds only what has a star — YouTube's likes and your
+     * likes here. A song un-liked (here, by the reviewer's «sustituir»/«quitar», or with
+     * its star turned off this session) leaves the page, and each song is there once.
+     */
+    private fun starredOnly(list: List<Song>): List<Song> {
+        val overrides = com.music.bitchord.data.LikeState.overrides.value
+        val seen = HashSet<String>(list.size * 2)
+        return LikedMusicCache.starred(list).filter { s ->
+            val o = overrides[s.videoId]
+            (o == null || o == LikeStatus.LIKE || com.music.bitchord.data.LocalLikes.liked.value.containsKey(s.videoId)) && seen.add(s.videoId)
+        }
     }
 
     private var lyricsShownFor: String? = null
@@ -3040,7 +3056,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // page has a cover and its colours like YouTube's has; the launcher icon is an adaptive
     // icon, which no picture loader draws, and left the page grey.
     private fun bitchordLikesArt(): String =
-        "android.resource://${getApplication<Application>().packageName}/drawable/bitchord_likes_cover"
+        "android.resource://${getApplication<Application>().packageName}/${R.drawable.bitchord_likes_cover}"
 
     /**
      * BitChord Audio: YouTube Music's liked songs alone — without the likes kept here for songs
@@ -4214,10 +4230,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val shown = (pageState as? UiState.Success)?.data ?: state.data
                 // Each where it was liked (not all on top), with your file's cover.
                 val local = com.music.bitchord.data.LocalLikes
-                val mine = local.liked.value.values
-                    .filter { m -> shown.none { it.videoId == m.videoId } }
-                    .map(local::withCover)
-                if (mine.isNotEmpty()) pageState = UiState.Success(local.placeAmong(mine, shown))
+                pageState = UiState.Success(withLocalLikes(shown))
             }
             // BitChord Audio: a YouTube Music album with songs of it you have (pCloud, uploads,
             // liked copies) that YouTube Music doesn't list here — not in your region, Premium
@@ -4992,9 +5005,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 (_detailStack.value.lastOrNull { it.browseId == browseId }?.songs as? UiState.Success)
                     ?.data?.let { walked ->
                         LikedMusicCache.save(_activeProfileId.value, walked)
+                        // Walked to its end: the saved list is YouTube's whole list again.
+                        if (next == null) LikedMusicCache.walkedWhole()
                         // Your local likes stay in the page shown, wherever they were liked.
                         val shown = withLocalLikes(walked)
-                        if (shown.size != walked.size) {
+                        if (shown != walked) {
                             _detailStack.value = _detailStack.value.map { p ->
                                 if (p.browseId == browseId) p.copy(songs = UiState.Success(shown)) else p
                             }
