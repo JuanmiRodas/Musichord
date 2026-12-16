@@ -192,6 +192,12 @@ object LocalLikes {
         // file's own picture as the library index has it — never the whole library in memory.
         val thumb = runCatching { com.music.bitchord.data.library.LibraryCovers.coverFor(song.videoId) }.getOrNull()
             ?: runCatching { com.music.bitchord.data.webdav.LibraryIndex.song(song.videoId)?.thumbnailUrl }.getOrNull()
+            // Another file of the same folder (its album) with a picture.
+            ?: runCatching {
+                val folder = song.videoId.removePrefix("webdav:").substringBeforeLast('/')
+                com.music.bitchord.data.webdav.LibraryIndex.inFolder(folder)
+                    .firstOrNull { it.videoId.removePrefix("webdav:").substringBeforeLast('/') == folder && !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+            }.getOrNull()
         return if (!thumb.isNullOrBlank()) song.copy(thumbnailUrl = thumb) else song
     }
 
@@ -503,6 +509,44 @@ object LocalLikes {
         }
         return n
     }
+
+    /**
+     * BitChord Audio: likes of your files named by the file's own name when theirs don't fit
+     * it: an artist that is only a folder of the path ("Anime", "Naruto", "Sailor Moon" — the
+     * series, not who sings), or a title the file's name doesn't hold (a YouTube video's
+     * title kept on the like). The library's files are named "Title - Artist - …".
+     */
+    fun nameFromPaths(): Int {
+        var n = 0
+        for (s in _liked.value.values.toList()) {
+            if (!WebDavConfig.isWebDavId(s.videoId)) continue
+            val path = runCatching {
+                java.net.URLDecoder.decode(WebDavConfig.fileUrlOf(s.videoId).orEmpty().replace("+", "%2B"), "UTF-8")
+            }.getOrNull()?.substringAfter("/Biblioteca/", "") ?: continue
+            if (path.isEmpty()) continue
+            val folders = path.split('/').dropLast(1).map(::plain)
+            val base = path.substringAfterLast('/').substringBeforeLast('.')
+            val parts = base.split(" - ").map { it.trim() }.filter { it.isNotEmpty() }
+            fun skip(p: String) = TRACK_NO.matches(p) || YEAR.matches(p) || SECTION.matches(p) || plain(p) in folders
+            val t0 = plain(s.title)
+            fun holds(p: String): Boolean { val q = plain(p); return t0.isNotEmpty() && q.isNotEmpty() && (q.contains(t0) || (q.length > 3 && t0.contains(q))) }
+            val titleIn = parts.any(::holds)
+            val folderArtist = plain(s.artist).let { a -> a.isNotEmpty() && a in folders && parts.none { plain(it) == a } }
+            if (titleIn && !folderArtist) continue
+            // The title: the part that holds it, else the first that is no number, section or folder.
+            val ti = parts.indexOfFirst { titleIn && holds(it) }.takeIf { it >= 0 } ?: parts.indexOfFirst { !skip(it) }.takeIf { it >= 0 } ?: continue
+            val title = if (titleIn) s.title else parts[ti]
+            val artist = if (folderArtist || !titleIn) parts.drop(ti + 1).firstOrNull { !skip(it) } ?: s.artist else s.artist
+            if (title == s.title && artist == s.artist) continue
+            rewrite(s.copy(title = title, artist = artist))
+            n++
+        }
+        return n
+    }
+
+    private fun plain(x: String) = buildString { x.lowercase().forEach { if (it.isLetterOrDigit()) append(it) } }
+    private val YEAR = Regex("^(19|20)[0-9]{2}$")
+    private val SECTION = Regex("(?i)^(op|ed|in|insert|movie|ost|tv)\\s*[0-9]*$")
 
     private val TRACK_NO = Regex("^[0-9]{1,3}([-.][0-9]{1,3})?$")
     private val FILE_TITLE = Regex(" - .+ - (19|20)[0-9]{2}$")

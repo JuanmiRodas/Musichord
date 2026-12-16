@@ -5102,7 +5102,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * through to the queue and the notification. Fall back to the page's.
      */
     private fun List<Song>.withArtwork(fallback: String?): List<Song> {
-        if (fallback == null) return this
+        // BitChord Audio: the liked list's own star is no song's cover.
+        if (fallback == null || fallback.startsWith("android.resource://")) return this
         return map { if (it.thumbnailUrl == null) it.copy(thumbnailUrl = fallback) else it }
     }
 

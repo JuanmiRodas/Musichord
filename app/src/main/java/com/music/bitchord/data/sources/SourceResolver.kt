@@ -108,6 +108,16 @@ object SourceResolver {
         return reachable(stream, timeoutMs)
     }
 
+    /** BitChord Audio: the library file [fileId] itself (a `webdav:` id), when it answers. */
+    suspend fun ownFileById(fileId: String): SourceStream? {
+        if (!com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(fileId)) return null
+        val source = SourceRegistry.activeForPlayback().firstOrNull { it.kind == SourceKind.MY_LIBRARY } ?: return null
+        val stream = runCatching { source.stream(fileId, requestForNow()) }.getOrNull() ?: return null
+        if (!reachable(stream)) return null
+        TrackLog.d(TAG, "own file: plays the file itself at ${stream.format.summary}")
+        return stream.copy(sourceConfigId = stream.sourceConfigId ?: source.configId)
+    }
+
     fun requestForNow(): StreamRequest {
         val ceiling = AppSettings.effectiveAudioQuality
         // Always the best the sources can do, bounded only by the connection's

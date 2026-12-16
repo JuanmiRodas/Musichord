@@ -90,7 +90,7 @@ object LikesImport {
         val entry = WebDavClient.listFiles(folder, user, pass).getOrNull()
             ?.firstOrNull { it.displayName == PATH.substringAfterLast('/') } ?: return@withLock
         val stamp = "${entry.size}|${entry.modified}"
-        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements6", false) && p.getBoolean("names2", false) && p.getBoolean("names3", false)) return@withLock
+        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements6", false) && p.getBoolean("names2", false) && p.getBoolean("names3", false) && p.getBoolean("names4", false)) return@withLock
         val text = WebDavClient.readText(lib + SeriesCatalog.encodePath(PATH), user, pass, 8 * 1024 * 1024)
             .onFailure { TrackLog.w(TAG, "likes import: reading it failed: ${it.message}") }
             .getOrNull() ?: return@withLock
@@ -162,6 +162,11 @@ object LikesImport {
             val left = LocalLikes.liked.value.values.count { LocalLikes.fileNamed(it) }
             TrackLog.d(TAG, "likes import: $renamed likes here named as the reviewer named them, $repaired named from the library, $left still named from a file name")
             p.edit().putBoolean("names3", true).apply()
+        }
+        if (!p.getBoolean("names4", false)) {
+            val n = runCatching { LocalLikes.nameFromPaths() }.getOrDefault(0)
+            TrackLog.d(TAG, "likes import: $n likes here named from their file (a folder as the artist, a title not the file's)")
+            p.edit().putBoolean("names4", true).apply()
         }
         var onYouTube = 0; var local = 0; var already = 0; var unliked = 0; var nowhere = 0; var failed = 0; var replaced = 0; var removed = 0
         val liked = LikedMusicCache.likedIds.value

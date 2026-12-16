@@ -6628,6 +6628,12 @@ class PlaybackService : MediaLibraryService() {
         // schedule a fourth.
         // BitChord Audio: YouTube has refused this song here before — your
         // file (any quality) or another copy first, without the walk.
+        // BitChord Audio: a song that is a file of your library plays that very file. Found by
+        // its name before, a like named otherwise (a YouTube title kept on it) found nothing,
+        // went to YouTube with a pCloud id and was skipped.
+        if (com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(videoId)) {
+            SourceResolver.ownFileById(videoId)?.let { return Resolved.Module(it) }
+        }
         if (YouTubeRefusals.has(videoId)) standInFor(videoId, target, null)?.let { return it }
         if (StreamChoice.substitutesRefused(videoId)) {
             val result = runCatching { StreamResolver.resolve(videoId) }
@@ -6847,7 +6853,7 @@ class PlaybackService : MediaLibraryService() {
         if (error is StreamResolver.PermanentlyUnplayableException) {
             YouTubeRefusals.record(videoId, error.message ?: "unplayable")
         }
-        SourceResolver.ownFileFor(target, youTubeRefused = true)?.let {
+        (SourceResolver.ownFileById(videoId) ?: SourceResolver.ownFileFor(target, youTubeRefused = true))?.let {
             TrackLog.i("BitChord", "YouTube won't play '${target.title}' here; playing your file", about = videoId)
             return Resolved.Module(it)
         }
