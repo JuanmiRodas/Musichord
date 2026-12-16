@@ -3107,13 +3107,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * go on seeding the old account's likes into the new one's session.
      */
     private fun syncLikedMusic(identity: String?, token: String) {
-        likedSyncJob?.cancel()
+        // BitChord Audio: the saved Liked Music (kept up to date by its first page after every
+        // like) already holds every liked id, so it seeds the hearts instead of walking all
+        // ~40 pages again. That walk ran on every library refresh — five in a minute after a
+        // few likes changed — and took the memory to 508/512 MB. Without a saved list it is
+        // walked once per run.
+        val saved = LikedMusicCache.likedIds.value
+        if (saved.isNotEmpty()) {
+            com.music.bitchord.data.LikeState.seedLiked(saved)
+            return
+        }
+        if (likedWalkedThisRun || likedSyncJob?.isActive == true) return
         likedSyncJob = viewModelScope.launch {
             YtMusicRepository.syncLikedMusic(token) { next ->
                 if (identity != listenerKey()) null else YtMusicRepository.moreSongs(next).getOrNull()
             }
+            likedWalkedThisRun = true
         }
     }
+
+    @Volatile private var likedWalkedThisRun = false
 
     /**
      * The account's listening history.
