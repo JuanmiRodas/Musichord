@@ -4229,7 +4229,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 more = page.continuation
                                 suggested = page.suggested.withArtwork(thumbnailUrl ?: artwork)
                                 library = page.library
-                                UiState.Success(page.songs.withArtwork(thumbnailUrl ?: artwork))
+                                // BitChord Audio: on an album's page every track shows the album's
+                                // cover (a compilation's track came with its music video's frame).
+                                val albumArt = (page.header?.thumbnailUrl ?: thumbnailUrl ?: artwork)
+                                    ?.takeIf { resolved == BrowseType.ALBUM && browseId.startsWith("MPREb") }
+                                UiState.Success(
+                                    if (albumArt != null) page.songs.map { it.copy(thumbnailUrl = albumArt) }
+                                    else page.songs.withArtwork(thumbnailUrl ?: artwork),
+                                )
                             }
                         },
                         onFailure = { UiState.Error(it.friendly()) },

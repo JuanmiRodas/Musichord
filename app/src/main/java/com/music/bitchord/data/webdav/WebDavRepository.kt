@@ -328,8 +328,23 @@ object WebDavRepository {
     }
 
     /** BitChord Audio: one song of the library by its id, without the whole list. */
-    fun song(id: String?): Song? =
-        LibraryIndex.song(id) ?: if (LibraryIndex.count() > 0) null else heldList?.firstOrNull { it.videoId == id }
+    fun song(id: String?): Song? = withLength(
+        LibraryIndex.song(id) ?: if (LibraryIndex.count() > 0) null else heldList?.firstOrNull { it.videoId == id },
+    )
+
+    /**
+     * BitChord Audio: a file whose length the listing doesn't know (tags not read yet) takes the
+     * one the Mac measured for its recording (song links). Without a length a file can't be
+     * matched to a song by it, so a YouTube track (a compilation's, say) passed over your
+     * file of it and played from YouTube, or from a worse copy whose length was known.
+     */
+    fun withLength(song: Song?): Song? {
+        if (song == null || !song.durationText.isNullOrBlank()) return song
+        val secs = runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.seconds }.getOrNull()
+            ?.takeIf { it > 0 } ?: return song
+        val t = Math.round(secs).toInt()
+        return song.copy(durationText = "%d:%02d".format(t / 60, t % 60))
+    }
 
     /**
      * BitChord Audio: the songs (up to [limit]) that [pred] picks, looked for by name in the
@@ -338,11 +353,11 @@ object WebDavRepository {
      */
     fun findAll(limit: Int = Int.MAX_VALUE, pred: (Song) -> Boolean): List<Song> {
         if (!isConfigured()) return emptyList()
-        heldList?.let { return it.asSequence().filter(pred).take(limit).toList() }
-        if (LibraryIndex.count() == 0) return library().asSequence().filter(pred).take(limit).toList()
+        heldList?.let { return it.asSequence().filter(pred).take(limit).mapNotNull(::withLength).toList() }
+        if (LibraryIndex.count() == 0) return library().asSequence().filter(pred).take(limit).mapNotNull(::withLength).toList()
         val ids = ArrayList<String>()
         LibraryIndex.scan { s -> if (pred(s)) ids += s.videoId; ids.size < limit }
-        return ids.mapNotNull { LibraryIndex.song(it) }
+        return ids.mapNotNull { withLength(LibraryIndex.song(it)) }
     }
 
     fun findFirst(pred: (Song) -> Boolean): Song? = findAll(1, pred).firstOrNull()

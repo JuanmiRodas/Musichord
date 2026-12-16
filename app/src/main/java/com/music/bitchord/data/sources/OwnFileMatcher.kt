@@ -261,7 +261,10 @@ object OwnFileMatcher {
                 // A length not known on one side: only the same artist under
                 // the same name counts (checked below), off the same release; no guessing past that.
                 if (durationSec == null || got == null) {
-                    return@filter sameArtist(artist, file.artist) && (album.isNullOrBlank() || sameAlbum(album, file.albumName))
+                    // BitChord Audio: a compilation's track is the song of its own album: the
+                    // compilation's name says nothing about which file it is.
+                    return@filter sameArtist(artist, file.artist) &&
+                        (album.isNullOrBlank() || sameAlbum(album, file.albumName) || com.music.bitchord.data.OwnLibrary.isCompilationName(album))
                 }
                 val limit = if (videoUpload && got < durationSec && got >= durationSec * 6 / 10) {
                     maxOf(60, durationSec / 4)

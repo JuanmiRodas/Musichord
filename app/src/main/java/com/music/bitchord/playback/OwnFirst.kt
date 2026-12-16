@@ -148,6 +148,12 @@ internal class OwnFirst(
         return when (val v = verdict) {
             is OwnFileMatcher.Play -> if (v.file.videoId == song.videoId) null else v.file.also {
                 com.music.bitchord.data.LocalLikes.link(it, song)
+            }.let { file ->
+                // BitChord Audio: played from a YouTube album's page (a compilation), your file
+                // keeps that album's cover and name — the release you are looking at.
+                if (song.playbackSourceId?.startsWith("MPREb") == true && !song.thumbnailUrl.isNullOrBlank()) {
+                    file.copy(thumbnailUrl = song.thumbnailUrl, albumName = song.albumName ?: file.albumName)
+                } else file
             }.copy(
                 queueTier = song.queueTier,
                 queueEntryId = song.queueEntryId,
