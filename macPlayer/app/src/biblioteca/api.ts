@@ -152,7 +152,7 @@ interface BibliotecaApi {
   setSettings(change: Partial<LibSettings>): Promise<LibSettings>;
   folder(dir: string): Promise<LibFolder>;
   songs(): Promise<LibSong[]>;
-  seriesFor(items: { key: string; y?: string[]; album?: string }[]): Promise<Record<string, LibSeries>>;
+  seriesFor(items: { key: string; y?: string[]; album?: string; own?: boolean }[]): Promise<Record<string, LibSeries>>;
   releasesOf(videoId: string): Promise<RecordingReleases | null>;
   albumOf?(idOrFolder: string): Promise<MappedAlbum | null>;
   artistAlbums?(names: string[]): Promise<MappedAlbum[]>;

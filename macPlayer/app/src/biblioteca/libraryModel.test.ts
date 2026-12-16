@@ -120,4 +120,67 @@ describe('Library model', () => {
     // dir: mapped albums retain albumId so Extended loads the full mapped tracklist.
     expect(groups[0]!.rows[0]!.albumId).toBe('dir:Aimer/2021 - Walpurgis');
   });
+
+  it('never lets a dir: release overwrite Open a Door, and resolves 1-track singles with year and pCloud file', () => {
+    const songs = [
+      song('Aimer/2023 - Open α Door/01 - Open α Door.m4a', 'Open α Door - Open a Door', 'Aimer', 'Open α Door', { n: 1, s: 77, yr: 2023 }),
+      song('Aimer/Singles/2022 - Zankyosanka/01 - Zankyosanka.m4a', 'Zankyosanka (残響散歌)', 'Aimer', 'Zankyosanka', { n: 1, s: 185, yr: 2022 }),
+      song('Aimer/Singles/2022 - Deep down/01 - Deep down.m4a', 'Deep down', 'Aimer', 'Deep down', { n: 1, s: 227, yr: 2022 }),
+      song('Aimer/Singles/2022 - Oaiko/01 - Oaiko.m4a', 'Oaiko (オアイコ)', 'Aimer', 'Oaiko', { n: 1, s: 237, yr: 2022 }),
+      song('Aimer/太陽が昇らない世界 - A World Where the Sun Never Rises.m4a', 'Taiyou ga Noboranai Sekai - A World Where the Sun Never Rises (太陽が昇らない世界 - A World Where the Sun Never Rises)', 'Aimer', 'A World Where the Sun Never Rises', { s: 170 }),
+    ];
+    const t = (n: number, title: string, s: number, f: string | null = null, y = `v${n}`) => ({ d: 1, n, t: title, y, s, f });
+    const openADoor: MappedAlbum = {
+      id: 'MPREb_open',
+      artist: 'Aimer',
+      title: 'Open a Door',
+      type: 'album',
+      year: 2023,
+      thumbnail: null,
+      folders: ['Aimer/2023 - Open α Door'],
+      tracks: [
+        t(1, 'Open α Door - Open a Door', 77, 'Aimer/2023 - Open α Door/01 - Open α Door.m4a'),
+        t(2, '残響散歌 - Zankyosanka', 185, 'Aimer/Singles/2022 - Zankyosanka/01 - Zankyosanka.m4a'),
+        t(3, 'Resonantia', 230),
+        t(4, 'Deep down', 227, 'Aimer/Singles/2022 - Deep down/01 - Deep down.m4a'),
+        t(5, '朝が来る - Asa ga kuru', 294),
+        t(6, 'オアイコ - Oaiko', 237, 'Aimer/Singles/2022 - Oaiko/01 - Oaiko.m4a'),
+        t(7, 'SKYLIGHT', 214),
+      ],
+    };
+    const bogusDir: MappedAlbum = {
+      id: 'dir:Aimer',
+      artist: 'Aimer',
+      title: 'Open a Door',
+      type: 'single',
+      year: 2023,
+      thumbnail: null,
+      folders: ['Aimer'],
+      tracks: [t(0, 'Open α Door - Open a Door', 77), t(0, 'Taiyou', 170)],
+    };
+    const worldSingle: MappedAlbum = {
+      id: 'MPREb_world',
+      artist: 'Aimer',
+      title: 'A World Where the Sun Never Rises',
+      type: 'single',
+      year: 2025,
+      thumbnail: 'world.jpg',
+      folders: [],
+      tracks: [t(1, '太陽が昇らない世界 - A World Where the Sun Never Rises', 171, 'Aimer/太陽が昇らない世界 - A World Where the Sun Never Rises.m4a', 'rspzC40lGVk')],
+    };
+    const likes: Like[] = [
+      like('Aimer/2023 - Open α Door/01 - Open α Door.m4a'),
+      like('Aimer/Singles/2022 - Zankyosanka/01 - Zankyosanka.m4a'),
+      like('Aimer/Singles/2022 - Deep down/01 - Deep down.m4a'),
+      like('Aimer/Singles/2022 - Oaiko/01 - Oaiko.m4a'),
+      { key: 'y:rspzC40lGVk', at: 2, y: ['rspzC40lGVk'], t: '太陽が昇らない世界 - A World Where the Sun Never Rises', a: 'Aimer', l: 'A World Where the Sun Never Rises', s: 171 },
+    ];
+    const groups = groupsOf(libraryRows(likes, songs, {}, [openADoor, bogusDir, worldSingle]), 'artist');
+    expect(groups.map((g) => `${g.title} (${g.year})`)).toEqual([
+      'A World Where the Sun Never Rises (2025)',
+      'Open a Door (2023)',
+    ]);
+    expect(groups[0]!.rows[0]!.own?.p).toBe('Aimer/太陽が昇らない世界 - A World Where the Sun Never Rises.m4a');
+    expect(groups[1]!.rows).toHaveLength(4);
+  });
 });

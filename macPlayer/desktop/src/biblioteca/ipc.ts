@@ -257,7 +257,7 @@ function sectionFromText(text: string): string {
  * Music likes, files elsewhere): the catalog's videos/ list by YouTube id, else a
  * series name (any of its names) inside the album's name.
  */
-function seriesFor(items: { key: string; y?: string[]; album?: string }[]) {
+function seriesFor(items: { key: string; y?: string[]; album?: string; own?: boolean }[]) {
   const folders = seriesFolders();
   const dirOf = new Map<string, string>();
   for (const [dir, ref] of Object.entries(folders).sort(([a], [b]) => a.length - b.length)) {
@@ -290,13 +290,16 @@ function seriesFor(items: { key: string; y?: string[]; album?: string }[]) {
       out[item.key] = { type: ref.type, id: ref.id, name: nameOf(dir), dir, section: SECTION_OF_VIDEO[v.section ?? ''] ?? sectionFromText(item.album ?? '') };
       break;
     }
-    if (out[item.key] || !item.album) continue;
-    const album = ` ${spaced(item.album)} `;
+    if (out[item.key] || !item.album || item.own) continue;
+    const normAlbum = spaced(item.album);
+    const album = ` ${normAlbum} `;
     const hit = names.find((n) => album.includes(` ${n.name} `));
     const dir = hit && (dirOf.get(`${hit.type}/${hit.id}`) ?? dirOf.get(hit.id));
     if (!hit || !dir) continue;
+    const section = sectionFromText(item.album);
+    if (section === 'Other' && normAlbum !== hit.name) continue;
     const ref = folders[dir]!;
-    out[item.key] = { type: ref.type, id: ref.id, name: nameOf(dir), dir, section: sectionFromText(item.album) };
+    out[item.key] = { type: ref.type, id: ref.id, name: nameOf(dir), dir, section };
   }
   return out;
 }
@@ -358,7 +361,7 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
   // BitChord Audio: asked when an album is opened, never at start.
   on('biblioteca:artist-albums', (names) => albumsOfArtists(biblioteca().root, Array.isArray(names) ? names.map(String) : []));
   on('biblioteca:album-of', (id) => albumOf(biblioteca().root, nfc(str(id))));
-  on('biblioteca:series-for', (items) => seriesFor(Array.isArray(items) ? (items as { key: string; y?: string[]; album?: string }[]) : []));
+  on('biblioteca:series-for', (items) => seriesFor(Array.isArray(items) ? (items as { key: string; y?: string[]; album?: string; own?: boolean }[]) : []));
   on('biblioteca:changes', (limit) => recentLines(typeof limit === 'number' ? limit : 500));
   on('biblioteca:rescan', (dir) => (str(dir) ? biblioteca().rescan(nfc(str(dir))) : biblioteca().fullScan('manual')));
   on('biblioteca:reveal', (rel) => {

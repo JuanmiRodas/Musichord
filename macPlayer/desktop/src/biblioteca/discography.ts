@@ -42,18 +42,18 @@ export interface ArtistDiscography {
 }
 
 const BASE_VERSION =
-  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|inst\.?|music\s*box|orgel)\b|オルゴール/gi;
+  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|inst\.?|music\s*box|orgel)\b|オルゴール/gi;
 const NAMED_VER =
   /(?:[(（【\[]|[-–]\s*|(?<=[^\x00-\x7F])\s+)([a-z0-9.'’\-\s]{1,40}?)\s+(?:ver\.?|version|ヴァージョン|バージョン)(?=[)）】\]\-–.\s]|$)/gi;
 const ANY_VER = /\b(?:ver\.?|version)\b|ヴァージョン|バージョン/i;
 const STRIP_TRAILING_VER =
-  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
+  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|first\s*take|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
 
 export const isLivePath = (path?: string | null) => !!path && /(?:^|\/)(?:lives?|directos?)\//i.test(path);
 
 function canonicalBaseToken(raw: string): string {
   const t = raw.toLowerCase().replace(/[^a-z0-9áéíóú]+/g, '');
-  if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged') return 'live';
+  if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged' || t === 'firsttake') return 'live';
   if (t === 'instrumental' || t === 'karaoke' || t === 'offvocal' || t === 'withoutvocal' || t === 'novocal' || t === 'lessvocal' || t === 'inst') {
     return 'instrumental';
   }

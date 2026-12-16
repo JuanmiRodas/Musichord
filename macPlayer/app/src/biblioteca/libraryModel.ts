@@ -65,18 +65,18 @@ export function primaryArtist(name: string): string {
 const artistKey = (name: string) => norm(primaryArtist(name)) || norm(name);
 
 const BASE_VERSION =
-  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|inst\.?|music\s*box|orgel|remaster(?:ed)?\s*\d*)\b|オルゴール/gi;
+  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|inst\.?|music\s*box|orgel|remaster(?:ed)?\s*\d*)\b|オルゴール/gi;
 const NAMED_VER =
   /(?:[(（【\[]|[-–]\s*|(?<=[^\x00-\x7F])\s+)([a-z0-9.'’\-\s]{1,40}?)\s+(?:ver\.?|version|ヴァージョン|バージョン)(?=[)）】\]\-–.\s]|$)/gi;
 const ANY_VER = /\b(?:ver\.?|version)\b|ヴァージョン|バージョン/i;
 const STRIP_TRAILING_VER =
-  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
+  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|first\s*take|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
 
 export const isLivePath = (path?: string | null) => !!path && /(?:^|\/)(?:lives?|directos?)\//i.test(path);
 
 function canonicalBaseToken(raw: string): string {
   const t = raw.toLowerCase().replace(/[^a-z0-9áéíóú]+/g, '');
-  if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged') return 'live';
+  if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged' || t === 'firsttake') return 'live';
   if (t === 'instrumental' || t === 'karaoke' || t === 'offvocal' || t === 'withoutvocal' || t === 'novocal' || t === 'lessvocal' || t === 'inst') {
     return 'instrumental';
   }
@@ -298,8 +298,15 @@ function mappedReleases(albums: MappedAlbum[], songs: LibSong[]): Map<string, Ma
       numbers,
       discs,
     };
-    // A mapped album replaces the one the tags describe: its tracklist is the whole release.
-    byAlbum.set(release.key, release);
+    // A mapped album replaces the one the tags describe: never let a smaller or dir: release
+    // overwrite a fuller or YouTube-Music-backed release of the same title (e.g. dir:Aimer vs Open a Door).
+    const mappedScore = (r: Release) =>
+      (r.id && !r.id.startsWith('dir:') ? 1_000_000 : 0) +
+      (r.mainAlbum ? 100_000 : 0) +
+      (!r.compilation ? 10_000 : 0) +
+      r.size;
+    const prev = byAlbum.get(release.key);
+    if (!prev || mappedScore(release) > mappedScore(prev)) byAlbum.set(release.key, release);
   }
   return out;
 }
@@ -348,12 +355,14 @@ export function consolidate(rows: Row[], songs: LibSong[], mapped: MappedAlbum[]
         for (const release of candidates) {
           const covered = [...left].filter((i) => fileIn(release, i));
           if (covered.length < minCover) continue;
+          const ytm = (r: Release) => (r.id && !r.id.startsWith('dir:') ? 1 : 0);
           if (
             !best ||
             covered.length > best.covered.length ||
             (covered.length === best.covered.length &&
               (release.size > best.release.size ||
-                (release.size === best.release.size && (release.year ?? 0) > (best.release.year ?? 0))))
+                (release.size === best.release.size &&
+                  (ytm(release) > ytm(best.release) || (ytm(release) === ytm(best.release) && (release.year ?? 0) > (best.release.year ?? 0))))))
           ) {
             best = { release, covered };
           }
@@ -375,6 +384,8 @@ export function consolidate(rows: Row[], songs: LibSong[], mapped: MappedAlbum[]
     pass(all.filter((r) => !r.compilation && !r.live && !r.mainAlbum && sizeClass(r.size) > 0), 1);
     // 4. Singles, when 2+ liked songs belong to the same single.
     pass(all.filter((r) => !r.compilation && !r.live && sizeClass(r.size) === 0), 2);
+    // 4b. Remaining singletons (1-track singles): attach their mapped release's year, cover, albumId, and pCloud file.
+    pass(all.filter((r) => !r.compilation && !r.live && sizeClass(r.size) === 0 && !!r.id), 1);
     // 5. Live albums for live recordings.
     pass(all.filter((r) => r.live), 1);
   }

@@ -111,4 +111,29 @@ describe('artistAlbums', () => {
     // Newest album first.
     expect(res.albums[0]!.year).toBe(2022);
   });
+
+  it('skips artist container root folders when subfolders exist and keeps THE FIRST TAKE apart from studio', () => {
+    const A = 'Aimer';
+    const files = [
+      file(`${A}/Open α Door - Open a Door - Aimer - 2023.m4a`, 'Open α Door - Open a Door', 'Aimer', 77, 256, 'Open a Door', null),
+      file(`${A}/太陽が昇らない世界 - A World Where the Sun Never Rises.m4a`, 'Taiyou ga Noboranai Sekai - A World Where the Sun Never Rises (太陽が昇らない世界 - A World Where the Sun Never Rises)', 'Aimer', 170, 313, 'A World Where the Sun Never Rises', null),
+      file(`${A}/2023 - Open α Door/01 - Open α Door.m4a`, 'Open α Door - Open a Door', 'Aimer', 77, 320, 'Open α Door', 1),
+      { ...file(`${A}/Singles/2022 - Zankyosanka/01 - Zankyosanka.m4a`, 'Zankyosanka (残響散歌)', 'Aimer', 185, 320, 'Zankyosanka', 1), y: ['3JnZ9YJJsh4'] },
+    ];
+    const disco = {
+      artist: 'Aimer',
+      artistId: null,
+      releases: [
+        { id: 'MPREb_open', title: 'Open a Door', subtitle: 'Album • 2023', thumbnail: null, tracks: [track('o1', 'Open α Door - Open a Door', 77), track('o2', '残響散歌 - Zankyosanka', 185)] },
+        { id: 'MPREb_world', title: 'A World Where the Sun Never Rises', subtitle: 'Single • 2025', thumbnail: null, tracks: [track('w1', '太陽が昇らない世界 - A World Where the Sun Never Rises', 171)] },
+        { id: 'MPREb_ft', title: 'Zankyosanka (From "THE FIRST TAKE")', subtitle: 'Single • 2022', thumbnail: null, tracks: [track('3JnZ9YJJsh4', '残響散歌 (From "THE FIRST TAKE") - Zankyosanka (From "THE FIRST TAKE")', 185)] },
+      ],
+    };
+    const res = artistAlbums('Aimer', files, disco);
+    expect(res.albums.some((a) => a.id === `dir:${A}`)).toBe(false);
+    expect(res.albums.find((a) => a.id === 'MPREb_world')?.tracks[0]?.f).toBe(`${A}/太陽が昇らない世界 - A World Where the Sun Never Rises.m4a`);
+    const ft = res.albums.find((a) => a.id === 'MPREb_ft')!;
+    expect(ft.folders).toEqual([]);
+    expect(ft.tracks[0]?.f).toBeNull();
+  });
 });

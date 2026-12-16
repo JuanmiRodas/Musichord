@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomic, firstCredit, isLivePath, norm, releaseType, titleKeys, yearOf, type ArtistDiscography, type YtRelease } from './discography';
+import { atomic, firstCredit, isLivePath, norm, releaseType, titleKeys, versionOf, yearOf, type ArtistDiscography, type YtRelease } from './discography';
 import { mainArtist } from './likes';
 
 /**
@@ -135,11 +135,14 @@ function fit(songs: AlbumFile[][], release: YtRelease): { share: number; on: Map
   const on = new Map<AlbumFile[], number>();
   const liveRelease = /\b(live|en directo|en vivo|tour|concert|unplugged)\b/i.test(release.title);
   release.tracks.forEach((track, i) => {
-    const keys = keysOf(track.title, liveRelease ? 'Lives/' : null);
+    const releasePath = liveRelease ? 'Lives/' : null;
+    const keys = keysOf(track.title, releasePath);
+    const trackVer = versionOf(track.title, releasePath);
     for (const song of songs) {
       if (on.has(song)) continue;
       const f = song[0]!;
-      if (song.some((x) => x.y.includes(track.videoId)) || (meets(keysOf(fileTitle(f), f.p), keys) && near(f.s, track.durationSec, 4))) {
+      const sameVer = versionOf(fileTitle(f), f.p) === trackVer;
+      if ((sameVer && song.some((x) => x.y.includes(track.videoId))) || (meets(keysOf(fileTitle(f), f.p), keys) && near(f.s, track.durationSec, 4))) {
         on.set(song, i);
         break;
       }
@@ -221,10 +224,16 @@ export function artistAlbums(
   // Every file of the artist, wherever it is (a series folder too), one group per song.
   const allSongs = songsOf([...mine, ...files.filter((f) => !inArtistDir(f.p) && mainArtist(firstCredit(f.a ?? f.aa ?? '')) === key)]);
 
+  // BitChord Audio: an artist root folder (e.g. Aimer/) that holds subfolders (Singles/, 2023 - Open α Door/)
+  // is a container, not an album folder; stray files sitting directly inside it still join allSongs above.
+  const isContainerRoot = (dir: string) =>
+    artistDirs.has(dir) && [...byFolder.keys()].some((other) => other.startsWith(`${dir}/`));
+
   // Each folder → the release it is.
   const releases = disco?.releases ?? [];
   const linked = new Map<string, { release: YtRelease; on: Map<AlbumFile[], number> }>();
   for (const [dir, songs] of folderSongs) {
+    if (isContainerRoot(dir)) continue;
     const albumName = mostCommon(byFolder.get(dir)!.map((f) => f.l).filter(Boolean) as string[]) ?? nameOf(dir);
     let pick: { release: YtRelease; on: Map<AlbumFile[], number>; score: number } | null = null;
     for (const release of releases) {
@@ -294,7 +303,7 @@ export function artistAlbums(
   // Folders with no release: their own album, one copy per song, in disc and track order.
   const loose = new Map<string, string[]>();
   for (const dir of folderSongs.keys()) {
-    if (linked.has(dir)) continue;
+    if (linked.has(dir) || isContainerRoot(dir)) continue;
     const name = norm(mostCommon(byFolder.get(dir)!.map((f) => f.l).filter(Boolean) as string[]) ?? nameOf(dir).replace(/^(19|20)\d\d\s*-\s*/, ''));
     loose.set(name, [...(loose.get(name) ?? []), dir]);
   }
