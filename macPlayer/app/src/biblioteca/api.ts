@@ -134,6 +134,18 @@ export interface RecordingReleases {
   releases: ReleaseRef[];
 }
 
+/** BitChord Audio: an album of the mapping (`releases/albums/`, LIBRARY_LINK.md): YouTube Music's tracklist with your best file per track. */
+export interface MappedAlbum {
+  id: string;
+  artist: string;
+  title: string;
+  type: string;
+  year: number | null;
+  thumbnail: string | null;
+  folders: string[];
+  tracks: { d: number; n: number; t: string; y: string | null; s: number | null; f: string | null }[];
+}
+
 interface BibliotecaApi {
   status(): Promise<LibStatus>;
   settings(): Promise<LibSettings>;
@@ -142,6 +154,8 @@ interface BibliotecaApi {
   songs(): Promise<LibSong[]>;
   seriesFor(items: { key: string; y?: string[]; album?: string }[]): Promise<Record<string, LibSeries>>;
   releasesOf(videoId: string): Promise<RecordingReleases | null>;
+  albumOf?(idOrFolder: string): Promise<MappedAlbum | null>;
+  artistAlbums?(names: string[]): Promise<MappedAlbum[]>;
   changes(limit?: number): Promise<LogLine[]>;
   rescan(dir?: string): Promise<void>;
   reveal(rel: string): Promise<boolean>;

@@ -25,7 +25,7 @@ import {
   type LibSong,
   type Like,
 } from '@/biblioteca/api';
-import { filterGroups, libraryRows, norm, primaryArtist, sectionLabel, type Group, type Row, type SortBy } from '@/biblioteca/libraryModel';
+import { filterGroups, libraryRows, norm, primaryArtist, sameRecording, sectionLabel, type Group, type Row, type SortBy } from '@/biblioteca/libraryModel';
 import { playsOf, usePlaysVersion } from '@/biblioteca/plays';
 import { CloudMark, formatDuration, LibImage, Pill } from '@/biblioteca/ui';
 import { queryClient } from '@/lib/queryClient';
@@ -129,9 +129,18 @@ export default function MyLibraryPage() {
     },
   });
 
+  // BitChord Audio: the mapped albums (releases/albums/) of the artists you like, read when this page opens:
+  // their whole tracklists fold your likes into as few, as complete releases as possible.
+  const mapped = useQuery({
+    queryKey: ['biblioteca', 'artist-albums', likes.dataUpdatedAt],
+    enabled: !!likes.data && !!lib?.artistAlbums,
+    staleTime: 10 * 60_000,
+    queryFn: () => lib!.artistAlbums!([...new Set(likes.data!.map((l) => l.a).filter((a): a is string => !!a))]),
+  });
+
   const rows = useMemo(
-    () => (likes.data && songs.data ? libraryRows(likes.data, songs.data, extraSeries.data ?? {}) : []),
-    [likes.data, songs.data, extraSeries.data],
+    () => (likes.data && songs.data ? libraryRows(likes.data, songs.data, extraSeries.data ?? {}, mapped.data ?? []) : []),
+    [likes.data, songs.data, extraSeries.data, mapped.data],
   );
   const groups = useMemo(() => {
     return filterGroups(rows, sortBy, filter);
@@ -568,14 +577,28 @@ function Rows({ rows, all, source, template }: { rows: Row[]; all: Row[]; source
   );
 }
 
-/** The whole album: YouTube Music's tracklist, joined with your files and likes; your files not on YouTube Music are added. */
+/**
+ * The whole album: the mapped album (releases/albums/: YouTube Music's tracklist with your best file per
+ * track) when there is one, else YouTube Music's tracklist found from a song. Every track is matched with
+ * your files and your likes by recording (same title and version, length within 4 s; a live take is never
+ * the studio one), wherever the file is: a single, a compilation, another folder.
+ */
 function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; template: string }) {
   usePlaysVersion();
   const playing = usePlayer((s) => s.nowPlaying?.videoId ?? null);
   const isPlaying = usePlayer((s) => s.status === 'playing' || s.status === 'buffering');
+  const allLikes = useLikes().data ?? [];
+  const albumId = group.rows.find((r) => r.albumId)?.albumId ?? null;
+  const mappedAlbum = useQuery({
+    queryKey: ['biblioteca', 'album-of', albumId],
+    enabled: !!albumId && !!lib?.albumOf,
+    staleTime: 10 * 60_000,
+    queryFn: () => lib!.albumOf!(albumId!),
+  });
   const album = useQuery({
     queryKey: ['biblioteca', 'ytm-album', group.key],
     staleTime: 60 * 60_000,
+    enabled: !albumId || (mappedAlbum.isFetched && !mappedAlbum.data),
     queryFn: async () => {
       let videoId = group.rows.find((r) => r.videoId)?.videoId ?? null;
       if (!videoId) videoId = (await searchSongs(`${group.rows[0]!.title} ${group.artist}`))[0]?.videoId ?? null;
@@ -585,55 +608,76 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
       return id ? fetchAlbum(id) : null;
     },
   });
-  // Your files of this album, liked or not.
+  const artist = norm(group.artist);
+  // The artist's files anywhere in Biblioteca, and this album's own folder.
+  const artistSongs = useMemo(() => songs.filter((s) => norm(primaryArtist(s.aa && !/^varios/i.test(s.aa) ? s.aa : (s.a ?? ''))) === artist), [songs, artist]);
   const owned = useMemo(
-    () => songs.filter((s) => s.l && norm(s.l) === norm(group.title) && norm(primaryArtist(s.aa ?? s.a ?? '')) === norm(group.artist)),
-    [songs, group],
+    () => artistSongs.filter((s) => (s.l && norm(s.l) === norm(group.title)) || (mappedAlbum.data?.folders ?? []).some((d) => s.p.startsWith(`${d}/`))),
+    [artistSongs, group.title, mappedAlbum.data],
   );
+  const byP = useMemo(() => new Map(songs.map((s) => [s.p, s])), [songs]);
 
-  if (album.isLoading) return <p className="px-1.5 py-2 type-callout text-secondary">Looking for the whole album on YouTube Music…</p>;
+  if (mappedAlbum.isLoading || album.isLoading) return <p className="px-1.5 py-2 type-callout text-secondary">Looking for the whole album…</p>;
 
-  const likedY = new Set(group.rows.flatMap((r) => r.like.y ?? []));
-  const likedTitles = new Set(group.rows.map((r) => norm(r.title)));
-  const ownByY = new Map<string, LibSong>();
-  for (const s of owned) for (const y of s.y) ownByY.set(y, s);
-  const ownByTitle = new Map(owned.map((s) => [norm(s.t ?? ''), s]));
+  const source: { videoId: string; title: string; durationSec: number | null; index: number; artists: string; f: string | null; thumbnail: string | null }[] = mappedAlbum.data
+    ? mappedAlbum.data.tracks.map((t) => ({ videoId: t.y ?? '', title: t.t, durationSec: t.s, index: t.n, artists: group.artist, f: t.f, thumbnail: mappedAlbum.data!.thumbnail }))
+    : (album.data?.tracks ?? []).map((t, i) => ({
+        videoId: t.videoId,
+        title: t.title,
+        durationSec: t.durationSec,
+        index: t.index ?? i + 1,
+        artists: t.artists.map((a) => a.name).join(', ') || group.artist,
+        f: null,
+        thumbnail: t.thumbnail ?? album.data?.thumbnail ?? null,
+      }));
+  const ownOf = (videoId: string, title: string, length: number | null, f: string | null): LibSong | null =>
+    (f ? byP.get(f) : undefined) ??
+    artistSongs.find((s) => videoId && s.y.includes(videoId)) ??
+    owned.find((s) => sameRecording(s.t ?? '', s.s, title, length)) ??
+    artistSongs.find((s) => sameRecording(s.t ?? '', s.s, title, length)) ??
+    null;
+  const likeOf = (videoId: string | null, title: string, length: number | null, own: LibSong | null): Like | undefined =>
+    allLikes.find(
+      (l) =>
+        (videoId && l.y?.includes(videoId)) ||
+        (own && (l.f === own.p || l.y?.some((y) => own.y.includes(y)))) ||
+        (!!l.t && norm(primaryArtist(l.a ?? '')) === artist && sameRecording(l.t, l.s ?? null, title, length)),
+    );
   type Line = { track: Track; own: LibSong | null; liked: boolean; like?: Like; artist: string; index: number; y: string | null };
   const lines: Line[] = [];
   const usedOwn = new Set<string>();
-  for (const [i, t] of (album.data?.tracks ?? []).entries()) {
-    const own = ownByY.get(t.videoId) ?? ownByTitle.get(norm(t.title)) ?? null;
+  for (const t of source) {
+    const own = ownOf(t.videoId, t.title, t.durationSec, t.f);
+    if (!own && !t.videoId) continue;
     if (own) usedOwn.add(own.p);
+    const like = likeOf(t.videoId || null, t.title, t.durationSec, own);
     lines.push({
-      track: own ? libTrack(own.p, songTags(own)) : { ...t, thumbnail: t.thumbnail ?? album.data?.thumbnail ?? null },
+      track: own
+        ? libTrack(own.p, songTags(own))
+        : { videoId: t.videoId, title: t.title, artists: [{ name: t.artists, id: null }], album: { name: group.title, id: albumId }, durationSec: t.durationSec, explicit: false, thumbnail: t.thumbnail, index: t.index, plays: null },
       own,
-      liked: likedY.has(t.videoId) || likedTitles.has(norm(t.title)),
-      like: group.rows.find((r) => (r.like.y ?? []).includes(t.videoId) || norm(r.title) === norm(t.title))?.like,
-      artist: t.artists.map((a) => a.name).join(', ') || group.artist,
-      index: t.index ?? i + 1,
-      y: t.videoId,
+      liked: !!like,
+      like,
+      artist: t.artists,
+      index: t.index,
+      y: t.videoId || null,
     });
   }
+  // Your files of this album that aren't on the release's list.
   for (const s of owned) {
-    if (usedOwn.has(s.p)) continue;
-    lines.push({
-      track: libTrack(s.p, songTags(s)),
-      own: s,
-      liked: likedTitles.has(norm(s.t ?? '')),
-      artist: s.a ?? group.artist,
-      index: s.n ?? lines.length + 1,
-      y: s.y[0] ?? null,
-    });
+    if (usedOwn.has(s.p) || lines.some((l) => sameRecording(l.track.title, l.track.durationSec, s.t ?? '', s.s))) continue;
+    const like = likeOf(s.y[0] ?? null, s.t ?? '', s.s, s);
+    lines.push({ track: libTrack(s.p, songTags(s)), own: s, liked: !!like, like, artist: s.a ?? group.artist, index: s.n ?? lines.length + 1, y: s.y[0] ?? null });
   }
   // Liked songs that matched nothing above stay visible too.
   for (const r of group.rows) {
-    if (lines.some((l) => l.liked && norm(l.track.title) === norm(r.title))) continue;
+    if (lines.some((l) => l.liked && l.like?.key === r.like.key)) continue;
     lines.push({ track: trackOf(r, null), own: r.own, liked: true, like: r.like, artist: r.artist, index: r.track ?? lines.length + 1, y: r.videoId });
   }
   const tracks = lines.map((l) => l.track);
   return (
     <>
-      {!album.data && <p className="px-1.5 py-1.5 type-callout text-secondary">This album isn't on YouTube Music; showing your own files.</p>}
+      {!mappedAlbum.data && !album.data && <p className="px-1.5 py-1.5 type-callout text-secondary">This album isn't on YouTube Music; showing your own files.</p>}
       {lines.map((l, i) => (
         <SongRow
           key={`${l.track.videoId}-${i}`}
@@ -660,7 +704,7 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
           current={playing === l.track.videoId || (!!l.own && playing === libKey(l.own.p)) || (!!l.y && playing === l.y)}
           playing={isPlaying}
           dim={!l.liked}
-          onPlay={() => playList(tracks, i, { source: { title: group.title, type: 'album', id: album.data?.id ?? null } })}
+          onPlay={() => playList(tracks, i, { source: { title: group.title, type: 'album', id: albumId ?? album.data?.id ?? null } })}
         />
       ))}
     </>

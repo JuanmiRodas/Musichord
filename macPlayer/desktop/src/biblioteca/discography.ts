@@ -67,6 +67,11 @@ export function titleKeys(title: string): string[] {
     if (!VERSION.test(inner) && norm(inner)) keys.add(norm(inner));
   }
   VERSION.lastIndex = 0;
+  // "春はゆく - haruhayuku": each name alone too.
+  for (const part of title.split(/\s+[-–]\s+/)) {
+    const k = norm(part);
+    if (k.length >= 2) keys.add(k);
+  }
   return [...keys].map((k) => `${k}#${version}`);
 }
 

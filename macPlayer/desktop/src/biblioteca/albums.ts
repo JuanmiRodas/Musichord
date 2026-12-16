@@ -356,3 +356,30 @@ export async function albumOf(root: string, idOrFolder: string): Promise<AlbumEn
   if (!id) return null;
   return ((await read(join(base, 'albums', `${shard(id)}.json`)))[id] as AlbumEntry | undefined) ?? null;
 }
+
+/** BitChord Audio: every mapped album of [names] (artists/ then albums/ shards), read when the Library view opens. */
+export async function albumsOfArtists(root: string, names: string[]): Promise<AlbumEntry[]> {
+  const base = join(root, '.bitchord-library', 'releases');
+  const cache = new Map<string, Promise<Record<string, unknown>>>();
+  const read = (abs: string) => {
+    if (!cache.has(abs)) {
+      cache.set(
+        abs,
+        readFile(abs, 'utf8').then(
+          (t) => JSON.parse(t) as Record<string, unknown>,
+          () => ({}),
+        ),
+      );
+    }
+    return cache.get(abs)!;
+  };
+  const out: AlbumEntry[] = [];
+  for (const name of new Set(names.map((n) => mainArtist(firstCredit(n))).filter(Boolean))) {
+    const entry = (await read(join(base, 'artists', `${shard(name, 1)}.json`)))[name] as { albums?: string[] } | undefined;
+    for (const id of entry?.albums ?? []) {
+      const album = (await read(join(base, 'albums', `${shard(id)}.json`)))[id] as AlbumEntry | undefined;
+      if (album) out.push(album);
+    }
+  }
+  return out;
+}

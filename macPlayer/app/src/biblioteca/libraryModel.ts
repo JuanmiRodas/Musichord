@@ -1,4 +1,4 @@
-import type { LibSeries, LibSong, Like } from './api';
+import type { LibSeries, LibSong, Like, MappedAlbum } from './api';
 
 /**
  * BitChord Audio: the Library view's data. Liked songs become rows; rows are
@@ -28,6 +28,10 @@ export interface Row {
   /** The file of the release the row is shown in (its cover, its folder for the Album link). */
   release: LibSong | null;
   like: Like;
+  /** BitChord Audio: the mapped album (releases/albums/) the row is shown in, when it is one. */
+  albumId?: string | null;
+  /** Its cover when the row's own file isn't in that album's folder. */
+  albumCover?: string | null;
 }
 
 export interface Group {
@@ -91,8 +95,13 @@ interface Release {
   year: number | null;
   size: number;
   compilation: boolean;
-  /** Title key → the file of that song in this release. */
-  tracks: Map<string, LibSong>;
+  /** Title key → the file of that song in this release (null: on the release, but your file is elsewhere or none). */
+  tracks: Map<string, LibSong | null>;
+  /** Track lengths by title key (mapped albums), so another recording of the same title isn't taken for it. */
+  lengths?: Map<string, number | null>;
+  /** A mapped album: its id and cover. */
+  id?: string;
+  cover?: string | null;
 }
 
 /** Releases of the collection by main artist, from the files' tags (album, album artist). */
@@ -148,16 +157,62 @@ export function rowsOf(likes: Like[], songs: LibSong[], extra: Record<string, Li
   });
 }
 
-const moveTo = (r: Row, release: Release, file: LibSong): Row => ({
+const moveTo = (r: Row, release: Release, file: LibSong | null, track: number | null = null): Row => ({
   ...r,
   own: r.own ?? file,
   album: release.title,
-  year: file.yr ?? release.year ?? r.year,
-  track: file.n,
-  disc: file.dn,
-  genre: r.genre ?? file.g,
-  release: file,
+  year: release.id ? (release.year ?? file?.yr ?? r.year) : (file?.yr ?? release.year ?? r.year),
+  track: track ?? file?.n ?? r.track,
+  disc: track !== null ? 1 : (file?.dn ?? r.disc),
+  genre: r.genre ?? file?.g ?? null,
+  release: file ?? r.release,
+  albumId: release.id ?? null,
+  albumCover: release.cover ?? null,
 });
+
+/** BitChord Audio: the same recording: a shared title key (same version: live, remix… never mix) and lengths within 4 s. */
+export function sameRecording(titleA: string, lengthA: number | null, titleB: string, lengthB: number | null): boolean {
+  const keys = new Set(titleKeys(titleA));
+  if (!titleKeys(titleB).some((k) => keys.has(k))) return false;
+  return !lengthA || !lengthB || Math.abs(lengthA - lengthB) <= 4;
+}
+
+/** The mapped albums of the collection as releases, by main artist; your file per track where the mapping found one. */
+function mappedReleases(albums: MappedAlbum[], songs: LibSong[]): Map<string, Map<string, Release>> {
+  const byP = new Map(songs.map((s) => [s.p, s]));
+  const out = new Map<string, Map<string, Release>>();
+  for (const a of albums) {
+    const artist = artistKey(a.artist);
+    const byAlbum = out.get(artist) ?? new Map<string, Release>();
+    out.set(artist, byAlbum);
+    const tracks = new Map<string, LibSong | null>();
+    const lengths = new Map<string, number | null>();
+    const numbers = new Map<string, number>();
+    for (const t of a.tracks) {
+      for (const k of titleKeys(t.t)) {
+        if (tracks.has(k)) continue;
+        tracks.set(k, (t.f ? byP.get(t.f) : null) ?? null);
+        lengths.set(k, t.s);
+        numbers.set(k, t.n);
+      }
+    }
+    const release: Release & { numbers: Map<string, number> } = {
+      key: norm(a.title),
+      title: a.title,
+      year: a.year,
+      size: a.tracks.length,
+      compilation: a.type === 'compilation' || COMPILATION.test(a.title),
+      tracks,
+      lengths,
+      ...(a.id.startsWith('dir:') ? {} : { id: a.id }),
+      cover: a.thumbnail,
+      numbers,
+    };
+    // A mapped album replaces the one the tags describe: its tracklist is the whole release.
+    byAlbum.set(release.key, release);
+  }
+  return out;
+}
 
 const sizeClass = (size: number) => (size > 6 ? 2 : size >= 5 ? 1 : 0);
 
@@ -166,8 +221,13 @@ const sizeClass = (size: number) => (size > 6 ? 2 : size >= 5 ? 1 : 0);
  * left to [seriesReleases]. Only releases of your own collection are used:
  * their track lists are known.
  */
-export function consolidate(rows: Row[], songs: LibSong[]): Row[] {
+export function consolidate(rows: Row[], songs: LibSong[], mapped: MappedAlbum[] = []): Row[] {
   const releases = releasesByArtist(songs);
+  for (const [artist, byAlbum] of mappedReleases(mapped, songs)) {
+    const mine = releases.get(artist) ?? new Map<string, Release>();
+    for (const [key, release] of byAlbum) mine.set(key, release);
+    releases.set(artist, mine);
+  }
   const byArtist = new Map<string, number[]>();
   rows.forEach((r, i) => {
     if (r.series) return;
@@ -179,12 +239,17 @@ export function consolidate(rows: Row[], songs: LibSong[]): Row[] {
     const mine = releases.get(artist);
     if (!mine) continue;
     const keysOf = new Map(indexes.map((i) => [i, titleKeys(rows[i]!.title)]));
-    const fileIn = (release: Release, i: number) => {
+    /** Whether row [i] is on [release]: {file} (your copy there, or null), else undefined. */
+    const fileIn = (release: Release, i: number): { file: LibSong | null; n: number | null } | undefined => {
       for (const k of keysOf.get(i)!) {
-        const f = release.tracks.get(k);
-        if (f) return f;
+        if (!release.tracks.has(k)) continue;
+        const len = release.lengths?.get(k) ?? null;
+        const own = rows[i]!.own?.s ?? rows[i]!.duration;
+        if (len && own && Math.abs(len - own) > 4) continue;
+        const n = (release as Release & { numbers?: Map<string, number> }).numbers?.get(k) ?? null;
+        return { file: release.tracks.get(k) ?? null, n };
       }
-      return null;
+      return undefined;
     };
     const left = new Set(indexes);
     const pass = (candidates: Release[], minCover: number) => {
@@ -205,7 +270,8 @@ export function consolidate(rows: Row[], songs: LibSong[]): Row[] {
         }
         if (!best) return;
         for (const i of best.covered) {
-          out[i] = moveTo(rows[i]!, best.release, fileIn(best.release, i)!);
+          const hit = fileIn(best.release, i)!;
+          out[i] = moveTo(rows[i]!, best.release, hit.file, hit.n);
           left.delete(i);
         }
       }
@@ -316,8 +382,8 @@ export function groupsOf(rows: Row[], sortBy: SortBy): Group[] {
 }
 
 /** The rows, folded into releases (the slow part: done once per change of likes or songs). */
-export function libraryRows(likes: Like[], songs: LibSong[], extra: Record<string, LibSeries>): Row[] {
-  return seriesReleases(consolidate(rowsOf(likes, songs, extra), songs), songs);
+export function libraryRows(likes: Like[], songs: LibSong[], extra: Record<string, LibSeries>, mapped: MappedAlbum[] = []): Row[] {
+  return seriesReleases(consolidate(rowsOf(likes, songs, extra), songs, mapped), songs);
 }
 
 /** Rows matching [filter], grouped and sorted. */

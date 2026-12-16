@@ -3,7 +3,7 @@ import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { recentLines } from './changeLog';
 import { mountAlive } from './mount';
-import { albumOf, artistAlbums, writeAlbums } from './albums';
+import { albumOf, albumsOfArtists, artistAlbums, writeAlbums } from './albums';
 import { applyDiscography, cachedDiscography, discographyArtists, releasesOf, type ArtistDiscography } from './discography';
 import { Likes, type LikeOp, type SongLink } from './likes';
 import { nameOf, nfc, parentOf } from './paths';
@@ -348,6 +348,7 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
     return { artists: runs.length, ...result };
   });
   // BitChord Audio: asked when an album is opened, never at start.
+  on('biblioteca:artist-albums', (names) => albumsOfArtists(biblioteca().root, Array.isArray(names) ? names.map(String) : []));
   on('biblioteca:album-of', (id) => albumOf(biblioteca().root, nfc(str(id))));
   on('biblioteca:series-for', (items) => seriesFor(Array.isArray(items) ? (items as { key: string; y?: string[]; album?: string }[]) : []));
   on('biblioteca:changes', (limit) => recentLines(typeof limit === 'number' ? limit : 500));
