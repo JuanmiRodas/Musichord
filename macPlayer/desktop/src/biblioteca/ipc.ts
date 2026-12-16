@@ -2,7 +2,8 @@ import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { recentLines } from './changeLog';
-import { applyDiscography, discographyArtists, releasesOf, type ArtistDiscography } from './discography';
+import { albumOf, artistAlbums, writeAlbums } from './albums';
+import { applyDiscography, cachedDiscography, discographyArtists, releasesOf, type ArtistDiscography } from './discography';
 import { Likes, type LikeOp, type SongLink } from './likes';
 import { nameOf, nfc, parentOf } from './paths';
 import { Biblioteca } from './service';
@@ -17,6 +18,9 @@ import { writeFileSync } from 'node:fs';
  */
 let service: Biblioteca | null = null;
 let likes: Likes | null = null;
+/** BitChord Audio: artists with this many liked songs get their whole discography mapped. */
+const LIKED_FOR_ALBUMS = 5;
+
 let linksCache: { mtime: number; links: SongLink[] } | null = null;
 let foldersCache: { mtime: number; map: Record<string, { type: string; id: string }> } | null = null;
 
@@ -323,8 +327,24 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
   on('biblioteca:discography', (disco) => {
     const result = applyDiscography(biblioteca().root, disco as ArtistDiscography, likesStore().list());
     linksCache = null;
-    return result;
+    // BitChord Audio: its albums (folders ↔ releases) and audit, now that its releases are known.
+    const d = disco as ArtistDiscography;
+    const { albums, issues } = artistAlbums(d.artist, songs(), d);
+    writeAlbums(biblioteca().root, [{ artist: d.artist, albums, issues }]);
+    return { ...result, albums: albums.length, issues: issues.length };
   });
+  // BitChord Audio: every artist with 5 or more liked songs: albums and audit from the releases
+  // read so far (an artist not read yet gets its folders as albums).
+  on('biblioteca:album-audit', () => {
+    const files = songs();
+    const runs = discographyArtists(songLinks(), likesStore().list())
+      .filter((a) => a.liked >= LIKED_FOR_ALBUMS)
+      .map((a) => ({ artist: a.name, ...artistAlbums(a.name, files, cachedDiscography(a.name)) }));
+    const result = writeAlbums(biblioteca().root, runs);
+    return { artists: runs.length, ...result };
+  });
+  // BitChord Audio: asked when an album is opened, never at start.
+  on('biblioteca:album-of', (id) => albumOf(biblioteca().root, nfc(str(id))));
   on('biblioteca:series-for', (items) => seriesFor(Array.isArray(items) ? (items as { key: string; y?: string[]; album?: string }[]) : []));
   on('biblioteca:changes', (limit) => recentLines(typeof limit === 'number' ? limit : 500));
   on('biblioteca:rescan', (dir) => (str(dir) ? biblioteca().rescan(nfc(str(dir))) : biblioteca().fullScan('manual')));

@@ -1,4 +1,4 @@
-import { discographyRunning, readDiscographies, stopDiscographies } from '@/biblioteca/discography';
+import { auditAlbums, discographyRunning, readDiscographies, stopDiscographies } from '@/biblioteca/discography';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, FilePlus2, FileX2, FolderInput, Map as MapIcon, PauseCircle, Pencil, Info } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -100,6 +100,7 @@ export default function WatcherPage() {
       <div className="mx-(--body-gutter) mt-4 flex flex-wrap gap-2">
         <Pill onClick={() => void lib!.rescan()}>Rescan everything now</Pill>
         <DiscographyButton />
+        <AlbumAuditButton />
         {(['all', 'moves', 'adds', 'removes'] as const).map((k) => (
           <Pill key={k} active={kinds === k} onClick={() => setKinds(k)}>
             {{ all: 'All', moves: 'Moves', adds: 'Added', removes: 'Removed' }[k]}
@@ -168,6 +169,23 @@ function Settings({ settings }: { settings: LibSettings }) {
 }
 
 /** BitChord Audio: reads the artists' YouTube Music releases now (otherwise at night). */
+function AlbumAuditButton() {
+  const [state, setState] = useState<string | null>(null);
+  return (
+    <Pill
+      active={false}
+      onClick={() => {
+        setState('Checking albums…');
+        void auditAlbums()
+          .then((r) => setState(r ? `Albums: ${r.albums} for ${r.artists} artists, ${r.issues} things to check` : 'Not available'))
+          .catch(() => setState('Album check failed'));
+      }}
+    >
+      {state ?? 'Check albums now'}
+    </Pill>
+  );
+}
+
 function DiscographyButton() {
   const [state, setState] = useState<string | null>(null);
   return (

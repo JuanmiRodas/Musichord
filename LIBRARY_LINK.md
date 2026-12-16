@@ -344,3 +344,33 @@ fusionan en cada pasada (no se pierde lo de otros artistas) y se escriben de for
 - `releases/`: al sonar una canción se piden solo `videos/<x>.json` y `recordings/<h>.json` (si pCloud tiene una
   versión nueva; las carpetas se listan como mucho cada 15 min) y se guardan en `song_releases.db`. `f` decide el
   archivo propio cuando song-links no conoce ese videoId, y `y` da el corazón de otra publicación en Me gusta.
+
+### 2026-12-16 · Mac · `releases/albums/`: cada carpeta enlazada a su álbum de YouTube Music, y la auditoría
+
+Para cada artista con **5 o más Me gusta**, el Mac (`biblioteca/albums.ts`) junta sus carpetas de Biblioteca y sus
+lanzamientos de YouTube Music en una sola lista de álbumes. Una carpeta se enlaza al lanzamiento que es: la mayoría de
+sus canciones están en la lista de pistas del lanzamiento y además coincide el nombre, o casi todas están y coincide el
+número de pistas. Así, un álbum que está a la vez en pCloud y en YouTube Music es un solo álbum. Las canciones de un
+artista se buscan en las carpetas con su nombre (aunque el archivo lleve el nombre de un miembro) y en cualquier
+archivo etiquetado con él (también en carpetas de series).
+
+```
+.bitchord-library/releases/
+  albums/<2 hex de sha1(id del álbum)>.json
+      { "<id>": { "id": "MPREb_…" | "dir:<carpeta>", "artist", "title", "type": "album|single|ep|compilation",
+                  "year", "thumbnail": url|null, "folders": [carpetas de Biblioteca que son este álbum],
+                  "tracks": [ { "d": disco, "n": pista, "t": título, "y": videoId|null, "s": segundos|null,
+                                "f": tu archivo (la mejor copia)|null } ] } }
+  folders/<2 hex de sha1(carpeta)>.json     { "<carpeta>": "<id del álbum>" }
+  artists/<1 hex de sha1(clave del artista)>.json  { "<clave>": { "name", "albums": [ids, por año] } }
+  audit.json   { "updated", "issues": [ { "kind": "duplicate-song|stray|duplicate-folder", "artist", "folder",
+                                          "keep"?, "files": [...], "belongsTo"?, "note" } ] }
+```
+
+- Si el álbum está en YouTube Music (`MPREb_…`), sus pistas, orden y portada son las de YouTube Music; `f` dice qué
+  pistas tienes como archivo (las demás se reproducen desde YouTube Music). Un álbum solo de pCloud usa `dir:<carpeta>`,
+  con una copia por canción, en orden de disco y pista.
+- La clave del artista es `mainArtist` (minúsculas, sin puntuación, primer crédito).
+- Al abrir un álbum: `folders/<sha1(carpeta)>` → id → `albums/<sha1(id)>`. No se lee nada al arrancar.
+- `audit.json` solo informa; no se mueve ni se borra nada. Se rehace por artista en cada pasada nocturna o con
+  «Check albums now» en la página Watcher.

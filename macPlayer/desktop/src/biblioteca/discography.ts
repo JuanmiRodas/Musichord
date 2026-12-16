@@ -47,7 +47,7 @@ const versionOf = (title: string) =>
     .map((v) => v.toLowerCase().replace(/\s+/g, ''))
     .sort()
     .join('+');
-const norm = (s: string) =>
+export const norm = (s: string) =>
   nfc(s)
     .normalize('NFKC')
     .toLowerCase()
@@ -86,7 +86,7 @@ function readIndex(): Record<string, { at: number; releases: number; added: numb
 }
 
 /** The main credit of a name: "Aitana, Fangoria" → "Aitana". */
-const firstCredit = (name: string) => name.split(/\s*(?:,|、|&|＆|\bfeat\.?|\bft\.?|×|\sx\s|\swith\s)\s*/)[0]!.trim();
+export const firstCredit = (name: string) => name.split(/\s*(?:,|、|&|＆|\bfeat\.?|\bft\.?|×|\sx\s|\swith\s)\s*/)[0]!.trim();
 
 /** A liked song as the mapping needs it (BitChord Likes). */
 export interface LikedSong {
@@ -148,11 +148,11 @@ export interface ReleaseRef {
 }
 
 const COMPILATION = /\b(best|greatest|hits|collection|selection|singles|anthology|complete|essential|memorial|golden|request|anniversary)\b|ベスト|コレクション|セレクション/i;
-function releaseType(r: YtRelease): string {
+export function releaseType(r: YtRelease): string {
   const kind = /^\s*(single|ep|album)/i.exec(r.subtitle)?.[1]?.toLowerCase() ?? 'album';
   return kind === 'album' && COMPILATION.test(r.title) ? 'compilation' : kind;
 }
-const yearOf = (subtitle: string) => {
+export const yearOf = (subtitle: string) => {
   const m = /\b(19|20)\d\d\b/.exec(subtitle);
   return m ? Number(m[0]) : null;
 };
@@ -273,7 +273,7 @@ export function applyDiscography(root: string, disco: ArtistDiscography, likes: 
   return { added, unsure, releases: disco.releases.length, mapped };
 }
 
-function atomic(abs: string, text: string) {
+export function atomic(abs: string, text: string) {
   const tmp = `${abs}.tmp`;
   writeFileSync(tmp, text);
   renameSync(tmp, abs);
@@ -288,8 +288,8 @@ function backupOnce(root: string, abs: string, name: string) {
   copyFileSync(abs, target);
 }
 
-const shardOfKey = (key: string) => createHash('sha1').update(key).digest('hex')[0]!;
-const shardOfVideo = (id: string) => id[0]!.toLowerCase().replace(/[^a-z0-9]/, '_');
+export const shardOfKey = (key: string) => createHash('sha1').update(key).digest('hex')[0]!;
+export const shardOfVideo = (id: string) => id[0]!.toLowerCase().replace(/[^a-z0-9]/, '_');
 
 /**
  * `.bitchord-library/releases/`:

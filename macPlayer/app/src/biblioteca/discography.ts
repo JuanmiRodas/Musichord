@@ -18,6 +18,7 @@ const AGAIN_AFTER_MS = 30 * 24 * 3600_000;
 const CHECK_EVERY_MS = 10 * 60_000;
 
 export interface DiscographyApi {
+  albumAudit(): Promise<{ artists: number; albums: number; issues: number }>;
   discographyArtists(): Promise<{ name: string; records: number; liked: number; doneAt: number }[]>;
   discography(disco: unknown): Promise<{ added: number; unsure: number; releases: number; mapped?: number }>;
 }
@@ -82,7 +83,8 @@ export async function readDiscographies(manual = false, limit = Infinity): Promi
   stopRequested = false;
   let total = 0;
   try {
-    const artists = (await api.discographyArtists()).filter((a) => Date.now() - a.doneAt > AGAIN_AFTER_MS);
+    // BitChord Audio: the artists with 5 or more liked songs (their whole discography is mapped).
+    const artists = (await api.discographyArtists()).filter((a) => a.liked >= 5 && Date.now() - a.doneAt > AGAIN_AFTER_MS);
     let done = 0;
     for (const artist of artists) {
       if (stopRequested || done >= limit || (!manual && !night())) break;
@@ -95,10 +97,19 @@ export async function readDiscographies(manual = false, limit = Infinity): Promi
       done++;
       if (result.added || result.unsure || result.mapped) trackLog.i(`Discography: ${artist.name}: ${result.releases} releases, ${result.mapped ?? 0} recordings mapped, ${result.added} ids added, ${result.unsure} unsure`);
     }
+    if (done) await auditAlbums().catch(() => null);
   } finally {
     running = false;
   }
   return total;
+}
+
+/** BitChord Audio: albums (folders ↔ YouTube Music releases) and the audit, for every artist with 5+ liked songs. */
+export async function auditAlbums(): Promise<{ artists: number; albums: number; issues: number } | null> {
+  if (!api?.albumAudit) return null;
+  const result = await api.albumAudit();
+  trackLog.i(`Album audit: ${result.artists} artists, ${result.albums} albums, ${result.issues} things to check`);
+  return result;
 }
 
 export const stopDiscographies = () => {
