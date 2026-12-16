@@ -7,7 +7,22 @@ const tmp = mkdtempSync(join(tmpdir(), 'disco-'));
 vi.mock('./settings', () => ({ dataDir: () => tmp }));
 vi.mock('./changeLog', () => ({ logLines: () => {} }));
 
-const { applyDiscography } = await import('./discography');
+const { applyDiscography, titleKeys } = await import('./discography');
+
+describe('titleKeys', () => {
+  it('separates named versions, without vocal, TV edits, and Lives/ files from studio tracks', () => {
+    const studio = new Set(titleKeys('Haru wa Yuku (春はゆく)'));
+    const lateSpring = titleKeys('Haru wa Yuku the late spring ver (春はゆく the late spring ver)');
+    const lateSpringYtm = titleKeys('Haru wa Yuku -the late spring ver.-');
+    expect(lateSpring.some((k) => studio.has(k))).toBe(false);
+    expect(lateSpring.some((k) => lateSpringYtm.includes(k))).toBe(true);
+
+    expect(titleKeys('Trill -starless night ver.-').some((k) => titleKeys('Trill').includes(k))).toBe(false);
+    expect(titleKeys('Kimi wa Boku ni Niteiru [without vocal]').some((k) => titleKeys('Kimi wa Boku ni Niteiru').includes(k))).toBe(false);
+    expect(titleKeys('Edge (TV edit)').some((k) => titleKeys('Tasogare no Umi (TV-EDIT)').includes(k))).toBe(false);
+    expect(titleKeys('Black Bird', 'Aimer/Lives/Black Bird.m4a').some((k) => titleKeys('Black Bird').includes(k))).toBe(false);
+  });
+});
 
 describe('applyDiscography', () => {
   it('maps a file and a liked-only song to every release they are on', () => {

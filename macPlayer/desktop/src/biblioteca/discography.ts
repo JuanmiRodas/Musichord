@@ -41,13 +41,68 @@ export interface ArtistDiscography {
   releases: YtRelease[];
 }
 
-const VERSION =
-  /\b(cover|live|en directo|en vivo|remix|acoustic|ac[uú]stic[oa]|instrumental|karaoke|symphonic|orchestra|off vocal|tv size|tv ver|demo|inst|music box|orgel)\b|ver\.|version|ヴァージョン|バージョン|オルゴール/gi;
-const versionOf = (title: string) =>
-  (title.match(VERSION) ?? [])
-    .map((v) => v.toLowerCase().replace(/\s+/g, ''))
-    .sort()
-    .join('+');
+const BASE_VERSION =
+  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|inst\.?|music\s*box|orgel)\b|オルゴール/gi;
+const NAMED_VER =
+  /(?:[(（【\[]|[-–]\s*|(?<=[^\x00-\x7F])\s+)([a-z0-9.'’\-\s]{1,40}?)\s+(?:ver\.?|version|ヴァージョン|バージョン)(?=[)）】\]\-–.\s]|$)/gi;
+const ANY_VER = /\b(?:ver\.?|version)\b|ヴァージョン|バージョン/i;
+const STRIP_TRAILING_VER =
+  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
+
+export const isLivePath = (path?: string | null) => !!path && /(?:^|\/)(?:lives?|directos?)\//i.test(path);
+
+function canonicalBaseToken(raw: string): string {
+  const t = raw.toLowerCase().replace(/[^a-z0-9áéíóú]+/g, '');
+  if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged') return 'live';
+  if (t === 'instrumental' || t === 'karaoke' || t === 'offvocal' || t === 'withoutvocal' || t === 'novocal' || t === 'lessvocal' || t === 'inst') {
+    return 'instrumental';
+  }
+  if (t === 'tvsize' || t === 'tvedit' || t === 'tvver') return 'tv';
+  if (t === 'acústico' || t === 'acústica' || t === 'acustico' || t === 'acustica') return 'acoustic';
+  if (t === 'reechoed') return 'reechoed';
+  if (raw === 'オルゴール' || t === 'musicbox' || t === 'orgel') return 'orgel';
+  return t;
+}
+
+function stripVersionSuffix(s: string, namedQualifiers: string[] = []): string {
+  let cur = s.trim();
+  for (const q of namedQualifiers) {
+    const escaped = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (escaped) {
+      cur = cur.replace(new RegExp(`(?:\\s*[-–]\\s*|\\s+)${escaped}\\s+(?:ver\\.?|version|ヴァージョン|バージョン)[-\\.\\s]*$`, 'i'), '').trim();
+    }
+  }
+  for (let i = 0; i < 3; i++) {
+    const next = cur.replace(STRIP_TRAILING_VER, '').trim();
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function extractVersion(title: string, path?: string | null): { version: string; qualifiers: string[] } {
+  const tokens = new Set<string>();
+  const qualifiers: string[] = [];
+  if (isLivePath(path)) tokens.add('live');
+  for (const m of title.matchAll(BASE_VERSION)) {
+    const tok = canonicalBaseToken(m[0]!);
+    if (tok) tokens.add(tok);
+  }
+  for (const m of title.matchAll(NAMED_VER)) {
+    const rawQual = m[1]!.replace(/^[\s\-–]+|[\s\-–]+$/g, '');
+    qualifiers.push(rawQual);
+    const qual = rawQual
+      .replace(BASE_VERSION, ' ')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '');
+    if (qual && qual !== 'the' && qual !== 'a') tokens.add(`ver:${qual}`);
+  }
+  if (!tokens.size && ANY_VER.test(title)) tokens.add('ver');
+  return { version: [...tokens].sort().join('+'), qualifiers };
+}
+
+export const versionOf = (title: string, path?: string | null) => extractVersion(title, path).version;
+
 export const norm = (s: string) =>
   nfc(s)
     .normalize('NFKC')
@@ -56,21 +111,33 @@ export const norm = (s: string) =>
     .replace(/[^\p{L}\p{N}]+/gu, '');
 
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone; with its version. */
-export function titleKeys(title: string): string[] {
-  const version = versionOf(title);
+export function titleKeys(title: string, path?: string | null): string[] {
+  const { version, qualifiers } = extractVersion(title, path);
   const keys = new Set<string>();
-  const whole = norm(title);
+  const withoutParens = title.replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, ' ').trim();
+  const whole = norm(stripVersionSuffix(withoutParens, qualifiers));
   if (whole) keys.add(whole);
-  for (const m of title.matchAll(/[(（]([^)）]+)[)）]/g)) {
-    const inner = m[1]!;
-    VERSION.lastIndex = 0;
-    if (!VERSION.test(inner) && norm(inner)) keys.add(norm(inner));
+  for (const m of title.matchAll(/[(（【\[]([^)）】\]]+)[)）】\]]/g)) {
+    const inner = m[1]!.trim();
+    BASE_VERSION.lastIndex = 0;
+    const stripped = stripVersionSuffix(inner, qualifiers);
+    const pureAsciiVer = /^[\x00-\x7F]+$/.test(inner) && (BASE_VERSION.test(inner) || ANY_VER.test(inner));
+    BASE_VERSION.lastIndex = 0;
+    if (!pureAsciiVer && stripped) {
+      const k = norm(stripped);
+      if (k) keys.add(k);
+    }
   }
-  VERSION.lastIndex = 0;
-  // "春はゆく - haruhayuku": each name alone too.
-  for (const part of title.split(/\s+[-–]\s+/)) {
-    const k = norm(part);
-    if (k.length >= 2) keys.add(k);
+  // "春はゆく - haruhayuku": each name alone too (skipping pure version segments).
+  for (const part of withoutParens.split(/\s+[-–]\s+/)) {
+    BASE_VERSION.lastIndex = 0;
+    const stripped = stripVersionSuffix(part, qualifiers);
+    const pureAsciiVer = /^[\x00-\x7F]+$/.test(part) && (BASE_VERSION.test(part) || ANY_VER.test(part));
+    BASE_VERSION.lastIndex = 0;
+    if (!pureAsciiVer && stripped) {
+      const k = norm(stripped);
+      if (k.length >= 2) keys.add(k);
+    }
   }
   return [...keys].map((k) => `${k}#${version}`);
 }
@@ -208,7 +275,7 @@ export function applyDiscography(root: string, disco: ArtistDiscography, likes: 
   const byKey = new Map<string, Recording[]>();
   for (const r of recordings) {
     for (const y of r.y) byVideo.set(y, r);
-    for (const k of titleKeys(r.t)) byKey.set(k, [...(byKey.get(k) ?? []), r]);
+    for (const k of titleKeys(r.t, r.f)) byKey.set(k, [...(byKey.get(k) ?? []), r]);
   }
 
   let added = 0;
@@ -218,13 +285,14 @@ export function applyDiscography(root: string, disco: ArtistDiscography, likes: 
   for (const release of disco.releases) {
     const type = releaseType(release);
     const year = yearOf(release.subtitle);
+    const liveRelease = /\b(live|en directo|en vivo|tour|concert|unplugged)\b/i.test(release.title);
     release.tracks.forEach((track, i) => {
       if (!track.videoId) return;
       if (track.artists.length && !track.artists.some((a) => mainArtist(firstCredit(a)) === artistKey)) return;
       let recording = byVideo.get(track.videoId);
       if (!recording) {
         const candidates = new Map<string, Recording>();
-        for (const k of titleKeys(track.title)) for (const r of byKey.get(k) ?? []) candidates.set(r.key, r);
+        for (const k of titleKeys(track.title, liveRelease ? 'Lives/' : null)) for (const r of byKey.get(k) ?? []) candidates.set(r.key, r);
         const fits = [...candidates.values()].filter((r) => !r.s || !track.durationSec || Math.abs(r.s - track.durationSec) <= 4);
         if (fits.length !== 1) {
           if (fits.length > 1) unsure++;

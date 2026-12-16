@@ -328,12 +328,19 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
   on('biblioteca:discography-artists', () => discographyArtists(songLinks(), likesStore().list()));
   // BitChord Audio: asked when a song plays, never at start.
   on('biblioteca:releases-of', (videoId) => releasesOf(biblioteca().root, typeof videoId === 'string' ? videoId : ''));
+  const folderAliases = () => {
+    const out: { p: string; target: string }[] = [];
+    for (const e of biblioteca().index.entries.values()) {
+      if (e.kind === 'alias' && e.target) out.push({ p: e.p, target: e.target });
+    }
+    return out;
+  };
   on('biblioteca:discography', (disco) => {
     const result = applyDiscography(biblioteca().root, disco as ArtistDiscography, likesStore().list());
     linksCache = null;
     // BitChord Audio: its albums (folders ↔ releases) and audit, now that its releases are known.
     const d = disco as ArtistDiscography;
-    const { albums, issues } = artistAlbums(d.artist, songs(), d);
+    const { albums, issues } = artistAlbums(d.artist, songs(), d, folderAliases());
     writeAlbums(biblioteca().root, [{ artist: d.artist, albums, issues }]);
     return { ...result, albums: albums.length, issues: issues.length };
   });
@@ -341,9 +348,10 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
   // read so far (an artist not read yet gets its folders as albums).
   on('biblioteca:album-audit', () => {
     const files = songs();
+    const aliases = folderAliases();
     const runs = discographyArtists(songLinks(), likesStore().list())
       .filter((a) => a.liked >= LIKED_FOR_ALBUMS)
-      .map((a) => ({ artist: a.name, ...artistAlbums(a.name, files, cachedDiscography(a.name)) }));
+      .map((a) => ({ artist: a.name, ...artistAlbums(a.name, files, cachedDiscography(a.name), aliases) }));
     const result = writeAlbums(biblioteca().root, runs);
     return { artists: runs.length, ...result };
   });

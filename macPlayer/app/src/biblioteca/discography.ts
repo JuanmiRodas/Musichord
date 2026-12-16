@@ -76,15 +76,27 @@ async function releasesOf(name: string) {
   return { artist: name, artistId, releases };
 }
 
-/** One pass over the artists due; [manual] runs outside the night hours too. Returns the ids added. */
-export async function readDiscographies(manual = false, limit = Infinity): Promise<number> {
+const normArtist = (s: string) =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+
+/** One pass over the artists due (or a single named artist); [manual] runs outside the night hours too. Returns the ids added. */
+export async function readDiscographies(manual = false, limit = Infinity, onlyArtist?: string): Promise<number> {
   if (!api || running) return 0;
   running = true;
   stopRequested = false;
   let total = 0;
   try {
-    // BitChord Audio: the artists with 5 or more liked songs (their whole discography is mapped).
-    const artists = (await api.discographyArtists()).filter((a) => a.liked >= 5 && Date.now() - a.doneAt > AGAIN_AFTER_MS);
+    const target = onlyArtist?.trim() ? normArtist(onlyArtist) : '';
+    // BitChord Audio: the artists with 5 or more liked songs (their whole discography is mapped),
+    // or a single named artist requested for testing/refresh.
+    const all = await api.discographyArtists();
+    const artists = target
+      ? all.filter((a) => normArtist(a.name) === target)
+      : all.filter((a) => a.liked >= 5 && Date.now() - a.doneAt > AGAIN_AFTER_MS);
     let done = 0;
     for (const artist of artists) {
       if (stopRequested || done >= limit || (!manual && !night())) break;
@@ -97,7 +109,7 @@ export async function readDiscographies(manual = false, limit = Infinity): Promi
       done++;
       if (result.added || result.unsure || result.mapped) trackLog.i(`Discography: ${artist.name}: ${result.releases} releases, ${result.mapped ?? 0} recordings mapped, ${result.added} ids added, ${result.unsure} unsure`);
     }
-    if (done) await auditAlbums().catch(() => null);
+    if (done && !target) await auditAlbums().catch(() => null);
   } finally {
     running = false;
   }

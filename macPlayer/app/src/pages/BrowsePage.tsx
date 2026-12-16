@@ -21,14 +21,22 @@ export default function BrowsePage() {
 
   const page = browse.data;
   const title = page.title || 'Browse';
-  const empty = !page.grid.length && !page.tracks.length && !page.shelves.length;
+  const yearOf = (subtitle: string) => {
+    const m = /\b(19|20)\d{2}\b/.exec(subtitle);
+    return m ? Number(m[0]) : -1;
+  };
+  const grid =
+    page.grid.length > 1 && page.grid.every((i) => i.kind === 'album') && page.grid.some((i) => yearOf(i.subtitle) > 0)
+      ? [...page.grid].sort((a, b) => yearOf(b.subtitle) - yearOf(a.subtitle))
+      : page.grid;
+  const empty = !grid.length && !page.tracks.length && !page.shelves.length;
   return (
     <>
       <PageHeader title={title} back />
       {empty && <EmptyState title="Nothing here yet" />}
-      {page.grid.length > 0 && (
-        <ul className={seeAllGrid} data-wide={page.grid.every((i) => i.wide) || undefined}>
-          {page.grid.map((item, i) => (
+      {grid.length > 0 && (
+        <ul className={seeAllGrid} data-wide={grid.every((i) => i.wide) || undefined}>
+          {grid.map((item, i) => (
             <li key={`${item.id}-${i}`}>
               {item.kind === 'artist' ? (
                 <CircleLockup item={item} />
@@ -46,7 +54,7 @@ export default function BrowsePage() {
           <TrackList tracks={page.tracks} variant="playlist" source={{ title, type: 'other', id: browseId }} />
         </div>
       )}
-      {!page.grid.length && <Shelves shelves={page.shelves} />}
+      {!grid.length && <Shelves shelves={page.shelves} />}
     </>
   );
 }

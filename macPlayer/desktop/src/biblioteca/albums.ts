@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomic, firstCredit, norm, releaseType, titleKeys, yearOf, type ArtistDiscography, type YtRelease } from './discography';
+import { atomic, firstCredit, isLivePath, norm, releaseType, titleKeys, yearOf, type ArtistDiscography, type YtRelease } from './discography';
 import { mainArtist } from './likes';
 
 /**
@@ -73,29 +73,46 @@ export interface AuditIssue {
   note: string;
 }
 
+export interface AlbumAlias {
+  p: string;
+  target: string;
+}
+
 const parentOf = (p: string) => p.slice(0, Math.max(0, p.lastIndexOf('/')));
 const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 const fileTitle = (f: AlbumFile) => f.t ?? nameOf(f.p).replace(/\.[^.]+$/, '').replace(/^(\d+-)?\d+\s*[-.]\s*/, '').split(' - ')[0]!;
 const keyMemo = new Map<string, Set<string>>();
-const keysOf = (title: string) => {
-  let keys = keyMemo.get(title);
+const keysOf = (title: string, path?: string | null) => {
+  const memoKey = path ? `${title}\0${isLivePath(path) ? '1' : '0'}` : title;
+  let keys = keyMemo.get(memoKey);
   if (!keys) {
     if (keyMemo.size > 50_000) keyMemo.clear();
-    keys = new Set(titleKeys(title));
-    keyMemo.set(title, keys);
+    keys = new Set(titleKeys(title, path));
+    keyMemo.set(memoKey, keys);
   }
   return keys;
 };
 const meets = (a: Set<string>, b: Set<string>) => [...a].some((k) => b.has(k));
 const near = (a: number | null, b: number | null, slack: number) => !a || !b || Math.abs(a - b) <= slack;
 
-/** The disc a file is on: its tag, else a "2-13 - …" file name. */
-const discOf = (f: AlbumFile) => f.dn ?? Number(/^(\d)-\d+\b/.exec(nameOf(f.p))?.[1] ?? 1);
+function filenameTrack(name: string): { dn: number | null; n: number | null } {
+  const disc = /^(\d)-(\d{1,3})\b/.exec(name);
+  if (disc) return { dn: Number(disc[1]), n: Number(disc[2]) };
+  const tr = /^(\d{1,3})\s*[-.]\s*/.exec(name);
+  return { dn: null, n: tr ? Number(tr[1]) : null };
+}
 
-/** Which of two copies of a song to keep: tagged as the folder's artist, then the better rip. */
-function better(a: AlbumFile, b: AlbumFile, artistKey: string): AlbumFile {
+/** The disc a file is on: its tag, else a "2-13 - …" file name. */
+const discOf = (f: AlbumFile) => f.dn ?? filenameTrack(nameOf(f.p)).dn ?? 1;
+
+/** Which of two copies of a song to keep: tagged as the folder's artist, real file over alias, then the better rip. */
+function better(a: AlbumFile, b: AlbumFile, artistKey: string, realPath?: Map<string, string>): AlbumFile {
   const score = (f: AlbumFile) =>
-    (mainArtist(firstCredit(f.a ?? '')) === artistKey ? 10_000 : 0) + (f.k ?? 0) * 2 + (f.p.endsWith('.m4a') ? 1 : 0) + (f.y.length ? 5 : 0);
+    (mainArtist(firstCredit(f.a ?? '')) === artistKey ? 10_000 : 0) +
+    (realPath && !realPath.has(f.p) ? 50 : 0) +
+    (f.k ?? 0) * 2 +
+    (f.p.endsWith('.m4a') ? 1 : 0) +
+    (f.y.length ? 5 : 0);
   return score(b) > score(a) ? b : a;
 }
 
@@ -103,7 +120,7 @@ function better(a: AlbumFile, b: AlbumFile, artistKey: string): AlbumFile {
 function songsOf(files: AlbumFile[]): AlbumFile[][] {
   const groups: { keys: Set<string>; s: number | null; files: AlbumFile[] }[] = [];
   for (const f of files) {
-    const keys = keysOf(fileTitle(f));
+    const keys = keysOf(fileTitle(f), f.p);
     const g = groups.find((x) => meets(x.keys, keys) && near(x.s, f.s, 6));
     if (g) {
       g.files.push(f);
@@ -116,12 +133,13 @@ function songsOf(files: AlbumFile[]): AlbumFile[][] {
 /** How well a folder's songs fit a release: the share of the folder's songs on its tracklist. */
 function fit(songs: AlbumFile[][], release: YtRelease): { share: number; on: Map<AlbumFile[], number> } {
   const on = new Map<AlbumFile[], number>();
+  const liveRelease = /\b(live|en directo|en vivo|tour|concert|unplugged)\b/i.test(release.title);
   release.tracks.forEach((track, i) => {
-    const keys = keysOf(track.title);
+    const keys = keysOf(track.title, liveRelease ? 'Lives/' : null);
     for (const song of songs) {
       if (on.has(song)) continue;
       const f = song[0]!;
-      if (song.some((x) => x.y.includes(track.videoId)) || (meets(keysOf(fileTitle(f)), keys) && near(f.s, track.durationSec, 4))) {
+      if (song.some((x) => x.y.includes(track.videoId)) || (meets(keysOf(fileTitle(f), f.p), keys) && near(f.s, track.durationSec, 4))) {
         on.set(song, i);
         break;
       }
@@ -141,19 +159,45 @@ const sameName = (a: string, b: string) => {
  * are those in a folder named as the artist (so a song tagged with a member's name is still
  * theirs) or tagged with the artist.
  */
-export function artistAlbums(artist: string, files: AlbumFile[], disco: ArtistDiscography | null): { albums: AlbumEntry[]; issues: AuditIssue[] } {
+export function artistAlbums(
+  artist: string,
+  files: AlbumFile[],
+  disco: ArtistDiscography | null,
+  aliases: AlbumAlias[] = [],
+): { albums: AlbumEntry[]; issues: AuditIssue[] } {
   const key = mainArtist(firstCredit(artist));
   const artistDirs = new Set<string>();
-  for (const f of files) {
-    const parts = parentOf(f.p).split('/');
+  const scanDir = (p: string) => {
+    const parts = parentOf(p).split('/');
     parts.forEach((seg, i) => {
       if (mainArtist(seg) === key) artistDirs.add(parts.slice(0, i + 1).join('/'));
     });
-  }
+  };
+  for (const f of files) scanDir(f.p);
+  for (const a of aliases) scanDir(a.p);
   const inArtistDir = (p: string) => [...artistDirs].some((d) => p.startsWith(`${d}/`));
   const mine = files.filter((f) => inArtistDir(f.p));
   const byFolder = new Map<string, AlbumFile[]>();
   for (const f of mine) byFolder.set(parentOf(f.p), [...(byFolder.get(parentOf(f.p)) ?? []), f]);
+
+  // BitChord Audio: macOS .alias files in album folders (e.g. Walpurgis, Hoshi no Kieta Yoru ni, DAWN)
+  // belong to the folder's tracklist; resolve them to their real audio file so albums stay complete
+  // and always play from the real copy in Biblioteca.
+  const byPath = new Map(files.map((f) => [f.p, f]));
+  const realPath = new Map<string, string>();
+  for (const a of aliases) {
+    if (!inArtistDir(a.p)) continue;
+    const src = byPath.get(a.target);
+    if (!src) continue;
+    const dir = parentOf(a.p);
+    const list = byFolder.get(dir) ?? [];
+    if (list.some((x) => x.p === a.target || realPath.get(x.p) === a.target)) continue;
+    const fn = filenameTrack(nameOf(a.p));
+    realPath.set(a.p, a.target);
+    list.push({ ...src, p: a.p, l: null, yr: null, dn: fn.dn, n: fn.n ?? src.n });
+    byFolder.set(dir, list);
+  }
+  const actual = (f: AlbumFile) => realPath.get(f.p) ?? f.p;
 
   const issues: AuditIssue[] = [];
   const folderSongs = new Map<string, AlbumFile[][]>();
@@ -162,18 +206,18 @@ export function artistAlbums(artist: string, files: AlbumFile[], disco: ArtistDi
     folderSongs.set(dir, songs);
     for (const song of songs) {
       if (song.length < 2) continue;
-      const keep = song.reduce((a, b) => better(a, b, key));
+      const keep = song.reduce((a, b) => better(a, b, key, realPath));
       issues.push({
         kind: 'duplicate-song',
         artist,
         folder: dir,
-        keep: keep.p,
-        files: song.filter((f) => f !== keep).map((f) => f.p),
-        note: `${song.length} copies of ${fileTitle(keep)}: kept ${nameOf(keep.p)} (${keep.k ?? '?'} kbps, ${keep.a ?? '?'})`,
+        keep: actual(keep),
+        files: song.filter((f) => f !== keep).map(actual),
+        note: `${song.length} copies of ${fileTitle(keep)}: kept ${nameOf(actual(keep))} (${keep.k ?? '?'} kbps, ${keep.a ?? '?'})`,
       });
     }
   }
-  const best = (song: AlbumFile[]) => song.reduce((a, b) => better(a, b, key));
+  const best = (song: AlbumFile[]) => song.reduce((a, b) => better(a, b, key, realPath));
   // Every file of the artist, wherever it is (a series folder too), one group per song.
   const allSongs = songsOf([...mine, ...files.filter((f) => !inArtistDir(f.p) && mainArtist(firstCredit(f.a ?? f.aa ?? '')) === key)]);
 
@@ -231,10 +275,10 @@ export function artistAlbums(artist: string, files: AlbumFile[], disco: ArtistDi
   for (const release of releases) {
     const dirs = foldersOf.get(release.id) ?? [];
     const owned = new Map<number, string>();
-    for (const dir of dirs) for (const [song, i] of linked.get(dir)!.on) if (!owned.has(i)) owned.set(i, best(song).p);
+    for (const dir of dirs) for (const [song, i] of linked.get(dir)!.on) if (!owned.has(i)) owned.set(i, actual(best(song)));
     // The tracks none of its folders has are still yours when any file of the artist is that song.
     if (owned.size < release.tracks.length) {
-      for (const [song, i] of fit(allSongs, release).on) if (!owned.has(i)) owned.set(i, best(song).p);
+      for (const [song, i] of fit(allSongs, release).on) if (!owned.has(i)) owned.set(i, actual(best(song)));
     }
     albums.push({
       id: release.id,
@@ -264,7 +308,12 @@ export function artistAlbums(artist: string, files: AlbumFile[], disco: ArtistDi
     const title = mostCommon(list.map((f) => f.l).filter(Boolean) as string[]) ?? nameOf(dir).replace(/^(19|20)\d\d\s*-\s*/, '');
     const tracks = songs
       .map((song) => best(song))
-      .map((f) => ({ d: discOf(f), n: f.n ?? 0, t: fileTitle(f), y: f.y[0] ?? null, s: f.s, f: f.p }))
+      .map((f) => {
+        const fn = filenameTrack(nameOf(f.p));
+        const d = f.dn ?? fn.dn ?? 1;
+        const n = fn.dn !== null ? fn.n! : (f.n ?? fn.n ?? 0);
+        return { d, n, t: fileTitle(f), y: f.y[0] ?? null, s: f.s, f: actual(f) };
+      })
       .sort((a, b) => a.d - b.d || a.n - b.n || a.t.localeCompare(b.t));
     albums.push({
       id: `dir:${dir}`,
@@ -277,7 +326,7 @@ export function artistAlbums(artist: string, files: AlbumFile[], disco: ArtistDi
       tracks,
     });
   }
-  albums.sort((a, b) => (a.year ?? 9999) - (b.year ?? 9999) || a.title.localeCompare(b.title));
+  albums.sort((a, b) => (b.year ?? 0) - (a.year ?? 0) || a.title.localeCompare(b.title));
   return { albums, issues };
 }
 

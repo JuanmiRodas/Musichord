@@ -47,4 +47,68 @@ describe('artistAlbums', () => {
     expect(issues.find((i) => i.kind === 'duplicate-folder')?.files).toHaveLength(2);
     expect(albums.filter((a) => a.id.startsWith('dir:'))).toEqual([]);
   });
+
+  it('resolves macOS aliases to their real audio files, keeps disc/track from filename, and separates versions and live tracks', () => {
+    const A = 'Aimer';
+    const aimerFiles = [
+      file(`${A}/Singles/2019 - Torches/01 - Torches - Aimer - Torches - 2019.m4a`, 'Torches', 'Aimer', 295, 320, 'Torches', 1),
+      file(`${A}/Singles/2019 - Torches/04 - Black Bird (Aimer 'soleil et pluie' Asia Tour in Shanghai) - Aimer - Torches - 2019.m4a`, "Black Bird (Aimer 'soleil et pluie' Asia Tour in Shanghai)", 'Aimer', 250, 320, 'Torches', 4),
+      file(`${A}/Singles/2020 - Haru wa Yuku marie/01 - haruhayuku (春はゆく) - Aimer.m4a`, 'haruhayuku (春はゆく)', 'Aimer', 303, 320, 'Haru wa Yuku marie', 1),
+      file(`${A}/Singles/2020 - Haru wa Yuku marie/02 - marie - Aimer.m4a`, 'marie', 'Aimer', 306, 320, 'Haru wa Yuku marie', 2),
+      file(`${A}/Singles/2020 - Hana no Uta/05 - 春はゆく the late spring ver - Aimer.m4a`, 'Haru wa Yuku the late spring ver (春はゆく the late spring ver)', 'Aimer', 334, 320, 'Hana no Uta', 5),
+      file(`${A}/2021 - Walpurgis/02 - STAND-ALONE - Aimer.m4a`, 'STAND-ALONE', 'Aimer', 286, 320, 'Walpurgis', 2),
+      file(`${A}/2022 - Hoshi no Kieta Yoru ni/2-02 - Trill -starless night ver.- (トリル -starless night ver.-) - Aimer.m4a`, 'Trill -starless night ver.- (トリル -starless night ver.-)', 'Aimer', 331, 320, 'Hoshi no Kieta Yoru ni', 2),
+      file(`${A}/2022 - Hoshi no Kieta Yoru ni/2-03 - grace note - Aimer.m4a`, 'grace note', 'Aimer', 301, 320, 'Hoshi no Kieta Yoru ni', 1),
+      file(`${A}/Lives/Black Bird.m4a`, 'Black Bird', 'Aimer', 250, 320, 'Live', 1),
+    ];
+    const aliases = [
+      { p: `${A}/2021 - Walpurgis/08 - Torches.alias`, target: `${A}/Singles/2019 - Torches/01 - Torches - Aimer - Torches - 2019.m4a` },
+      { p: `${A}/2021 - Walpurgis/09 - marie.alias`, target: `${A}/Singles/2020 - Haru wa Yuku marie/02 - marie - Aimer.m4a` },
+      { p: `${A}/2021 - Walpurgis/13 - Haru wa Yuku.alias`, target: `${A}/Singles/2020 - Haru wa Yuku marie/01 - haruhayuku (春はゆく) - Aimer.m4a` },
+      { p: `${A}/2022 - Hoshi no Kieta Yoru ni/1-09 - Blind to you.alias`, target: `${A}/Singles/2019 - Torches/01 - Torches - Aimer - Torches - 2019.m4a` },
+    ];
+    const aimerDisco = {
+      artist: 'Aimer',
+      artistId: null,
+      releases: [
+        {
+          id: 'MPREb_walp',
+          title: 'Walpurgis',
+          subtitle: 'Album • 2021',
+          thumbnail: 'walp.jpg',
+          tracks: [
+            track('w2', 'STAND-ALONE', 286),
+            track('w8', 'Torches', 295),
+            track('w9', 'marie', 307),
+            track('w13', '春はゆく - haruhayuku', 305),
+            track('w14', 'Black Bird', 250),
+          ],
+        },
+        {
+          id: 'MPREb_hana',
+          title: 'Hana no Uta',
+          subtitle: 'Single • 2020',
+          thumbnail: null,
+          tracks: [track('h5', 'Haru wa Yuku -the late spring ver.-', 334)],
+        },
+      ],
+    };
+    const res = artistAlbums('Aimer', aimerFiles, aimerDisco, aliases);
+    const walp = res.albums.find((a) => a.id === 'MPREb_walp')!;
+    expect(walp.folders).toEqual([`${A}/2021 - Walpurgis`]);
+    expect(walp.tracks.find((t) => t.y === 'w8')?.f).toBe(`${A}/Singles/2019 - Torches/01 - Torches - Aimer - Torches - 2019.m4a`);
+    expect(walp.tracks.find((t) => t.y === 'w9')?.f).toBe(`${A}/Singles/2020 - Haru wa Yuku marie/02 - marie - Aimer.m4a`);
+    expect(walp.tracks.find((t) => t.y === 'w13')?.f).toBe(`${A}/Singles/2020 - Haru wa Yuku marie/01 - haruhayuku (春はゆく) - Aimer.m4a`);
+    // Live recordings (Asia Tour / Lives folder) never match the studio Black Bird track.
+    expect(walp.tracks.find((t) => t.y === 'w14')?.f).toBeNull();
+    // "the late spring ver" without dot matches "-the late spring ver.-" on YouTube Music.
+    const hana = res.albums.find((a) => a.id === 'MPREb_hana')!;
+    expect(hana.tracks[0]?.f).toBe(`${A}/Singles/2020 - Hana no Uta/05 - 春はゆく the late spring ver - Aimer.m4a`);
+    // Folder-only album keeps disc & track from filename ("2-03") and resolves alias paths.
+    const hoshi = res.albums.find((a) => a.id === `dir:${A}/2022 - Hoshi no Kieta Yoru ni`)!;
+    expect(hoshi.tracks.find((t) => t.t === 'grace note')).toMatchObject({ d: 2, n: 3 });
+    expect(hoshi.tracks.find((t) => t.d === 1 && t.n === 9)?.f).toBe(`${A}/Singles/2019 - Torches/01 - Torches - Aimer - Torches - 2019.m4a`);
+    // Newest album first.
+    expect(res.albums[0]!.year).toBe(2022);
+  });
 });

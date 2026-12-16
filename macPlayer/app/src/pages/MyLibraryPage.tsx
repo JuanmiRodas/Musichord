@@ -605,7 +605,14 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
       if (!videoId) return null;
       const linked = await fetchTrackLinks(videoId);
       const id = linked?.album?.id;
-      return id ? fetchAlbum(id) : null;
+      if (!id) return null;
+      const fetched = await fetchAlbum(id);
+      if (!fetched) return null;
+      // BitChord Audio: never substitute a different album (e.g. a single's song resolving to the full album DAWN instead of Brave Shine).
+      const a = norm(fetched.title);
+      const b = norm(group.title);
+      if (!a || !b || (a !== b && !a.includes(b) && !b.includes(a))) return null;
+      return fetched;
     },
   });
   const artist = norm(group.artist);
@@ -619,13 +626,15 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
 
   if (mappedAlbum.isLoading || album.isLoading) return <p className="px-1.5 py-2 type-callout text-secondary">Looking for the whole album…</p>;
 
-  const source: { videoId: string; title: string; durationSec: number | null; index: number; artists: string; f: string | null; thumbnail: string | null }[] = mappedAlbum.data
-    ? mappedAlbum.data.tracks.map((t) => ({ videoId: t.y ?? '', title: t.t, durationSec: t.s, index: t.n, artists: group.artist, f: t.f, thumbnail: mappedAlbum.data!.thumbnail }))
+  const liveGroup = /\b(live|en directo|en vivo|tour|concert|unplugged)\b/i.test(group.title) ? 'Lives/' : null;
+  const source: { videoId: string; title: string; durationSec: number | null; index: number; disc: number; artists: string; f: string | null; thumbnail: string | null }[] = mappedAlbum.data
+    ? mappedAlbum.data.tracks.map((t) => ({ videoId: t.y ?? '', title: t.t, durationSec: t.s, index: t.n, disc: t.d || 1, artists: group.artist, f: t.f, thumbnail: mappedAlbum.data!.thumbnail }))
     : (album.data?.tracks ?? []).map((t, i) => ({
         videoId: t.videoId,
         title: t.title,
         durationSec: t.durationSec,
         index: t.index ?? i + 1,
+        disc: 1,
         artists: t.artists.map((a) => a.name).join(', ') || group.artist,
         f: null,
         thumbnail: t.thumbnail ?? album.data?.thumbnail ?? null,
@@ -633,17 +642,17 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
   const ownOf = (videoId: string, title: string, length: number | null, f: string | null): LibSong | null =>
     (f ? byP.get(f) : undefined) ??
     artistSongs.find((s) => videoId && s.y.includes(videoId)) ??
-    owned.find((s) => sameRecording(s.t ?? '', s.s, title, length)) ??
-    artistSongs.find((s) => sameRecording(s.t ?? '', s.s, title, length)) ??
+    owned.find((s) => sameRecording(s.t ?? '', s.s, title, length, s.p, liveGroup)) ??
+    artistSongs.find((s) => sameRecording(s.t ?? '', s.s, title, length, s.p, liveGroup)) ??
     null;
   const likeOf = (videoId: string | null, title: string, length: number | null, own: LibSong | null): Like | undefined =>
     allLikes.find(
       (l) =>
         (videoId && l.y?.includes(videoId)) ||
         (own && (l.f === own.p || l.y?.some((y) => own.y.includes(y)))) ||
-        (!!l.t && norm(primaryArtist(l.a ?? '')) === artist && sameRecording(l.t, l.s ?? null, title, length)),
+        (!!l.t && norm(primaryArtist(l.a ?? '')) === artist && sameRecording(l.t, l.s ?? null, title, length, l.f, own?.p ?? liveGroup)),
     );
-  type Line = { track: Track; own: LibSong | null; liked: boolean; like?: Like; artist: string; index: number; y: string | null };
+  type Line = { track: Track; own: LibSong | null; liked: boolean; like?: Like; artist: string; index: number; disc: number; y: string | null };
   const lines: Line[] = [];
   const usedOwn = new Set<string>();
   for (const t of source) {
@@ -660,20 +669,22 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
       like,
       artist: t.artists,
       index: t.index,
+      disc: t.disc,
       y: t.videoId || null,
     });
   }
   // Your files of this album that aren't on the release's list.
   for (const s of owned) {
-    if (usedOwn.has(s.p) || lines.some((l) => sameRecording(l.track.title, l.track.durationSec, s.t ?? '', s.s))) continue;
+    if (usedOwn.has(s.p) || lines.some((l) => sameRecording(l.track.title, l.track.durationSec, s.t ?? '', s.s, l.own?.p ?? liveGroup, s.p))) continue;
     const like = likeOf(s.y[0] ?? null, s.t ?? '', s.s, s);
-    lines.push({ track: libTrack(s.p, songTags(s)), own: s, liked: !!like, like, artist: s.a ?? group.artist, index: s.n ?? lines.length + 1, y: s.y[0] ?? null });
+    lines.push({ track: libTrack(s.p, songTags(s)), own: s, liked: !!like, like, artist: s.a ?? group.artist, index: s.n ?? lines.length + 1, disc: s.dn ?? 1, y: s.y[0] ?? null });
   }
   // Liked songs that matched nothing above stay visible too.
   for (const r of group.rows) {
     if (lines.some((l) => l.liked && l.like?.key === r.like.key)) continue;
-    lines.push({ track: trackOf(r, null), own: r.own, liked: true, like: r.like, artist: r.artist, index: r.track ?? lines.length + 1, y: r.videoId });
+    lines.push({ track: trackOf(r, null), own: r.own, liked: true, like: r.like, artist: r.artist, index: r.track ?? lines.length + 1, disc: r.disc ?? 1, y: r.videoId });
   }
+  lines.sort((a, b) => a.disc - b.disc || a.index - b.index);
   const tracks = lines.map((l) => l.track);
   return (
     <>

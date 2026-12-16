@@ -78,6 +78,17 @@ function pickLatestRelease(shelves: Shelf[]): MusicItem | null {
   return best;
 }
 
+/** BitChord Audio: sort release shelves newest-first while keeping non-dated shelves untouched. */
+function sortShelvesNewestFirst(shelves: Shelf[]): Shelf[] {
+  return shelves.map((shelf) => {
+    const albums = shelf.items.filter((item) => item.kind === 'album');
+    if (albums.length < 2 || albums.length !== shelf.items.length) return shelf;
+    if (!albums.some((item) => parseReleaseYear(item.subtitle) > 0)) return shelf;
+    const items = [...shelf.items].sort((a, b) => parseReleaseYear(b.subtitle) - parseReleaseYear(a.subtitle));
+    return { ...shelf, items };
+  });
+}
+
 function extractSongCount(meta: string | undefined, trackCount: number | undefined): string | null {
   const match = meta?.match(/\b(\d+)\s+songs?\b/i);
   if (match) {
@@ -630,7 +641,7 @@ export default function ArtistPage() {
         </>
       )}
 
-      <Shelves shelves={data.shelves} />
+      <Shelves shelves={sortShelvesNewestFirst(data.shelves)} />
 
       {(data.description || aboutSignature) && (
         <section

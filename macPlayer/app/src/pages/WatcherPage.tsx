@@ -188,20 +188,33 @@ function AlbumAuditButton() {
 
 function DiscographyButton() {
   const [state, setState] = useState<string | null>(null);
+  const [artist, setArtist] = useState('');
   return (
-    <Pill
-      active={discographyRunning()}
-      onClick={() => {
-        if (discographyRunning()) {
-          stopDiscographies();
-          setState('Stopping…');
-          return;
-        }
-        setState('Reading YouTube Music releases…');
-        void readDiscographies(true).then((added) => setState(`Done: ${added} more YouTube ids linked to your files`));
-      }}
-    >
-      {state ?? 'Read YouTube Music releases now'}
-    </Pill>
+    <span className="inline-flex items-center gap-1.5">
+      <input
+        type="text"
+        value={artist}
+        onChange={(e) => setArtist(e.target.value)}
+        placeholder="Artist (or blank = all)"
+        className="h-7 w-44 rounded-full bg-quaternary px-3 type-body-reduced text-primary placeholder:text-tertiary"
+      />
+      <Pill
+        active={discographyRunning()}
+        onClick={() => {
+          if (discographyRunning()) {
+            stopDiscographies();
+            setState('Stopping…');
+            return;
+          }
+          const target = artist.trim();
+          setState(target ? `Reading ${target}…` : 'Reading YouTube Music releases…');
+          void readDiscographies(true, Infinity, target || undefined).then((added) =>
+            setState(target ? `Done (${target}): ${added} ids linked` : `Done: ${added} more YouTube ids linked to your files`),
+          );
+        }}
+      >
+        {state ?? 'Read YouTube Music releases now'}
+      </Pill>
+    </span>
   );
 }

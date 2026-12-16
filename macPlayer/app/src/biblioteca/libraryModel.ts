@@ -64,29 +64,99 @@ export function primaryArtist(name: string): string {
 }
 const artistKey = (name: string) => norm(primaryArtist(name)) || norm(name);
 
-const VERSION = /\b(cover|live|en directo|en vivo|remix|acoustic|ac[uú]stic[oa]|instrumental|karaoke|symphonic|orchestra|off vocal|tv size|tv ver|demo|remaster(?:ed)?\s*\d*)\b|ver\.|version|ヴァージョン|バージョン/gi;
-/** What tells two recordings apart in a title: "(Live)", "(Cover)", "Symphonic ver."… */
-const versionOf = (title: string) => (title.match(VERSION) ?? []).map((v) => v.toLowerCase().replace(/\s+/g, '')).sort().join('+');
+const BASE_VERSION =
+  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|inst\.?|music\s*box|orgel|remaster(?:ed)?\s*\d*)\b|オルゴール/gi;
+const NAMED_VER =
+  /(?:[(（【\[]|[-–]\s*|(?<=[^\x00-\x7F])\s+)([a-z0-9.'’\-\s]{1,40}?)\s+(?:ver\.?|version|ヴァージョン|バージョン)(?=[)）】\]\-–.\s]|$)/gi;
+const ANY_VER = /\b(?:ver\.?|version)\b|ヴァージョン|バージョン/i;
+const STRIP_TRAILING_VER =
+  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
+
+export const isLivePath = (path?: string | null) => !!path && /(?:^|\/)(?:lives?|directos?)\//i.test(path);
+
+function canonicalBaseToken(raw: string): string {
+  const t = raw.toLowerCase().replace(/[^a-z0-9áéíóú]+/g, '');
+  if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged') return 'live';
+  if (t === 'instrumental' || t === 'karaoke' || t === 'offvocal' || t === 'withoutvocal' || t === 'novocal' || t === 'lessvocal' || t === 'inst') {
+    return 'instrumental';
+  }
+  if (t === 'tvsize' || t === 'tvedit' || t === 'tvver') return 'tv';
+  if (t === 'acústico' || t === 'acústica' || t === 'acustico' || t === 'acustica') return 'acoustic';
+  if (t === 'reechoed') return 'reechoed';
+  if (raw === 'オルゴール' || t === 'musicbox' || t === 'orgel') return 'orgel';
+  return t;
+}
+
+function stripVersionSuffix(s: string, namedQualifiers: string[] = []): string {
+  let cur = s.trim();
+  for (const q of namedQualifiers) {
+    const escaped = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    if (escaped) {
+      cur = cur.replace(new RegExp(`(?:\\s*[-–]\\s*|\\s+)${escaped}\\s+(?:ver\\.?|version|ヴァージョン|バージョン)[-\\.\\s]*$`, 'i'), '').trim();
+    }
+  }
+  for (let i = 0; i < 3; i++) {
+    const next = cur.replace(STRIP_TRAILING_VER, '').trim();
+    if (!next || next === cur) break;
+    cur = next;
+  }
+  return cur;
+}
+
+function extractVersion(title: string, path?: string | null): { version: string; qualifiers: string[] } {
+  const tokens = new Set<string>();
+  const qualifiers: string[] = [];
+  if (isLivePath(path)) tokens.add('live');
+  for (const m of title.matchAll(BASE_VERSION)) {
+    const tok = canonicalBaseToken(m[0]!);
+    if (tok) tokens.add(tok);
+  }
+  for (const m of title.matchAll(NAMED_VER)) {
+    const rawQual = m[1]!.replace(/^[\s\-–]+|[\s\-–]+$/g, '');
+    qualifiers.push(rawQual);
+    const qual = rawQual
+      .replace(BASE_VERSION, ' ')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '');
+    if (qual && qual !== 'the' && qual !== 'a') tokens.add(`ver:${qual}`);
+  }
+  if (!tokens.size && ANY_VER.test(title)) tokens.add('ver');
+  return { version: [...tokens].sort().join('+'), qualifiers };
+}
 
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone. */
-export function titleKeys(title: string): string[] {
-  const version = versionOf(title);
+export function titleKeys(title: string, path?: string | null): string[] {
+  const { version, qualifiers } = extractVersion(title, path);
   const keys = new Set<string>();
-  const whole = norm(title);
+  const withoutParens = title.replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, ' ').trim();
+  const whole = norm(stripVersionSuffix(withoutParens, qualifiers));
   if (whole) keys.add(whole);
-  for (const m of title.matchAll(/[(（【[]([^)）】\]]+)[)）】\]]/g)) {
-    const inner = norm(m[1]!);
-    if (inner && !VERSION.test(m[1]!)) keys.add(inner);
-    VERSION.lastIndex = 0;
+  for (const m of title.matchAll(/[(（【\[]([^)）】\]]+)[)）】\]]/g)) {
+    const inner = m[1]!.trim();
+    BASE_VERSION.lastIndex = 0;
+    const stripped = stripVersionSuffix(inner, qualifiers);
+    const pureAsciiVer = /^[\x00-\x7F]+$/.test(inner) && (BASE_VERSION.test(inner) || ANY_VER.test(inner));
+    BASE_VERSION.lastIndex = 0;
+    if (!pureAsciiVer && stripped) {
+      const k = norm(stripped);
+      if (k) keys.add(k);
+    }
   }
-  for (const part of title.split(/\s+[-–]\s+/)) {
-    const k = norm(part);
-    if (k.length >= 2) keys.add(k);
+  for (const part of withoutParens.split(/\s+[-–]\s+/)) {
+    BASE_VERSION.lastIndex = 0;
+    const stripped = stripVersionSuffix(part, qualifiers);
+    const pureAsciiVer = /^[\x00-\x7F]+$/.test(part) && (BASE_VERSION.test(part) || ANY_VER.test(part));
+    BASE_VERSION.lastIndex = 0;
+    if (!pureAsciiVer && stripped) {
+      const k = norm(stripped);
+      if (k.length >= 2) keys.add(k);
+    }
   }
   return [...keys].map((k) => `${k}#${version}`);
 }
 
-const COMPILATION = /\b(best|greatest|hits|collection|selection|singles|anthology|complete|essential|memorial|golden|recopilatorio|grandes [eé]xitos|the very)\b|ベスト|コレクション|セレクション|シングルズ/i;
+const COMPILATION = /\b(best|greatest|hits|collection|selection|singles|anthology|complete|essential|memorial|golden|request|anniversary|recopilatorio|grandes [eé]xitos|the very)\b|ベスト|コレクション|セレクション|シングルズ/i;
+const LIVE_ALBUM = /\b(live|en directo|en vivo|tour|concert|unplugged)\b/i;
 const isVarious = (name: string | null | undefined) => !!name && /^(varios artistas|various artists|v\.?a\.?)\b/i.test(name);
 
 interface Release {
@@ -95,6 +165,8 @@ interface Release {
   year: number | null;
   size: number;
   compilation: boolean;
+  live: boolean;
+  mainAlbum: boolean;
   /** Title key → the file of that song in this release (null: on the release, but your file is elsewhere or none). */
   tracks: Map<string, LibSong | null>;
   /** Track lengths by title key (mapped albums), so another recording of the same title isn't taken for it. */
@@ -118,12 +190,16 @@ function releasesByArtist(songs: LibSong[]): Map<string, Map<string, Release>> {
     out.set(artist, byAlbum);
     let release = byAlbum.get(key);
     if (!release) {
-      release = { key, title: s.l, year: s.yr, size: 0, compilation: COMPILATION.test(s.l), tracks: new Map() };
+      const compilation = COMPILATION.test(s.l);
+      const live = isLivePath(s.p) || LIVE_ALBUM.test(s.l);
+      release = { key, title: s.l, year: s.yr, size: 0, compilation, live, mainAlbum: false, tracks: new Map() };
       byAlbum.set(key, release);
     }
+    if (isLivePath(s.p)) release.live = true;
     release.size++;
+    release.mainAlbum = !release.compilation && !release.live && release.size >= 7;
     if (s.yr && (!release.year || s.yr < release.year)) release.year = s.yr;
-    for (const k of titleKeys(s.t ?? '')) if (!release.tracks.has(k)) release.tracks.set(k, s);
+    for (const k of titleKeys(s.t ?? '', s.p)) if (!release.tracks.has(k)) release.tracks.set(k, s);
   }
   return out;
 }
@@ -157,13 +233,13 @@ export function rowsOf(likes: Like[], songs: LibSong[], extra: Record<string, Li
   });
 }
 
-const moveTo = (r: Row, release: Release, file: LibSong | null, track: number | null = null): Row => ({
+const moveTo = (r: Row, release: Release, file: LibSong | null, track: number | null = null, disc: number | null = null): Row => ({
   ...r,
   own: r.own ?? file,
   album: release.title,
   year: release.id ? (release.year ?? file?.yr ?? r.year) : (file?.yr ?? release.year ?? r.year),
   track: track ?? file?.n ?? r.track,
-  disc: track !== null ? 1 : (file?.dn ?? r.disc),
+  disc: disc ?? file?.dn ?? r.disc,
   genre: r.genre ?? file?.g ?? null,
   release: file ?? r.release,
   albumId: release.id ?? null,
@@ -171,9 +247,16 @@ const moveTo = (r: Row, release: Release, file: LibSong | null, track: number | 
 });
 
 /** BitChord Audio: the same recording: a shared title key (same version: live, remix… never mix) and lengths within 4 s. */
-export function sameRecording(titleA: string, lengthA: number | null, titleB: string, lengthB: number | null): boolean {
-  const keys = new Set(titleKeys(titleA));
-  if (!titleKeys(titleB).some((k) => keys.has(k))) return false;
+export function sameRecording(
+  titleA: string,
+  lengthA: number | null,
+  titleB: string,
+  lengthB: number | null,
+  pathA?: string | null,
+  pathB?: string | null,
+): boolean {
+  const keys = new Set(titleKeys(titleA, pathA));
+  if (!titleKeys(titleB, pathB).some((k) => keys.has(k))) return false;
   return !lengthA || !lengthB || Math.abs(lengthA - lengthB) <= 4;
 }
 
@@ -188,25 +271,32 @@ function mappedReleases(albums: MappedAlbum[], songs: LibSong[]): Map<string, Ma
     const tracks = new Map<string, LibSong | null>();
     const lengths = new Map<string, number | null>();
     const numbers = new Map<string, number>();
+    const discs = new Map<string, number>();
+    const live = a.folders.some((d) => isLivePath(`${d}/`)) || LIVE_ALBUM.test(a.title);
+    const compilation = a.type === 'compilation' || COMPILATION.test(a.title);
     for (const t of a.tracks) {
-      for (const k of titleKeys(t.t)) {
+      for (const k of titleKeys(t.t, live ? 'Lives/' : null)) {
         if (tracks.has(k)) continue;
         tracks.set(k, (t.f ? byP.get(t.f) : null) ?? null);
         lengths.set(k, t.s);
         numbers.set(k, t.n);
+        discs.set(k, t.d);
       }
     }
-    const release: Release & { numbers: Map<string, number> } = {
+    const release: Release & { numbers: Map<string, number>; discs: Map<string, number> } = {
       key: norm(a.title),
       title: a.title,
       year: a.year,
       size: a.tracks.length,
-      compilation: a.type === 'compilation' || COMPILATION.test(a.title),
+      compilation,
+      live,
+      mainAlbum: !compilation && !live && (a.type === 'album' || a.tracks.length >= 7),
       tracks,
       lengths,
-      ...(a.id.startsWith('dir:') ? {} : { id: a.id }),
+      id: a.id,
       cover: a.thumbnail,
       numbers,
+      discs,
     };
     // A mapped album replaces the one the tags describe: its tracklist is the whole release.
     byAlbum.set(release.key, release);
@@ -238,16 +328,16 @@ export function consolidate(rows: Row[], songs: LibSong[], mapped: MappedAlbum[]
   for (const [artist, indexes] of byArtist) {
     const mine = releases.get(artist);
     if (!mine) continue;
-    const keysOf = new Map(indexes.map((i) => [i, titleKeys(rows[i]!.title)]));
+    const keysOf = new Map(indexes.map((i) => [i, titleKeys(rows[i]!.title, rows[i]!.own?.p)]));
     /** Whether row [i] is on [release]: {file} (your copy there, or null), else undefined. */
-    const fileIn = (release: Release, i: number): { file: LibSong | null; n: number | null } | undefined => {
+    const fileIn = (release: Release, i: number): { file: LibSong | null; n: number | null; d: number | null } | undefined => {
       for (const k of keysOf.get(i)!) {
         if (!release.tracks.has(k)) continue;
         const len = release.lengths?.get(k) ?? null;
         const own = rows[i]!.own?.s ?? rows[i]!.duration;
         if (len && own && Math.abs(len - own) > 4) continue;
-        const n = (release as Release & { numbers?: Map<string, number> }).numbers?.get(k) ?? null;
-        return { file: release.tracks.get(k) ?? null, n };
+        const typed = release as Release & { numbers?: Map<string, number>; discs?: Map<string, number> };
+        return { file: release.tracks.get(k) ?? null, n: typed.numbers?.get(k) ?? null, d: typed.discs?.get(k) ?? null };
       }
       return undefined;
     };
@@ -262,8 +352,8 @@ export function consolidate(rows: Row[], songs: LibSong[], mapped: MappedAlbum[]
             !best ||
             covered.length > best.covered.length ||
             (covered.length === best.covered.length &&
-              (sizeClass(release.size) > sizeClass(best.release.size) ||
-                (sizeClass(release.size) === sizeClass(best.release.size) && (release.year ?? 9999) < (best.release.year ?? 9999))))
+              (release.size > best.release.size ||
+                (release.size === best.release.size && (release.year ?? 0) > (best.release.year ?? 0))))
           ) {
             best = { release, covered };
           }
@@ -271,18 +361,22 @@ export function consolidate(rows: Row[], songs: LibSong[], mapped: MappedAlbum[]
         if (!best) return;
         for (const i of best.covered) {
           const hit = fileIn(best.release, i)!;
-          out[i] = moveTo(rows[i]!, best.release, hit.file, hit.n);
+          out[i] = moveTo(rows[i]!, best.release, hit.file, hit.n, hit.d);
           left.delete(i);
         }
       }
     };
     const all = [...mine.values()];
-    // 1. Albums and LPs (not compilations): any song of theirs goes there.
-    pass(all.filter((r) => !r.compilation && sizeClass(r.size) > 0), 1);
+    // 1. Main studio albums: nest as many liked songs as possible, prioritizing main albums over compilations and singles.
+    pass(all.filter((r) => !r.compilation && !r.live && r.mainAlbum), 1);
     // 2. Compilations, for two or more songs still loose.
-    pass(all.filter((r) => r.compilation), 2);
-    // 3. What's left stays on its own release; a song found in one of your singles is shown with it.
-    pass(all.filter((r) => !r.compilation && sizeClass(r.size) === 0), 2);
+    pass(all.filter((r) => r.compilation && !r.live), 2);
+    // 3. EPs / mini-albums (4–6 tracks) not already covered by a main album.
+    pass(all.filter((r) => !r.compilation && !r.live && !r.mainAlbum && sizeClass(r.size) > 0), 1);
+    // 4. Singles, when 2+ liked songs belong to the same single.
+    pass(all.filter((r) => !r.compilation && !r.live && sizeClass(r.size) === 0), 2);
+    // 5. Live albums for live recordings.
+    pass(all.filter((r) => r.live), 1);
   }
   return out;
 }
@@ -297,7 +391,7 @@ export function seriesReleases(rows: Row[], songs: LibSong[]): Row[] {
   for (const s of songs) {
     if (!s.t || !s.l) continue;
     const a = artistKey(s.a ?? s.aa ?? '');
-    for (const k of titleKeys(s.t)) index.set(`${a}|${k}`, [...(index.get(`${a}|${k}`) ?? []), s]);
+    for (const k of titleKeys(s.t, s.p)) index.set(`${a}|${k}`, [...(index.get(`${a}|${k}`) ?? []), s]);
   }
   return rows.map((r) => {
     if (!r.series) return r;
@@ -308,7 +402,7 @@ export function seriesReleases(rows: Row[], songs: LibSong[]): Row[] {
     if (r.own && !inSection(r.own)) return r;
     const a = artistKey(r.artist);
     const found = new Map<string, LibSong>();
-    for (const k of titleKeys(r.title)) for (const s of index.get(`${a}|${k}`) ?? []) if (!inSection(s)) found.set(s.p, s);
+    for (const k of titleKeys(r.title, r.own?.p)) for (const s of index.get(`${a}|${k}`) ?? []) if (!inSection(s)) found.set(s.p, s);
     const first = [...found.values()].sort((x, y) => (x.yr ?? 9999) - (y.yr ?? 9999) || x.p.split('/').length - y.p.split('/').length)[0];
     if (!first) return r;
     return { ...r, album: first.l!, year: first.yr ?? r.year, release: first, own: r.own ?? first };
@@ -376,7 +470,7 @@ export function groupsOf(rows: Row[], sortBy: SortBy): Group[] {
     if (sortBy === 'album') return cmp(a.title, b.title);
     if (sortBy === 'year') return (b.year ?? 0) - (a.year ?? 0) || cmp(a.artist, b.artist);
     if (sortBy === 'added') return newest(b) - newest(a);
-    return cmp(a.artist, b.artist) || (a.year ?? 9999) - (b.year ?? 9999) || cmp(a.title, b.title);
+    return cmp(a.artist, b.artist) || (b.year ?? 0) - (a.year ?? 0) || cmp(a.title, b.title);
   });
   return groups;
 }

@@ -69,4 +69,55 @@ describe('Library model', () => {
     // Another version is another recording.
     expect(byTitle['Hana no Uta / I beg you / Haru wa Yuku']).toEqual(['Haru wa Yuku the late spring ver.']);
   });
+
+  it('prioritizes main studio albums over compilations and singles, and orders newest first', () => {
+    const songs = [
+      song('Aimer/Singles/Torches.m4a', 'Torches', 'Aimer', 'Torches', { n: 1, s: 295, yr: 2019 }),
+      song('Aimer/Singles/BraveShine.m4a', 'Brave Shine', 'Aimer', 'Brave Shine', { n: 1, s: 232, yr: 2015 }),
+      song('Aimer/Singles/Dareka.m4a', 'Dare ka, Umi wo', 'Aimer', 'Dareka, Umi wo. EP', { n: 1, s: 294, yr: 2014 }),
+      song('Aimer/Singles/Kimiwo.m4a', 'Kimi wo Matsu', 'Aimer', 'DAWN', { n: 3, s: 268, yr: 2015 }),
+      song('Aimer/Singles/Rei.m4a', 'RE:I AM', 'Aimer', 'RE:I AM', { n: 1, s: 344, yr: 2013 }),
+    ];
+    const t = (n: number, title: string, s: number, f: string | null = null) => ({ d: 1, n, t: title, y: `v${n}`, s, f });
+    const dawn: MappedAlbum = {
+      id: 'MPREb_dawn',
+      artist: 'Aimer',
+      title: 'DAWN',
+      type: 'album',
+      year: 2015,
+      thumbnail: null,
+      folders: ['Aimer/2015 - DAWN'],
+      tracks: [t(1, 'MOON RIVER -prologue', 120), t(3, 'Kimi wo Matsu', 268, 'Aimer/Singles/Kimiwo.m4a'), t(8, 'Dare ka, Umi wo', 294), t(10, 'Brave Shine', 232, 'Aimer/Singles/BraveShine.m4a'), t(12, 'DAWN', 310), t(13, 'MOON RIVER', 119), t(2, 'Believe Be:leave', 323)],
+    };
+    const best: MappedAlbum = {
+      id: 'MPREb_noir',
+      artist: 'Aimer',
+      title: 'BEST SELECTION "noir"',
+      type: 'compilation',
+      year: 2017,
+      thumbnail: null,
+      folders: ['Aimer/2017 - BEST SELECTION noir'],
+      tracks: [t(1, 'Brave Shine', 232), t(2, 'Dare ka, Umi wo', 294), t(3, 'RE:I AM', 344), t(4, 'Torches', 295)],
+    };
+    const walpurgis: MappedAlbum = {
+      id: 'dir:Aimer/2021 - Walpurgis',
+      artist: 'Aimer',
+      title: 'Walpurgis',
+      type: 'album',
+      year: 2021,
+      thumbnail: null,
+      folders: ['Aimer/2021 - Walpurgis'],
+      tracks: Array.from({ length: 14 }, (_, i) => (i === 7 ? t(8, 'Torches', 295, 'Aimer/Singles/Torches.m4a') : t(i + 1, `Track ${i + 1}`, 240))),
+    };
+    const likes = songs.map((s) => like(s.p));
+    const groups = groupsOf(libraryRows(likes, songs, {}, [dawn, best, walpurgis]), 'artist');
+    // Main albums (Walpurgis 2021, DAWN 2015) win over compilation (BEST SELECTION "noir"), newest first.
+    expect(groups.map((g) => `${g.title} (${g.year})`)).toEqual([
+      'Walpurgis (2021)',
+      'DAWN (2015)',
+      'RE:I AM (2013)',
+    ]);
+    // dir: mapped albums retain albumId so Extended loads the full mapped tracklist.
+    expect(groups[0]!.rows[0]!.albumId).toBe('dir:Aimer/2021 - Walpurgis');
+  });
 });
