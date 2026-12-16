@@ -63,6 +63,29 @@ export const loose = (t?: string, a?: string) =>
     .replace(/\(.*?\)|\[.*?\]/g, '')
     .replace(/[^\p{L}\p{N}|]+/gu, '')}`;
 
+/** The main artist, for comparing: "Aitana, Fangoria" → "aitana". */
+const mainArtist = (a: string) =>
+  nfc(a.split(/\s*(?:,|、|&|＆|\bfeat\.?|\bft\.?|×|\sx\s|\swith\s)\s*/)[0] ?? a)
+    .toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+
+/** Whether two credits name the same main artist (unknown on either side: yes). */
+export function sameArtist(a?: string | null, b?: string | null): boolean {
+  if (!a || !b) return true;
+  const x = mainArtist(a);
+  const y = mainArtist(b);
+  return !x || !y || x === y || x.includes(y) || y.includes(x);
+}
+
+/** The artist in a Biblioteca file name "Title - Artist - 2019.m4a" (or "NN - Title - Artist - …"), or null. */
+export function artistOfPath(path: string): string | null {
+  const base = path.slice(path.lastIndexOf('/') + 1).replace(/\.[^.]+$/, '');
+  const parts = base.split(' - ');
+  if (/^\d{1,3}$/.test(parts[0] ?? '')) parts.shift();
+  return parts.length >= 2 ? (parts[1] ?? null) : null;
+}
+
 export class Likes {
   private links: SongLink[] = [];
   private byY = new Map<string, SongLink>();
@@ -89,12 +112,20 @@ export class Likes {
     }
   }
 
-  linkOf(op: { key?: string; f?: string; y?: string }): SongLink | undefined {
+  linkOf(op: { key?: string; f?: string; y?: string; a?: string }): SongLink | undefined {
+    // BitChord Audio: a recording is only joined to a song-links record by the same artist.
+    // A cover merged into the original's record (SARD UNDERGROUND's My Friend in ZARD's) made
+    // un-liking the cover un-like the original, and the original's ids like the cover again.
+    const same = (link: SongLink | undefined) => (link && sameArtist(op.a, link.a) ? link : undefined);
+    const byAlso = (f: string) => {
+      const link = this.byF.get(nfc(f));
+      return link && (nfc(link.f) === nfc(f) || sameArtist(artistOfPath(f), link.a)) ? same(link) : undefined;
+    };
     return (
       (op.key ? this.byId.get(op.key) : undefined) ??
-      (op.f ? this.byF.get(nfc(op.f)) : undefined) ??
-      (op.y ? this.byY.get(op.y) : undefined) ??
-      (op.key?.startsWith('y:') ? this.byY.get(op.key.slice(2)) : undefined)
+      (op.f ? byAlso(op.f) : undefined) ??
+      (op.y ? same(this.byY.get(op.y)) : undefined) ??
+      (op.key?.startsWith('y:') ? same(this.byY.get(op.key.slice(2))) : undefined)
     );
   }
 
@@ -215,15 +246,20 @@ export class Likes {
       else if (mine.op === 'unlike' && mine.at > (seen[row.y] ?? 0) && !firstSync) unlikeThere.push(row.y);
       seen[row.y] = now;
     }
+    // The YouTube ids each song's own like/unlike lines named: song-links' other ids of the
+    // recording are never liked in YouTube Music on their own (one of them may be a cover).
+    const named = new Map<string, Set<string>>();
+    for (const op of ops) if (op.y) named.set(this.canonical(op), (named.get(this.canonical(op)) ?? new Set()).add(op.y));
     const likeThere: string[] = [];
     for (const like of this.list()) {
       const ys = like.y ?? [];
+      const own = [...(named.get(like.key) ?? [])];
       if (!ys.length || ys.some((y) => there.has(y))) continue;
       if (ys.some((y) => seen[y])) {
         // It was liked there and isn't any more: unliked in YouTube Music.
         if (like.at < Math.max(...ys.map((y) => seen[y] ?? 0))) add.push({ op: 'unlike', key: like.key, y: ys[0], via: 'ytm' });
         for (const y of ys) delete seen[y];
-      } else likeThere.push(ys[0]!);
+      } else if (own[0]) likeThere.push(own[0]);
     }
     this.record(add, 'ytm');
     writeFileSync(seenFile, JSON.stringify(seen));

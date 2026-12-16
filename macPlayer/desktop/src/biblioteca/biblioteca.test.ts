@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { aliasTarget } from './alias';
 import { diffEntries, folderMoves, looksLikeOutage, type Entry } from './diff';
 import { webdavId } from './paths';
+import { artistOfPath, sameArtist } from './likes';
 import { barsBox } from './protocol';
 
 const e = (p: string, size: number, ino = 0): Entry => ({ p, raw: p, ino, size, mtime: 1000, kind: 'audio' });
@@ -79,5 +80,14 @@ describe('barsBox', () => {
   });
   it('leaves an image without bars alone', () => {
     expect(barsBox(bitmap(400, 300, () => true), 400, 300)).toBeNull();
+  });
+});
+
+describe('Likes: covers stay apart from the original', () => {
+  it('compares main artists and reads the artist of a file name', () => {
+    expect(sameArtist('ZARD', 'SARD UNDERGROUND')).toBe(false);
+    expect(sameArtist('Aitana, Fangoria', 'Aitana')).toBe(true);
+    expect(sameArtist(undefined, 'ZARD')).toBe(true);
+    expect(artistOfPath('Otros artistas/JPOP/SARD UNDERGROUND/マイ フレンド - SARD UNDERGROUND - 2019.m4a')).toBe('SARD UNDERGROUND');
   });
 });
