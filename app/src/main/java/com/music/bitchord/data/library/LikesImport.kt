@@ -74,7 +74,7 @@ object LikesImport {
         val entry = WebDavClient.listFiles(folder, user, pass).getOrNull()
             ?.firstOrNull { it.displayName == PATH.substringAfterLast('/') } ?: return@withLock
         val stamp = "${entry.size}|${entry.modified}"
-        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements", false)) return@withLock
+        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements2", false)) return@withLock
         val text = WebDavClient.readText(lib + SeriesCatalog.encodePath(PATH), user, pass, 8 * 1024 * 1024)
             .onFailure { TrackLog.w(TAG, "likes import: reading it failed: ${it.message}") }
             .getOrNull() ?: return@withLock
@@ -92,14 +92,17 @@ object LikesImport {
             // Music) by the library's file — applied as a replacement, also when it was once
             // applied as a plain like.
             if (key.startsWith(REPLACE)) {
-                if (p.getBoolean("r:$key", false)) continue
-                when (replace(o, liked)) {
+                // Entries without `y` (the reviewer named the YouTube song by title and artist
+                // only) were once taken as plain likes: they are looked up in Liked Music now.
+                val done = if (o.optString("y").length == 11) "r:$key" else "r2:$key"
+                if (p.getBoolean(done, false)) continue
+                when (replace(o, liked, key.removePrefix(REPLACE))) {
                     Outcome.WAIT -> return@withLock
                     Outcome.FAILED -> { failed++; delay(YT_PAUSE_MS); continue }
                     Outcome.REPLACED -> { replaced++; delay(YT_PAUSE_MS) }
                     Outcome.KEPT -> already++
                 }
-                p.edit().putBoolean("r:$key", true).putBoolean("k:$key", true).apply()
+                p.edit().putBoolean(done, true).putBoolean("k:$key", true).apply()
                 continue
             }
             if (p.getBoolean("k:$key", false)) continue
@@ -128,7 +131,7 @@ object LikesImport {
             }
             p.edit().putBoolean("k:$key", true).apply()
         }
-        p.edit().putBoolean("done", true).putBoolean("replacements", true).apply()
+        p.edit().putBoolean("done", true).putBoolean("replacements2", true).apply()
         TrackLog.d(
             TAG,
             "likes import: $onYouTube liked in YouTube Music, $local liked here (your files), $already liked already, " +
@@ -147,10 +150,15 @@ object LikesImport {
      * to it), else a like here on the file; `y` is un-liked. When `y` is already the file's own
      * YouTube song, nothing moves (the file plays for it).
      */
-    private suspend fun replace(o: JSONObject, liked: Set<String>): Outcome {
+    private suspend fun replace(o: JSONObject, liked: Set<String>, named: String): Outcome {
         val file = fileSongOf(o) ?: return Outcome.KEPT
-        val old = o.optString("y").takeIf { it.length == 11 }
         val own = LibraryLinks.youTubeIdsOf(file.videoId)
+        val old = o.optString("y").takeIf { it.length == 11 } ?: run {
+            // No `y`: the key names the song (title and artist, letters and digits only).
+            // Until Liked Music has been read there is nothing to look it up in.
+            if (LikedMusicCache.likedSongs.value.isEmpty()) return Outcome.WAIT
+            likedMatch(o, named, own)
+        }
         if (old == null || old in own) {
             if (old != null) LocalLikes.link(file, songOf(o, old))
             else if (!LocalLikes.liked.value.containsKey(file.videoId)) LocalLikes.setLocal(file, true)
@@ -172,6 +180,27 @@ object LikesImport {
         runCatching { BitChordLikes.record(songOf(o, old), false) }
         TrackLog.d(TAG, "likes import: '${o.optString("t")}' ($old) replaced by your file '${file.title}'" + (target?.let { " (liked as $it)" } ?: " (liked here)"))
         return Outcome.REPLACED
+    }
+
+    private fun letters(s: String) = buildString { s.lowercase().forEach { if (it.isLetterOrDigit()) append(it) } }
+
+    private fun seconds(text: String?): Double? = text?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
+        ?.takeIf { it.isNotEmpty() }?.fold(0) { acc, n -> acc * 60 + n }?.toDouble()
+
+    /**
+     * BitChord Audio: the song in Liked Music the reviewer named by title and artist: the
+     * same letters as the key, else the same title within 4 s of the reviewer's length.
+     * Never one of the file's own YouTube songs.
+     */
+    private fun likedMatch(o: JSONObject, named: String, own: Collection<String>): String? {
+        val songs = LikedMusicCache.likedSongs.value.filter { it.videoId.length == 11 && it.videoId !in own }
+        val title = letters(o.optString("t"))
+        val length = o.optDouble("s").takeIf { !it.isNaN() && it > 0 }
+        return songs.firstOrNull { named.isNotEmpty() && letters(it.title + it.artist) == named }?.videoId
+            ?: songs.firstOrNull { s ->
+                title.isNotEmpty() && letters(s.title) == title && length != null &&
+                    seconds(s.durationText)?.let { kotlin.math.abs(it - length) <= 4 } == true
+            }?.videoId
     }
 
     private fun fileSongOf(o: JSONObject): Song? {
