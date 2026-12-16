@@ -158,7 +158,7 @@ object SourceMap {
     }
 
     /** The library's generation: changes when files are added or removed. */
-    private fun gen(): Int = WebDavRepository.library().size * 100 + MATCHER_VERSION
+    private fun gen(): Int = WebDavRepository.count() * 100 + MATCHER_VERSION
 
     /** Bumped when matching improves: songs with no file then get another look. */
     // 8: the same-recording rule (live/acoustic/… both ways, the same live, 2 s) — everything re-matched.
@@ -256,7 +256,7 @@ object SourceMap {
     private fun seconds(text: String?): Int? = text?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
         ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
 
-    fun fileSong(id: String): Song? = WebDavRepository.library().firstOrNull { it.videoId == id }
+    fun fileSong(id: String): Song? = WebDavRepository.song(id)
         // BitChord Audio: a file of the Mac's library (not listed on the phone), from the song links.
         ?: com.music.bitchord.data.library.LibraryLinks.songFor(id)?.takeIf { it.videoId == id }
 
@@ -297,7 +297,7 @@ object SourceMap {
             val songs = LikedMusicCache.load(LikedMusicCache.lastProfile)?.songs.orEmpty()
             if (songs.isEmpty()) return@launch
             // No pCloud library (yet): JioSaavn's copies are still worth knowing.
-            if (WebDavRepository.library().isEmpty()) {
+            if (WebDavRepository.count() == 0) {
                 fillSaavn(songs)
                 return@launch
             }

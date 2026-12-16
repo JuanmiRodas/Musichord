@@ -43,7 +43,7 @@ object SongListStore {
         }
     }
 
-    private fun json(s: Song): JSONObject = JSONObject().apply {
+    internal fun json(s: Song): JSONObject = JSONObject().apply {
         put("videoId", s.videoId)
         put("title", s.title)
         put("artist", s.artist)
@@ -77,7 +77,7 @@ object SongListStore {
 
     private fun JSONObject.str(key: String): String? = if (has(key) && !isNull(key)) getString(key) else null
 
-    private fun songFrom(o: JSONObject): Song {
+    internal fun songFrom(o: JSONObject): Song {
         val artists = o.optJSONArray("artists")?.let { a ->
             (0 until a.length()).map { i ->
                 val x = a.getJSONObject(i)

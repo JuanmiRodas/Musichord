@@ -105,6 +105,7 @@ object WebDavRepository {
         }
         RemoteTagStore.init(context)
         LibraryFolders.init(context)
+        LibraryIndex.init(context)
         com.music.bitchord.data.sources.PreferredSource.init(context)
         com.music.bitchord.data.sources.ArtistLinks.init(context)
         com.music.bitchord.data.sources.NotSame.init(context)
@@ -280,15 +281,44 @@ object WebDavRepository {
     fun isConfigured(): Boolean =
         WebDavConfig.isConfigured(AppSettings.webdavUrl.value)
 
-    /** The library as last listed, for drawing before the server answers. */
+    /**
+     * The library as last listed, for drawing before the server answers. BitChord Audio: read
+     * from the library's database a page at a time ([LibraryIndex]); the saved JSON (every song
+     * in one file, a large spike to read) only until the database has been written once.
+     */
     fun saved(): List<Song>? {
         if (!isConfigured()) return null
+        if (LibraryIndex.count() > 0) {
+            val all = ArrayList<Song>(LibraryIndex.count())
+            LibraryIndex.forEachPage { all += it }
+            return all.takeIf { it.isNotEmpty() }?.also { inMemory = it }
+        }
         val f = savedFile ?: return null
-        return SongListStore.load(f)?.songs?.takeIf { it.isNotEmpty() }?.also { inMemory = it }
+        return SongListStore.load(f)?.songs?.takeIf { it.isNotEmpty() }?.also {
+            inMemory = it
+            scope.launch { LibraryIndex.replaceAll(it) }
+        }
     }
 
+    /**
+     * BitChord Audio: the whole list only while something uses it — held softly, so Android
+     * takes it back when memory runs short instead of it staying for the app's whole life.
+     * Single songs, albums, artists and searches go to [LibraryIndex] instead.
+     */
     @Volatile
-    private var inMemory: List<Song>? = null
+    private var inMemoryRef: java.lang.ref.SoftReference<List<Song>>? = null
+    private var inMemory: List<Song>?
+        get() = inMemoryRef?.get()
+        set(v) { inMemoryRef = v?.let { java.lang.ref.SoftReference(it) } }
+
+    /** BitChord Audio: one song of the library by its id, without the whole list. */
+    fun song(id: String?): Song? = inMemoryRef?.get()?.firstOrNull { it.videoId == id } ?: LibraryIndex.song(id)
+
+    /** BitChord Audio: the whole list if it is held in memory right now (for the memory census). */
+    fun held(): List<Song>? = inMemoryRef?.get()
+
+    /** BitChord Audio: how many songs the library has, without the whole list. */
+    fun count(): Int = LibraryIndex.count().takeIf { it > 0 } ?: inMemoryRef?.get()?.size ?: 0
 
     /**
      * The library as last known, without asking the server — what
@@ -416,6 +446,7 @@ object WebDavRepository {
         publishLyrics(listing.lyrics.map { it.url })
         inMemory = songs
         savedFile?.let { SongListStore.save(it, songs) }
+        LibraryIndex.replaceAll(songs)
         // BitChord Audio: likes of files that have moved or been renamed, moved to them.
         runCatching { com.music.bitchord.data.LocalLikes.relink(songs) }
             .onFailure { TrackLog.w(TAG, "likes: relinking failed: ${it.message}") }
@@ -457,6 +488,7 @@ object WebDavRepository {
         songsOf(listing).also { songs ->
             inMemory = songs
             savedFile?.let { SongListStore.save(it, songs) }
+            LibraryIndex.replaceAll(songs)
         }
     }
 

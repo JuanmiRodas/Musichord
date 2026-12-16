@@ -30,7 +30,7 @@ object MemoryWatch {
 
     fun line(): String {
         val native = android.os.Debug.getNativeHeapAllocatedSize() / (1024 * 1024)
-        val library = runCatching { com.music.bitchord.data.webdav.WebDavRepository.library().size }.getOrDefault(-1)
+        val library = runCatching { com.music.bitchord.data.webdav.WebDavRepository.count() }.getOrDefault(-1)
         return "memory: ${usedMb()} of ${maxMb()} MB used (native $native MB) · library $library songs · " +
             "liked ${LikedMusicCache.likedSongs.value.size}"
     }
@@ -159,7 +159,7 @@ object MemoryWatch {
             return "$name ${songs.size} ≈ ${per * songs.size / (1024 * 1024)} MB"
         }
         val parts = listOf(
-            runCatching { est("library", com.music.bitchord.data.webdav.WebDavRepository.library()) }.getOrDefault("library ?"),
+            runCatching { com.music.bitchord.data.webdav.WebDavRepository.held()?.let { est("library held", it) } ?: "library not held (${com.music.bitchord.data.webdav.WebDavRepository.count()} in the database)" }.getOrDefault("library ?"),
             runCatching { est("liked", LikedMusicCache.likedSongs.value) }.getOrDefault("liked ?"),
             runCatching { est("local likes", LocalLikes.liked.value.values) }.getOrDefault("local likes ?"),
             runCatching { est("offline lists", OfflinePlaylists.playlists.value.flatMap { it.songs }) }.getOrDefault("offline lists ?"),

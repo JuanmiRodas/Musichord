@@ -34,8 +34,8 @@ class RemoteLibrarySource(
 
     override suspend fun health(): SourceHealth = when {
         !WebDavRepository.isConfigured() -> SourceHealth.Rejected("Connect pCloud or a WebDAV library under Sources")
-        WebDavRepository.library().isEmpty() -> SourceHealth.Ok("Open the library once to index it")
-        else -> SourceHealth.Ok("${WebDavRepository.library().size} songs")
+        WebDavRepository.count() == 0 -> SourceHealth.Ok("Open the library once to index it")
+        else -> SourceHealth.Ok("${WebDavRepository.count()} songs")
     }
 
     override suspend fun search(

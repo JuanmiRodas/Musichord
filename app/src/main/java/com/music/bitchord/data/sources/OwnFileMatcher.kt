@@ -190,7 +190,11 @@ object OwnFileMatcher {
     }
 
     @Volatile
-    private var indexed: Pair<List<Song>, Map<String, List<Song>>>? = null
+    // BitChord Audio: held softly, like the library it is built from — Android may take it back.
+    private var indexedRef: java.lang.ref.SoftReference<Pair<List<Song>, Map<String, List<Song>>>>? = null
+    private var indexed: Pair<List<Song>, Map<String, List<Song>>>?
+        get() = indexedRef?.get()
+        set(v) { indexedRef = v?.let { java.lang.ref.SoftReference(it) } }
 
     /** Files whose title tag was cut off, by the key it starts with. */
     @Volatile
@@ -551,13 +555,13 @@ object OwnFileMatcher {
         (PreferredSource.get(title, artist, album) as? PreferredSource.Chosen)
             ?.takeUnless { NotSame.blocked(videoId, it.song.videoId) }?.let { return Play(it.song) }
         if (!WebDavRepository.isConfigured()) return Keep("pCloud not connected")
-        val library = WebDavRepository.library()
+        val librarySize = WebDavRepository.count()
         // BitChord Audio: a song the song links place in the Mac's library needs no listing.
-        if (library.isEmpty() && com.music.bitchord.data.library.LibraryLinks.libraryFileFor(videoId) == null) return Keep("pCloud library not loaded yet")
+        if (librarySize == 0 && com.music.bitchord.data.library.LibraryLinks.libraryFileFor(videoId) == null) return Keep("pCloud library not loaded yet")
         when (val choice = PreferredSource.get(title, artist, album)) {
             PreferredSource.YouTube -> if (!youTubeRefused) return Keep("you chose YouTube for this song")
             is PreferredSource.Chosen -> if (!NotSame.blocked(videoId, choice.song.videoId)) return Play(choice.song)
-            is PreferredSource.File -> library.firstOrNull { it.videoId == choice.id }?.let { return Play(it) }
+            is PreferredSource.File -> WebDavRepository.song(choice.id)?.let { return Play(it) }
             null -> Unit
         }
         val pref = com.music.bitchord.data.settings.AppSettings.sourcePreference.value
@@ -568,12 +572,12 @@ object OwnFileMatcher {
             ?.takeUnless { youTubeRefused && it.file == null }
         val best = if (known != null) {
             known.file?.let(SourceMap::fileSong)
-                ?: return Keep("no file of yours matches (${library.size} songs in your library)")
+                ?: return Keep("no file of yours matches ($librarySize songs in your library)")
         } else {
             // BitChord Audio: never one you said is another song.
             matches(title, artist, durationSec, album).firstOrNull { !NotSame.blocked(videoId, it.videoId) }
                 .also { found -> videoId?.let { SourceMap.record(it, found) } }
-                ?: return Keep("no file of yours matches (${library.size} songs in your library)")
+                ?: return Keep("no file of yours matches ($librarySize songs in your library)")
         }
         if (youTubeRefused || pref == com.music.bitchord.data.settings.AppSettings.SOURCE_OWN_FIRST) return Play(best)
         val rank = qualityRank(best, durationSec)

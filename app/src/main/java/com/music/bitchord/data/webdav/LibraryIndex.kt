@@ -1,0 +1,178 @@
+package com.music.bitchord.data.webdav
+
+import android.content.ContentValues
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.music.bitchord.data.SongListStore
+import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.model.Song
+import org.json.JSONObject
+
+/**
+ * BitChord Audio: your pCloud library on the phone as a database (SQLite), not as a list held in
+ * memory. 33,000 songs kept in memory all the time took 50–70 MB, and reading the saved copy
+ * (one JSON of every song) took far more for a moment. Here each song is a row, found by its id,
+ * its album, its artist or its words (full-text index), and read only when it is asked for —
+ * how music apps keep a collection.
+ *
+ * Written whole after each listing of the library ([replaceAll]); read a row or a page at a time.
+ */
+object LibraryIndex {
+
+    private const val TAG = "BitChord"
+    private const val DB = "library_index.db"
+    private const val VERSION = 1
+
+    @Volatile private var helper: Helper? = null
+
+    fun init(context: Context) {
+        if (helper == null) helper = Helper(context.applicationContext)
+    }
+
+    private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, VERSION) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE songs (id TEXT PRIMARY KEY, pos INTEGER, title TEXT, artist TEXT, album TEXT, " +
+                    "album_key TEXT, artist_key TEXT, folder TEXT, json TEXT NOT NULL)",
+            )
+            db.execSQL("CREATE INDEX songs_album ON songs(album_key)")
+            db.execSQL("CREATE INDEX songs_artist ON songs(artist_key)")
+            db.execSQL("CREATE INDEX songs_folder ON songs(folder)")
+            db.execSQL("CREATE INDEX songs_pos ON songs(pos)")
+            db.execSQL("CREATE VIRTUAL TABLE songs_fts USING fts4(id, title, artist, album, tokenize=unicode61)")
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            db.execSQL("DROP TABLE IF EXISTS songs")
+            db.execSQL("DROP TABLE IF EXISTS songs_fts")
+            onCreate(db)
+        }
+    }
+
+    private fun db(): SQLiteDatabase? = runCatching { helper?.writableDatabase }.getOrNull()
+
+    /** Lower case, accents gone, only letters and digits: how albums and artists are compared. */
+    fun key(s: String?): String {
+        if (s.isNullOrBlank()) return ""
+        val n = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
+        return buildString { n.lowercase().forEach { if (it.isLetterOrDigit()) append(it) } }
+    }
+
+    private fun folderOf(id: String): String =
+        id.removePrefix("webdav:").substringBeforeLast('/')
+
+    /** The whole library, as listed: every row replaced in one transaction. */
+    fun replaceAll(songs: List<Song>) {
+        val db = db() ?: return
+        val started = System.currentTimeMillis()
+        db.beginTransaction()
+        try {
+            db.delete("songs", null, null)
+            db.delete("songs_fts", null, null)
+            val row = ContentValues()
+            val fts = ContentValues()
+            songs.forEachIndexed { i, s ->
+                row.clear()
+                row.put("id", s.videoId)
+                row.put("pos", i)
+                row.put("title", s.title)
+                row.put("artist", s.artist)
+                row.put("album", s.albumName)
+                row.put("album_key", key(s.albumName))
+                row.put("artist_key", key(s.artist))
+                row.put("folder", folderOf(s.videoId))
+                row.put("json", SongListStore.json(s).toString())
+                db.insertWithOnConflict("songs", null, row, SQLiteDatabase.CONFLICT_REPLACE)
+                fts.clear()
+                fts.put("id", s.videoId)
+                fts.put("title", s.title)
+                fts.put("artist", s.artist)
+                fts.put("album", s.albumName.orEmpty())
+                db.insert("songs_fts", null, fts)
+            }
+            db.setTransactionSuccessful()
+        } catch (e: Exception) {
+            TrackLog.w(TAG, "library index: writing failed: ${e.message}")
+        } finally {
+            runCatching { db.endTransaction() }
+        }
+        cachedCount = -1
+        TrackLog.d(TAG, "library index: ${songs.size} songs written in ${System.currentTimeMillis() - started} ms")
+    }
+
+    @Volatile private var cachedCount = -1
+
+    fun count(): Int {
+        if (cachedCount >= 0) return cachedCount
+        val n = runCatching {
+            db()?.rawQuery("SELECT COUNT(*) FROM songs", null)?.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 } ?: 0
+        }.getOrDefault(0)
+        cachedCount = n
+        return n
+    }
+
+    private fun read(sql: String, args: Array<String>): List<Song> = runCatching {
+        val out = ArrayList<Song>()
+        db()?.rawQuery(sql, args)?.use { c ->
+            while (c.moveToNext()) runCatching { out += SongListStore.songFrom(JSONObject(c.getString(0))) }
+        }
+        out
+    }.getOrDefault(emptyList())
+
+    /** The song with this id, or null. */
+    fun song(id: String?): Song? {
+        if (id.isNullOrBlank()) return null
+        return read("SELECT json FROM songs WHERE id = ?", arrayOf(id)).firstOrNull()
+    }
+
+    /** The songs of the album named [album] (compared by [key]), in library order. */
+    fun album(album: String?): List<Song> {
+        val k = key(album).takeIf { it.isNotEmpty() } ?: return emptyList()
+        return read("SELECT json FROM songs WHERE album_key = ? ORDER BY pos", arrayOf(k))
+    }
+
+    /** Whether any song is on an album named [album]. */
+    fun hasAlbum(album: String?): Boolean {
+        val k = key(album).takeIf { it.isNotEmpty() } ?: return false
+        return runCatching {
+            db()?.rawQuery("SELECT 1 FROM songs WHERE album_key = ? LIMIT 1", arrayOf(k))?.use { it.moveToFirst() } == true
+        }.getOrDefault(false)
+    }
+
+    /** The songs credited to [artist] exactly (compared by [key]). */
+    fun artist(artist: String?): List<Song> {
+        val k = key(artist).takeIf { it.isNotEmpty() } ?: return emptyList()
+        return read("SELECT json FROM songs WHERE artist_key = ? ORDER BY pos", arrayOf(k))
+    }
+
+    /** The songs in [folder] (the file's folder address, without the id prefix) and below it. */
+    fun inFolder(folder: String): List<Song> {
+        val f = folder.removePrefix("webdav:").trimEnd('/')
+        return read("SELECT json FROM songs WHERE folder = ? OR folder LIKE ? ORDER BY pos", arrayOf(f, "$f/%"))
+    }
+
+    /** Songs whose title, artist or album hold every word of [text], up to [limit]. */
+    fun search(text: String, limit: Int = 200): List<Song> {
+        val words = text.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        val match = words.joinToString(" ") { "$it*" }
+        return read(
+            "SELECT s.json FROM songs_fts f JOIN songs s ON s.id = f.id WHERE songs_fts MATCH ? ORDER BY s.pos LIMIT $limit",
+            arrayOf(match),
+        )
+    }
+
+    /** Every song, a page at a time: for the few jobs that do go through all of them. */
+    fun forEachPage(pageSize: Int = 500, block: (List<Song>) -> Unit) {
+        var from = 0
+        while (true) {
+            val page = read("SELECT json FROM songs WHERE pos >= ? AND pos < ? ORDER BY pos", arrayOf("$from", "${from + pageSize}"))
+            if (page.isEmpty()) {
+                if (from >= count()) return
+            } else block(page)
+            from += pageSize
+            if (from >= count()) return
+        }
+    }
+}

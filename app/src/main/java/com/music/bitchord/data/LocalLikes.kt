@@ -153,7 +153,7 @@ object LocalLikes {
     }
 
     fun songFor(id: String): Song? =
-        seen[id] ?: _liked.value[id] ?: WebDavRepository.library().firstOrNull { it.videoId == id }
+        seen[id] ?: _liked.value[id] ?: WebDavRepository.song(id)
 
     /**
      * BitChord Audio: where in Liked Music each song liked here belongs — the
