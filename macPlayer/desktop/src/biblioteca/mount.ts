@@ -1,4 +1,4 @@
-import { opendir } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
 
 /**
  * BitChord Audio: whether pCloud Drive answers.
@@ -41,18 +41,18 @@ function set(next: boolean) {
 export function probeMount(): Promise<boolean> {
   if (pending) return pending.then(() => alive);
   // An open and a read, not a stat: macOS answers a stat of a stuck FUSE disk from its cache,
-  // while opening anything on it (what fs.watch and every read do) hangs.
-  const probe = opendir(root).then(
-    async (dir) => {
-      try {
-        await dir.read();
-        return true;
-      } finally {
-        await dir.close().catch(() => {});
-      }
-    },
-    () => false,
-  );
+  // while opening anything on it (what fs.watch and every read do) hangs. And in a child
+  // process, not Node's thread pool: a read stuck there would keep the app from ever quitting.
+  const probe = new Promise<boolean>((resolve) => {
+    try {
+      const child = spawn('/bin/ls', ['-f', root], { stdio: 'ignore', detached: true });
+      child.unref();
+      child.once('error', () => resolve(false));
+      child.once('exit', (code) => resolve(code === 0));
+    } catch {
+      resolve(false);
+    }
+  });
   pending = probe;
   const deadline = new Promise<boolean>((resolve) => setTimeout(() => resolve(false), DEADLINE_MS));
   void probe.finally(() => {

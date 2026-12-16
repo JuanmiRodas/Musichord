@@ -419,7 +419,10 @@ app.on('before-quit', () => {
 
 // BitChord Audio: everything is saved by now (before-quit). A read of a stuck pCloud Drive
 // still waiting in a worker would keep Node from shutting down for good, so don't wait for it.
+// Node's own shutdown waits for every pending read, so a stuck one would hang it even after
+// app.exit(): the process ends itself instead.
 app.on('will-quit', () => {
-  if (!mountAlive()) app.exit(0);
-  else setTimeout(() => app.exit(0), 3000).unref();
+  const end = () => process.kill(process.pid, 'SIGKILL');
+  if (!mountAlive()) end();
+  else setTimeout(end, 3000).unref();
 });
