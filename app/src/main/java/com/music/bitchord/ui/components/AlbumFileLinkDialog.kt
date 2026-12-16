@@ -105,7 +105,7 @@ fun AlbumFileLinkDialog(request: AlbumFileLinker.Request, onDismiss: () -> Unit)
                     )
                     val list = folders
                     when {
-                        WebDavRepository.library().isEmpty() ->
+                        WebDavRepository.count() == 0 ->
                             Text(stringResource(R.string.album_link_no_library), style = MaterialTheme.typography.bodyMedium)
                         list == null -> Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.Center) {
                             CircularProgressIndicator(Modifier.size(28.dp))

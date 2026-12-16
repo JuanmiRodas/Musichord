@@ -255,6 +255,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // What's already saved to Downloads, so the song menu can say so
         // without a media-store query per row.
         Downloads.init(this)
+        com.music.bitchord.download.DownloadedCopies.start()
         com.music.bitchord.download.KeptPlaylists.init(this)
         com.music.bitchord.data.OwnLibrary.init(this)
         com.music.bitchord.playback.SmartShuffle.init(this)

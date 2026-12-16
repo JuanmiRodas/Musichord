@@ -376,7 +376,7 @@ object AudioCheck {
             } ?: return Verdict.UNKNOWN
             val ber = bestBer(songPrint, copyPrint) ?: return Verdict.UNKNOWN
             lastBer = ber
-            val title = WebDavRepository.library().firstOrNull { it.videoId == copy }?.title ?: songId
+            val title = WebDavRepository.song(copy)?.title ?: songId
             TrackLog.d(TAG, "audio check: '$title' bit error ${"%.2f".format(ber)}")
             return when {
                 ber < 0.33 -> Verdict.SAME

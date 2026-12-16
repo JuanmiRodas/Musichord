@@ -189,36 +189,38 @@ object OwnFileMatcher {
         return ka.length >= 4 && kb.length >= 4 && (ka in kb || kb in ka)
     }
 
-    @Volatile
-    // BitChord Audio: held softly, like the library it is built from — Android may take it back.
-    private var indexedRef: java.lang.ref.SoftReference<Pair<List<Song>, Map<String, List<Song>>>>? = null
-    private var indexed: Pair<List<Song>, Map<String, List<Song>>>?
-        get() = indexedRef?.get()
-        set(v) { indexedRef = v?.let { java.lang.ref.SoftReference(it) } }
+    // BitChord Audio: the index holds ids, not songs: every name of every file → the files'
+    // ids; the few files a lookup finds are read from the library's database. Built once per
+    // library ([WebDavRepository.version]), not again every time the list is read.
+    @Volatile private var indexed: Map<String, List<String>>? = null
+    @Volatile private var indexedOf: String? = null
 
-    /** BitChord Audio: for the memory census — the name index's names and entries, when held. */
-    fun indexSize(): Pair<Int, Int>? = indexedRef?.get()?.second?.let { m -> m.size to m.values.sumOf { it.size } }
-
-    /** Files whose title tag was cut off, by the key it starts with. */
-    @Volatile
-    private var truncated: List<Pair<String, Song>> = emptyList()
+    /** BitChord Audio: names in the index and files under them (for the memory census). */
+    fun indexSize(): Pair<Int, Int>? = indexed?.let { m -> m.size to m.values.sumOf { it.size } }
 
     /** The alias tables' version the index was built with: new names, new index. */
     @Volatile
     private var indexedNames = -1
 
+    /** Titles cut short ("…"), by the start they keep → the file's id. */
+    @Volatile
+    private var truncated: List<Pair<String, String>> = emptyList()
+
     /** The library by every name its songs go by; rebuilt when the library changes. */
-    private fun index(): Map<String, List<Song>> {
-        val library = WebDavRepository.library()
+    private fun index(): Map<String, List<String>> {
         val names = LyricAliases.version.value * 2 + if (JapaneseReading.ready) 1 else 0
-        indexed?.let { (of, map) -> if (of === library && indexedNames == names) return map }
-        val map = HashMap<String, MutableList<Song>>()
-        truncated = library.mapNotNull { s -> truncatedKey(s.title)?.let { it to s } }
-        for (song in library) {
+        val version = WebDavRepository.version()
+        indexed?.let { map -> if (indexedOf == version && indexedNames == names) return map }
+        val map = HashMap<String, MutableList<String>>()
+        val cut = ArrayList<Pair<String, String>>()
+        WebDavRepository.forEachLight { song ->
+            truncatedKey(song.title)?.let { cut += it to song.videoId }
             val titles = LyricAliases.queries(song.videoId, song.title, song.artist).map { it.title } + song.title
-            titles.flatMap(::allKeys).toSet().forEach { k -> map.getOrPut(k) { mutableListOf() } += song }
+            titles.flatMap(::allKeys).toSet().forEach { k -> map.getOrPut(k) { ArrayList(2) } += song.videoId }
         }
-        indexed = library to map
+        truncated = cut
+        indexed = map
+        indexedOf = version
         indexedNames = names
         return map
     }
@@ -249,7 +251,7 @@ object OwnFileMatcher {
             .flatMap(::allKeys).toSet()
         val full = key(cleaned(title))
         val cutOff = truncated.filter { (k, _) -> full.startsWith(k) }.map { it.second }
-        val found = (wanted.flatMap { map[it].orEmpty() } + cutOff).distinctBy { it.videoId }
+        val found = (wanted.flatMap { map[it].orEmpty() } + cutOff).distinct().mapNotNull { WebDavRepository.song(it) }
         // An official video runs longer than the song (intro, outro, a skit):
         // a file up to a quarter shorter (at least a minute) is still it.
         val videoUpload = VIDEO_UPLOAD.containsMatchIn(title)
@@ -385,7 +387,7 @@ object OwnFileMatcher {
     /** Whether your library has songs by [artist] (under that name) on [album]. */
     private fun hasOwnTracksOn(artist: String, album: String?): Boolean {
         if (album.isNullOrBlank()) return false
-        return WebDavRepository.library().any { f -> sameAlbum(album, f.albumName) && sameArtist(artist, f.artist) }
+        return WebDavRepository.findFirst { f -> sameAlbum(album, f.albumName) && sameArtist(artist, f.artist) } != null
     }
 
     private val VIDEO_UPLOAD = Regex(

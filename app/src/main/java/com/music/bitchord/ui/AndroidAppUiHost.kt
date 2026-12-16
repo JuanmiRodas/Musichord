@@ -17,35 +17,11 @@ object AndroidAppUiHost : AppUiHost {
     override val pinnedPlaylists = AppSettings.pinnedPlaylists
     override val librarySort = AppSettings.librarySort
 
-    /**
-     * BitChord Audio: a song shows as on the phone when any copy of its recording is: a
-     * row of your file whose download was saved under its YouTube song (or the other way
-     * round) showed no mark, so a downloaded list looked as if nothing was there.
-     */
+    /** BitChord Audio: the ids with a copy on the phone, worked out off the screen ([com.music.bitchord.download.DownloadedCopies]). */
     @Composable
     override fun downloadedIds(): Set<String> {
-        val saved by Downloads.saved.collectAsStateWithLifecycle()
-        val links by com.music.bitchord.data.LocalLikes.links.collectAsStateWithLifecycle()
-        return androidx.compose.runtime.remember(saved, links) { withCopies(saved.keys, links) }
-    }
-
-    private fun withCopies(keys: Set<String>, links: Map<String, String>): Set<String> {
-        if (keys.isEmpty()) return keys
-        val out = HashSet<String>(keys.size * 3)
-        out.addAll(keys)
-        runCatching {
-            val ll = com.music.bitchord.data.library.LibraryLinks
-            for (k in keys) {
-                val rec = ll.recFor(k) ?: continue
-                out.addAll(rec.ytm)
-                ll.fileIdOf(rec.file)?.let(out::add)
-            }
-            for ((file, yt) in links) {
-                if (file in keys) out.add(yt)
-                if (yt in keys) out.add(file)
-            }
-        }
-        return out
+        val ids by com.music.bitchord.download.DownloadedCopies.ids.collectAsStateWithLifecycle()
+        return ids
     }
 
     override suspend fun releaseMotion(album: String, artist: String): CanvasArtwork? {

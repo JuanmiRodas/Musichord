@@ -98,20 +98,24 @@ object OwnLibrary {
 
     private val PARTS = Regex("""\s*(?:,|&|/|;|、|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bcon\b|×)\s*""", RegexOption.IGNORE_CASE)
 
-    @Volatile private var byArtist: Triple<List<Song>, List<Song>, Map<String, List<Song>>>? = null
+    // BitChord Audio: names → song ids (not the songs): kept by the library's version, the
+    // songs read from the library's database when asked for. It held the whole library before.
+    @Volatile private var byArtist: Triple<String, List<Song>, Map<String, List<String>>>? = null
 
     /** Every song of yours under each name it credits (and its artist folder), built once per library. */
-    private fun artistIndex(): Map<String, List<Song>> {
-        val library = WebDavRepository.library()
+    private fun artistIndex(): Map<String, List<String>> {
+        val version = WebDavRepository.version()
         val uploads = _uploads.value
-        byArtist?.takeIf { it.first === library && it.second === uploads }?.let { return it.third }
-        val map = HashMap<String, MutableList<Song>>()
-        for (s in library + uploads) {
+        byArtist?.takeIf { it.first == version && it.second === uploads }?.let { return it.third }
+        val map = HashMap<String, MutableList<String>>()
+        fun add(s: Song) {
             val names = s.artist.split(PARTS) + listOfNotNull(WebDavRepository.artistFolderOf(s.videoId))
             names.map { OwnFileMatcher.key(it) }.filter { it.isNotEmpty() }.toSet()
-                .forEach { map.getOrPut(it) { ArrayList() } += s }
+                .forEach { map.getOrPut(it) { ArrayList(2) } += s.videoId }
         }
-        byArtist = Triple(library, uploads, map)
+        WebDavRepository.forEachLight(::add)
+        uploads.forEach(::add)
+        byArtist = Triple(version, uploads, map)
         return map
     }
 
@@ -123,7 +127,8 @@ object OwnLibrary {
         // only over the names the index holds — not every song.
         val linked = index.keys.filter { k -> direct.isEmpty() && (ArtistLinks.linked(artist, k) || OwnFileMatcher.sameArtist(artist, k)) }
             .flatMap { index[it].orEmpty() }
-        return (direct + linked).distinctBy { it.videoId }
+        val uploads by lazy { _uploads.value.associateBy { it.videoId } }
+        return (direct + linked).distinct().mapNotNull { id -> WebDavRepository.song(id) ?: uploads[id] }
     }
 
     private fun seconds(s: Song): Int? = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
@@ -204,14 +209,16 @@ object OwnLibrary {
         if (!isCompilationName(name)) return emptyList()
         // Your songs of it wherever they are: pCloud, uploads, and the ones saved on the phone.
         val saved = runCatching { com.music.bitchord.download.Downloads.savedMetadataSongs() }.getOrDefault(emptyList())
-        val pool = (WebDavRepository.library() + _uploads.value + saved).distinctBy { it.videoId }
         val k = OwnFileMatcher.key(name)
-        compilationCache[k]?.takeIf { it.first == pool.size }?.let { return it.second }
-        val songs = pool.filter { s -> OwnFileMatcher.sameAlbum(name, s.albumName) }
+        val size = WebDavRepository.count() + _uploads.value.size + saved.size
+        compilationCache[k]?.takeIf { it.first == size }?.let { return it.second }
+        // BitChord Audio: looked for by album name in the library's database, not over the whole list.
+        val songs = (WebDavRepository.findAll { s -> OwnFileMatcher.sameAlbum(name, s.albumName) } +
+            (_uploads.value + saved).filter { s -> OwnFileMatcher.sameAlbum(name, s.albumName) }).distinctBy { it.videoId }
         val artists = songs.map { OwnFileMatcher.key(it.artist.split(PARTS).first()) }.distinct()
         val out = if (artists.size >= 2) songs.sortedWith(compareBy({ it.trackNumber ?: Int.MAX_VALUE }, { it.title.lowercase() })) else emptyList()
         if (compilationCache.size > 2_000) compilationCache.clear()
-        compilationCache[k] = pool.size to out
+        compilationCache[k] = size to out
         return out
     }
     private const val SEP = "\u0001"
@@ -286,11 +293,16 @@ object OwnLibrary {
      * Albums and Artists shelves — each once (YouTube's card kept when it has it too),
      * marked with the cloud — and new shelves when it has none.
      */
-    fun mergeLibrary(shelves: List<HomeShelf>, albumsTitle: String, artistsTitle: String): List<HomeShelf> {
-        val pool = (WebDavRepository.library() + _uploads.value).filter { !it.albumName.isNullOrBlank() }
-        if (pool.isEmpty()) return shelves
-        // Each name shown once: every album of yours is weighed against all of them.
-        val shown = shelves.flatMap { it.items }.map { it.title }.distinct()
+    @Volatile private var shelvesOf: Triple<String, List<Song>, Pair<List<ShelfItem>, List<ShelfItem>>>? = null
+
+    /** Every album and artist of yours as Library cards, kept until the library changes. */
+    private fun ownShelves(): Pair<List<ShelfItem>, List<ShelfItem>>? {
+        val version = WebDavRepository.version()
+        val uploads = _uploads.value
+        shelvesOf?.takeIf { it.first == version && it.second === uploads }?.let { return it.third }
+        val library = WebDavRepository.library()
+        val pool = (library + uploads).filter { !it.albumName.isNullOrBlank() }
+        if (pool.isEmpty()) return null
         // A compilation's songs are one album, whoever sings each.
         val compilations = pool.groupBy { OwnFileMatcher.key(it.albumName!!.trim()) }
             .filter { (_, t) -> isCompilationName(t.first().albumName!!) && t.map { OwnFileMatcher.key(it.artist.split(PARTS).first()) }.distinct().size >= 2 }
@@ -301,21 +313,32 @@ object OwnLibrary {
         }
             .values.mapNotNull { tracks ->
                 val name = tracks.first().albumName!!.trim()
-                if (shown.any { sameAlbum(it, name) }) return@mapNotNull null
                 val compilation = OwnFileMatcher.key(name) in compilations
                 val id = (if (compilation) OWN_ALBUM + ALL_ARTISTS + SEP + name else pageOf(name, tracks)) ?: return@mapNotNull null
                 val by = if (compilation) VARIOUS else tracks.first().artist.split(PARTS).first()
                 ShelfItem(name, "$CLOUD $by", albumCover(name, tracks), null, id)
             }.sortedBy { it.subtitle.lowercase() + it.title.lowercase() }
-        val artists = WebDavRepository.library().mapNotNull { s -> WebDavRepository.artistFolderOf(s.videoId) ?: s.artist.split(PARTS).firstOrNull() }
+        val firstCover = HashMap<String, String?>()
+        val artistNames = library.mapNotNull { s -> WebDavRepository.artistFolderOf(s.videoId) ?: s.artist.split(PARTS).firstOrNull() }
             .map { it.trim() }.filter { it.isNotEmpty() }
             .distinctBy { OwnFileMatcher.key(it) }
-            .filter { a -> shown.none { OwnFileMatcher.sameArtist(a, it) } }
             .sortedBy { it.lowercase() }
-            .map { a ->
-                ShelfItem(a, "$CLOUD pCloud", WebDavRepository.library().firstOrNull { OwnFileMatcher.sameArtist(a, it.artist) }?.thumbnailUrl, null,
-                    LocalGroups.artistPageId(WebDavConfig.BROWSE_ID, a))
-            }
+        for (a in artistNames) firstCover[a] = library.firstOrNull { OwnFileMatcher.sameArtist(a, it.artist) && !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+        val artists = artistNames.map { a ->
+            ShelfItem(a, "$CLOUD pCloud", firstCover[a], null, LocalGroups.artistPageId(WebDavConfig.BROWSE_ID, a))
+        }
+        return (albums to artists).also { shelvesOf = Triple(version, uploads, it) }
+    }
+
+    fun mergeLibrary(shelves: List<HomeShelf>, albumsTitle: String, artistsTitle: String): List<HomeShelf> {
+        // BitChord Audio: your albums and artists worked out once per library (6,912 albums
+        // from the whole list, on every refresh of the Library tab before); only which of them
+        // YouTube's shelves already show is decided each time.
+        val (allAlbums, allArtists) = ownShelves() ?: return shelves
+        // Each name shown once: every album of yours is weighed against all of them.
+        val shown = shelves.flatMap { it.items }.map { it.title }.distinct()
+        val albums = allAlbums.filter { a -> shown.none { sameAlbum(it, a.title) } }
+        val artists = allArtists.filter { a -> shown.none { OwnFileMatcher.sameArtist(a.title, it) } }
         val out = shelves.toMutableList()
         fun add(items: List<ShelfItem>, pattern: Regex, title: String) {
             if (items.isEmpty()) return

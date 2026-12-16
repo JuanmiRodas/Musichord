@@ -125,7 +125,7 @@ fun PcloudBrowserDialog(request: PcloudBrowser.Request, controller: MediaControl
 
     fun songOf(entry: WebDavClient.Entry): Song {
         val id = WebDavConfig.idFor(entry.url)
-        return WebDavRepository.library().firstOrNull { it.videoId == id }
+        return WebDavRepository.song(id)
             ?: with(WebDavRepository) { entry.toSong() }
     }
 

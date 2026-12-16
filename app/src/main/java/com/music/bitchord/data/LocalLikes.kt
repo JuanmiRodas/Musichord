@@ -249,26 +249,22 @@ object LocalLikes {
                     TrackLog.d("BitChord", "likes: $redone covers found by name looked for again by album")
                 }
             }
-            val library = WebDavRepository.library().associateBy { it.videoId }
-            // BitChord Audio: worked out once for the pass, not by walking the 30,000 files
-            // (decoding each address) for every liked song.
-            val decodedLibrary by lazy {
-                WebDavRepository.library().associateBy { runCatching { java.net.URLDecoder.decode(it.videoId, "UTF-8") }.getOrDefault(it.videoId) }
-            }
-            val folderCovers by lazy {
-                HashMap<String, String>().also { m ->
-                    for (f in WebDavRepository.library()) {
-                        val url = f.thumbnailUrl?.takeIf { it.isNotBlank() } ?: continue
-                        m.putIfAbsent(f.videoId.substringBeforeLast('/'), url)
-                    }
+            // BitChord Audio: each liked file read from the library's database on its own, not
+            // the whole library held three times over (by id, by decoded id, by folder).
+            fun inLibrary(id: String): Song? = WebDavRepository.song(id)
+                ?: runCatching { java.net.URLDecoder.decode(id, "UTF-8") }.getOrNull()?.takeIf { it != id }?.let { d ->
+                    WebDavRepository.song(d) ?: WebDavRepository.song("webdav:" + java.net.URLEncoder.encode(d.removePrefix("webdav:"), "UTF-8"))
                 }
-            }
+            fun folderCover(folder: String): String? = runCatching {
+                com.music.bitchord.data.webdav.LibraryIndex.inFolder(folder)
+                    .firstOrNull { it.videoId.removePrefix("webdav:").substringBeforeLast('/') == folder.removePrefix("webdav:") && !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+            }.getOrNull()
             for ((id, s) in _liked.value) {
                 if (!s.thumbnailUrl.isNullOrBlank() && !s.durationText.isNullOrBlank()) continue
                 // BitChord Audio: a cover already there is kept as it is — nothing is searched;
                 // only a missing length is taken from your own file.
                 if (!s.thumbnailUrl.isNullOrBlank()) {
-                    val length = (library[id] ?: decodedLibrary[runCatching { java.net.URLDecoder.decode(id, "UTF-8") }.getOrDefault(id)])?.durationText ?: continue
+                    val length = inLibrary(id)?.durationText ?: continue
                     val updated = s.copy(durationText = length)
                     _liked.value = _liked.value + (id to updated)
                     prefs?.edit()?.putString(LIKED + id, songJson(updated, anchors[id]))?.apply()
@@ -277,12 +273,12 @@ object LocalLikes {
                 val shown = withCover(s)
                 var cover = shown.thumbnailUrl ?: com.music.bitchord.download.Downloads.savedArtwork(id)
                     ?: com.music.bitchord.data.covers.CoverOverrides.get(s)
-                val inLibrary = library[id] ?: decodedLibrary[runCatching { java.net.URLDecoder.decode(id, "UTF-8") }.getOrDefault(id)]
-                var length = s.durationText ?: inLibrary?.durationText
-                cover = cover ?: inLibrary?.thumbnailUrl
+                val own = inLibrary(id)
+                var length = s.durationText ?: own?.durationText
+                cover = cover ?: own?.thumbnailUrl
                 // A file of yours with no picture: the cover of its album (another file in the folder).
                 if (cover == null && id.startsWith("webdav:")) {
-                    cover = folderCovers[id.substringBeforeLast('/')]
+                    cover = folderCover(id.substringBeforeLast('/'))
                 }
                 // Looked for in the last week and not found: not searched again on every start.
                 val tried = prefs?.getLong(NO_COVER + id, 0L) ?: 0L

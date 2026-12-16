@@ -305,20 +305,71 @@ object WebDavRepository {
      * takes it back when memory runs short instead of it staying for the app's whole life.
      * Single songs, albums, artists and searches go to [LibraryIndex] instead.
      */
-    @Volatile
-    private var inMemoryRef: java.lang.ref.SoftReference<List<Song>>? = null
+    // BitChord Audio: held only while in use — let go 30 s after it was last asked for. Held
+    // softly before, Android kept it (70 MB) until memory was nearly out, which is when
+    // everything had already started to stutter.
+    @Volatile private var heldList: List<Song>? = null
+    @Volatile private var lastUse = 0L
+    @Volatile private var releaseJob: kotlinx.coroutines.Job? = null
+    private const val HOLD_MS = 30_000L
     private var inMemory: List<Song>?
-        get() = inMemoryRef?.get()
-        set(v) { inMemoryRef = v?.let { java.lang.ref.SoftReference(it) } }
+        get() = heldList?.also { touch() }
+        set(v) { heldList = v; touch() }
+
+    private fun touch() {
+        lastUse = System.currentTimeMillis()
+        if (heldList == null || releaseJob?.isActive == true) return
+        releaseJob = scope.launch {
+            while (true) {
+                kotlinx.coroutines.delay(10_000)
+                if (System.currentTimeMillis() - lastUse > HOLD_MS && LibraryIndex.count() > 0) { heldList = null; break }
+            }
+        }
+    }
 
     /** BitChord Audio: one song of the library by its id, without the whole list. */
-    fun song(id: String?): Song? = inMemoryRef?.get()?.firstOrNull { it.videoId == id } ?: LibraryIndex.song(id)
+    fun song(id: String?): Song? =
+        LibraryIndex.song(id) ?: if (LibraryIndex.count() > 0) null else heldList?.firstOrNull { it.videoId == id }
+
+    /**
+     * BitChord Audio: the songs (up to [limit]) that [pred] picks, looked for by name in the
+     * library's database without the whole list in memory. [pred] sees the id, title, artist
+     * and album only; the songs returned are whole.
+     */
+    fun findAll(limit: Int = Int.MAX_VALUE, pred: (Song) -> Boolean): List<Song> {
+        if (!isConfigured()) return emptyList()
+        heldList?.let { return it.asSequence().filter(pred).take(limit).toList() }
+        if (LibraryIndex.count() == 0) return library().asSequence().filter(pred).take(limit).toList()
+        val ids = ArrayList<String>()
+        LibraryIndex.scan { s -> if (pred(s)) ids += s.videoId; ids.size < limit }
+        return ids.mapNotNull { LibraryIndex.song(it) }
+    }
+
+    fun findFirst(pred: (Song) -> Boolean): Song? = findAll(1, pred).firstOrNull()
+
+    /**
+     * BitChord Audio: what the library is now, as a short string: it changes only when the
+     * listing does. What indexes built over the library are kept by — the list itself is let
+     * go of between uses, so "the same list object" no longer says "the same library".
+     */
+    fun version(): String = LibraryIndex.signature() ?: "held:${System.identityHashCode(heldList)}"
+
+    /** BitChord Audio: every song by its names (id, title, artist, album), without holding the list. */
+    fun forEachLight(block: (Song) -> Unit) {
+        if (!isConfigured()) return
+        heldList?.let { list -> list.forEach(block); return }
+        if (LibraryIndex.count() == 0) { library().forEach(block); return }
+        LibraryIndex.scan { block(it); true }
+    }
+
+    /** BitChord Audio: whether the library has the file [id]. */
+    fun has(id: String?): Boolean = LibraryIndex.has(id) || (LibraryIndex.count() == 0 && heldList?.any { it.videoId == id } == true)
 
     /** BitChord Audio: the whole list if it is held in memory right now (for the memory census). */
-    fun held(): List<Song>? = inMemoryRef?.get()
+    fun held(): List<Song>? = heldList
 
     /** BitChord Audio: how many songs the library has, without the whole list. */
-    fun count(): Int = LibraryIndex.count().takeIf { it > 0 } ?: inMemoryRef?.get()?.size ?: 0
+    fun count(): Int = LibraryIndex.count().takeIf { it > 0 } ?: heldList?.size ?: 0
 
     /**
      * The library as last known, without asking the server — what
@@ -445,8 +496,8 @@ object WebDavRepository {
         registerLyrics(listing)
         publishLyrics(listing.lyrics.map { it.url })
         inMemory = songs
-        savedFile?.let { SongListStore.save(it, songs) }
-        LibraryIndex.replaceAll(songs)
+        // BitChord Audio: the JSON copy (every song in one file) only when the listing changed.
+        if (LibraryIndex.replaceAll(songs)) savedFile?.let { SongListStore.save(it, songs) }
         // BitChord Audio: likes of files that have moved or been renamed, moved to them.
         runCatching { com.music.bitchord.data.LocalLikes.relink(songs) }
             .onFailure { TrackLog.w(TAG, "likes: relinking failed: ${it.message}") }
@@ -487,8 +538,7 @@ object WebDavRepository {
         val listing = lastListing ?: return@withContext null
         songsOf(listing).also { songs ->
             inMemory = songs
-            savedFile?.let { SongListStore.save(it, songs) }
-            LibraryIndex.replaceAll(songs)
+            if (LibraryIndex.replaceAll(songs)) savedFile?.let { SongListStore.save(it, songs) }
         }
     }
 

@@ -106,7 +106,10 @@ object SongFamily {
             }
         }
         pool += found
-        val own = (com.music.bitchord.data.webdav.WebDavRepository.library() + OwnLibrary.uploads.value).mapTo(HashSet()) { it.videoId }
+        val own = HashSet<String>().apply {
+            com.music.bitchord.data.webdav.WebDavRepository.forEachLight { add(it.videoId) }
+            OwnLibrary.uploads.value.forEach { add(it.videoId) }
+        }
         performancesAmong(song, pool, own).also { remember(song, perf = it) }
     }
 

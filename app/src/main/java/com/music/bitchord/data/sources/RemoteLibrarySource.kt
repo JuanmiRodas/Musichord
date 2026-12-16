@@ -51,13 +51,11 @@ class RemoteLibrarySource(
         ) return emptyList()
         val words = norm(query).split(' ').filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
-        return WebDavRepository.library()
-            .asSequence()
-            .map { song -> song to norm("${song.title} ${song.artist} ${song.albumName.orEmpty()}") }
-            .filter { (_, hay) -> words.all { it in hay } }
-            .map { it.first }
-            .take(limit)
-            .toList()
+        // BitChord Audio: looked for in the library's database, not over the whole list in memory.
+        return WebDavRepository.findAll(limit) { song ->
+            val hay = norm("${song.title} ${song.artist} ${song.albumName.orEmpty()}")
+            words.all { it in hay }
+        }
     }
 
     override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? {

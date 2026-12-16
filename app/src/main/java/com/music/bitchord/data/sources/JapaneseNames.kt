@@ -441,7 +441,7 @@ object JapaneseNames {
     private fun artistFromLibrary(artist: String, found: Found) {
         ArtistLinks.aliases(artist).forEach { found.artist(it, trusted = true) }
         val names = HashSet<String>()
-        WebDavRepository.library().forEach { names += it.artist }
+        WebDavRepository.forEachLight { names += it.artist }
         LikedMusicCache.load(LikedMusicCache.lastProfile)?.songs?.forEach { names += it.artist }
         names.asSequence().filter { JapaneseReading.isJapanese(it) }.take(5_000).forEach { found.artist(it, trusted = false) }
     }

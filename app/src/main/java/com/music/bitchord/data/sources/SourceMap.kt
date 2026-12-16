@@ -101,17 +101,16 @@ object SourceMap {
      */
     fun audit(liked: List<Song>) {
         if (audited || liked.isEmpty()) return
-        val library = WebDavRepository.library()
-        if (library.isEmpty()) return
+        if (WebDavRepository.count() == 0) return
         audited = true
-        val files = library.associateBy { it.videoId }
+        // BitChord Audio: each linked file read on its own, not the whole library at once.
         val byId = liked.associateBy { it.videoId }
         var kept = 0
         val wrong = ArrayList<String>()
         for ((id, e) in entries.entries.toList()) {
             val fileId = e.file ?: continue
             val song = byId[id] ?: continue
-            val file = files[fileId] ?: continue
+            val file = WebDavRepository.song(fileId) ?: continue
             // A music video runs longer than the song (intro, outro): its length isn't the test.
             val video = runCatching { com.music.bitchord.data.SongVersions.looksLikeVideo(song) }.getOrDefault(false)
             val ok = OwnFileMatcher.sameRecording(song.title, song.albumName, seconds(song.durationText), file.title, file.albumName, seconds(file.durationText), lengthsChecked = video)
@@ -172,18 +171,10 @@ object SourceMap {
         if (e.gen % 100 != MATCHER_VERSION) return null
         if (e.file == null) return e.takeIf { it.gen == gen() }
         // A file that has gone is matched again.
-        return e.takeIf { e.file in libraryIds() }
+        return e.takeIf { WebDavRepository.has(e.file) }
             ?: run { entries.remove(videoId); null }
     }
 
-    @Volatile
-    private var ids: Pair<List<Song>, Set<String>>? = null
-
-    private fun libraryIds(): Set<String> {
-        val library = WebDavRepository.library()
-        ids?.let { (of, set) -> if (of === library) return set }
-        return library.mapTo(HashSet()) { it.videoId }.also { ids = library to it }
-    }
 
     private val counterparts = ConcurrentHashMap<String, String>()
     private val noCounterpart: MutableSet<String> = ConcurrentHashMap.newKeySet()

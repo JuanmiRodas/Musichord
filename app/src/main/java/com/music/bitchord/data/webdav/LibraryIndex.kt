@@ -28,6 +28,35 @@ object LibraryIndex {
 
     fun init(context: Context) {
         if (helper == null) helper = Helper(context.applicationContext)
+        if (prefs == null) prefs = context.getSharedPreferences("bitchord_library_index", Context.MODE_PRIVATE)
+    }
+
+    @Volatile private var prefs: android.content.SharedPreferences? = null
+
+    /** The fingerprint of what was written last; null before the first write. */
+    fun signature(): String? = prefs?.getString("signature", null)?.takeIf { count() > 0 }
+
+    /** Whether the library has the file [id]. */
+    fun has(id: String?): Boolean {
+        if (id.isNullOrBlank()) return false
+        return runCatching {
+            db()?.rawQuery("SELECT 1 FROM songs WHERE id = ? LIMIT 1", arrayOf(id))?.use { it.moveToFirst() } == true
+        }.getOrDefault(false)
+    }
+
+    /** A fingerprint of [songs] as written: ids, names, albums, covers, lengths, in order. */
+    fun signatureOf(songs: List<Song>): String {
+        var h = 1125899906842597L
+        for (s in songs) {
+            h = 31 * h + s.videoId.hashCode()
+            h = 31 * h + s.title.hashCode()
+            h = 31 * h + s.artist.hashCode()
+            h = 31 * h + (s.albumName?.hashCode() ?: 0)
+            h = 31 * h + (s.thumbnailUrl?.hashCode() ?: 0)
+            h = 31 * h + (s.durationText?.hashCode() ?: 0)
+            h = 31 * h + (s.sourceQuality?.hashCode() ?: 0)
+        }
+        return "${songs.size}:$h"
     }
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, VERSION) {
@@ -62,9 +91,15 @@ object LibraryIndex {
     private fun folderOf(id: String): String =
         id.removePrefix("webdav:").substringBeforeLast('/')
 
-    /** The whole library, as listed: every row replaced in one transaction. */
-    fun replaceAll(songs: List<Song>) {
-        val db = db() ?: return
+    /**
+     * The whole library, as listed: every row replaced in one transaction. BitChord Audio: only
+     * when it differs from what was written last (it was written whole — 3.5 s, and the
+     * memory of every row — on every start and every tag read). Returns whether it wrote.
+     */
+    fun replaceAll(songs: List<Song>): Boolean {
+        val db = db() ?: return false
+        val signature = signatureOf(songs)
+        if (prefs?.getString("signature", null) == signature && count() == songs.size) return false
         val started = System.currentTimeMillis()
         db.beginTransaction()
         try {
@@ -98,7 +133,9 @@ object LibraryIndex {
             runCatching { db.endTransaction() }
         }
         cachedCount = -1
+        prefs?.edit()?.putString("signature", signature)?.apply()
         TrackLog.d(TAG, "library index: ${songs.size} songs written in ${System.currentTimeMillis() - started} ms")
+        return true
     }
 
     @Volatile private var cachedCount = -1
@@ -161,6 +198,28 @@ object LibraryIndex {
             "SELECT s.json FROM songs_fts f JOIN songs s ON s.id = f.id WHERE songs_fts MATCH ? ORDER BY s.pos LIMIT $limit",
             arrayOf(match),
         )
+    }
+
+    /**
+     * BitChord Audio: every song by its names only (id, title, artist, album — no cover, no
+     * length), one at a time and without parsing each row, until [block] says stop. For the
+     * jobs that look for a few songs among all of them.
+     */
+    fun scan(block: (Song) -> Boolean) {
+        runCatching {
+            db()?.rawQuery("SELECT id, title, artist, album FROM songs ORDER BY pos", null)?.use { c ->
+                while (c.moveToNext()) {
+                    val s = Song(
+                        videoId = c.getString(0),
+                        title = c.getString(1).orEmpty(),
+                        artist = c.getString(2).orEmpty(),
+                        thumbnailUrl = null,
+                        albumName = c.getString(3),
+                    )
+                    if (!block(s)) break
+                }
+            }
+        }
     }
 
     /** Every song, a page at a time: for the few jobs that do go through all of them. */

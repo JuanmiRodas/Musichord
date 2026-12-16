@@ -44,7 +44,7 @@ object PendingCoverWrites {
         val images = HashMap<String, CoverWriter.Image?>()
         for ((fileId, url) in waiting) {
             if (AppSettings.meteredConnection.value != false) break
-            val file: Song = WebDavRepository.library().firstOrNull { it.videoId == fileId } ?: run {
+            val file: Song = WebDavRepository.song(fileId) ?: run {
                 prefs?.edit()?.remove(fileId)?.apply(); null
             } ?: continue
             val image = images.getOrPut(url) { CoverWriter.fetch(url) } ?: continue

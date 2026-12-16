@@ -77,10 +77,7 @@ object CoverOverrides {
         if (WebDavConfig.isWebDavId(song.videoId) || com.music.bitchord.data.sources.SourceRegistry.parseTrackKey(song.videoId) != null) return null
         val copy = when (val c = PreferredSource.get(song)) {
             is PreferredSource.File -> {
-                val library = com.music.bitchord.data.webdav.WebDavRepository.library()
-                val index = libraryIndex?.takeIf { it.first === library }?.second
-                    ?: library.associateBy { it.videoId }.also { libraryIndex = library to it }
-                index[c.id]
+                com.music.bitchord.data.webdav.WebDavRepository.song(c.id)
             }
             is PreferredSource.Chosen -> c.song
             else -> null

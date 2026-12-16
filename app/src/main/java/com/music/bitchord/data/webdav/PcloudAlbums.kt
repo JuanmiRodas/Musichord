@@ -24,7 +24,7 @@ object PcloudAlbums {
     /** The album page of [song] from your own library, or null when none of yours is on it. */
     fun pageIdOf(song: Song): String? {
         val album = (if (WebDavConfig.isWebDavId(song.videoId)) {
-            WebDavRepository.library().firstOrNull { it.videoId == song.videoId }?.albumName?.takeIf { it.isNotBlank() }
+            WebDavRepository.song(song.videoId)?.albumName?.takeIf { it.isNotBlank() }
         } else {
             null
         }) ?: song.albumName?.takeIf { it.isNotBlank() } ?: ""

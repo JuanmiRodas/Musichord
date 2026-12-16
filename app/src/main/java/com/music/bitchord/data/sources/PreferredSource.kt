@@ -60,7 +60,7 @@ object PreferredSource {
         val kinds = OwnFileMatcher.kindsOf(title, album)
         val picked: Song? = when (choice) {
             is Chosen -> choice.song
-            is File -> libraryById()[choice.id]
+            is File -> com.music.bitchord.data.webdav.WebDavRepository.song(choice.id)
             else -> null
         }
         if (picked != null && OwnFileMatcher.kindsOf(picked.title, picked.albumName.takeIf { album != null }) != kinds) return null
@@ -69,13 +69,6 @@ object PreferredSource {
 
     fun get(song: Song): Choice? = get(song.title, song.artist, song.albumName)
 
-    @Volatile private var libIndex: Pair<List<Song>, Map<String, Song>>? = null
-
-    private fun libraryById(): Map<String, Song> {
-        val library = com.music.bitchord.data.webdav.WebDavRepository.library()
-        libIndex?.takeIf { it.first === library }?.let { return it.second }
-        return library.associateBy { it.videoId }.also { libIndex = library to it }
-    }
 
     fun prefersYouTube(title: String, artist: String): Boolean = get(title, artist) == YouTube
 

@@ -2366,6 +2366,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         super.onCleared()
     }
 
+    @Volatile private var backgroundJobsStarted = false
+
+    private suspend fun startBackgroundJobs(liked: List<Song>) {
+        // The first minute is for opening the app and playing.
+        delay(60_000)
+        suspend fun step(block: suspend () -> Unit) {
+            runCatching { block() }
+            delay(5_000)
+        }
+        // BitChord Audio: every song's other performances, mapped in the background.
+        step { com.music.bitchord.data.SongFamily.mapAll() }
+        // BitChord Audio: the songs' DNA for your whole library, at night.
+        step { com.music.bitchord.data.dna.SongDna.fillAll() }
+        // BitChord Audio: downloads replaced by your library's MP3 320 / lossless, and the
+        // phone's to-do for the Mac app (at night).
+        step { com.music.bitchord.data.webdav.LibraryQuality.start(getApplication()) }
+        // BitChord Audio: covers for your local likes shown without one.
+        step { withContext(Dispatchers.IO) { com.music.bitchord.data.LocalLikes.fillCovers() } }
+        // BitChord Audio: karaoke versions out of your likes (asked for once).
+        step { dropKaraokeLikes() }
+        // BitChord Audio: every link to your files heard, as Shazam would, before it is trusted.
+        step { com.music.bitchord.playback.smart.AudioCheck.start() }
+        // BitChord Audio: the library assistant, on its own at night.
+        step {
+            com.music.bitchord.data.cleanup.LikedVideos.swapLike = { v, s -> swapLike(v, s) }
+            com.music.bitchord.data.cleanup.Assistant.start()
+        }
+        // BitChord Audio: missing details (album, artist, cover) filled into your files.
+        step { com.music.bitchord.data.covers.MetadataFill.start(getApplication()) }
+        // BitChord Audio: the links to your files made by the older matcher, checked once.
+        step { withContext(Dispatchers.Default) { com.music.bitchord.data.sources.SourceMap.audit(LikedMusicCache.likedSongs.value.ifEmpty { liked }) } }
+    }
+
     // BitChord Audio: songs un-liked here that YouTube still lists — un-liked there again, once a run.
     private val unlikedAgain = java.util.Collections.synchronizedSet(HashSet<String>())
 
@@ -2385,26 +2418,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 swapLikedVideos(it)
                 // BitChord Audio: official Latin names for your likes, in the background.
                 com.music.bitchord.data.names.OfficialNames.enqueue(it)
-                // BitChord Audio: every song's other performances, mapped in the background.
-                com.music.bitchord.data.SongFamily.mapAll()
-                // BitChord Audio: the songs' DNA for your whole library, at night.
-                com.music.bitchord.data.dna.SongDna.fillAll()
-                // BitChord Audio: downloads replaced by your library's MP3 320 / lossless, and the
-                // phone's to-do for the Mac app (at night).
-                com.music.bitchord.data.webdav.LibraryQuality.start(getApplication())
-                // BitChord Audio: covers for your local likes shown without one.
-                viewModelScope.launch(Dispatchers.IO) { runCatching { com.music.bitchord.data.LocalLikes.fillCovers() } }
-                // BitChord Audio: karaoke versions out of your likes (asked for once).
-                dropKaraokeLikes()
-                // BitChord Audio: every link to your files heard, as Shazam would, before it is trusted.
-                com.music.bitchord.playback.smart.AudioCheck.start()
-                // BitChord Audio: the library assistant, on its own at night.
-                com.music.bitchord.data.cleanup.LikedVideos.swapLike = { v, s -> swapLike(v, s) }
-                com.music.bitchord.data.cleanup.Assistant.start()
-                // BitChord Audio: missing details (album, artist, cover) filled into your files.
-                com.music.bitchord.data.covers.MetadataFill.start(getApplication())
-                // BitChord Audio: the links to your files made by the older matcher, checked once.
-                launch(Dispatchers.Default) { runCatching { com.music.bitchord.data.sources.SourceMap.audit(it) } }
+                // BitChord Audio: the library's background jobs start once a run, one after
+                // another (they all ran at once, on every change of your likes, and took the
+                // memory to 498 of 512 MB in the first half minute).
+                if (!backgroundJobsStarted) {
+                    backgroundJobsStarted = true
+                    val liked = it
+                    launch { startBackgroundJobs(liked) }
+                }
             }
         }
         // BitChord Audio: lists kept downloaded (the switch at the top of a playlist, Liked Music

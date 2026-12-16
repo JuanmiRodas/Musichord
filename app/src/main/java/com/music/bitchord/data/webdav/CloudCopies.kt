@@ -83,7 +83,7 @@ object CloudCopies {
 
     /** The folder of [artist] in your pCloud library, from a file of theirs already there. */
     private fun artistDir(artist: String): String? {
-        val file = WebDavRepository.library().firstOrNull { OwnFileMatcher.sameArtist(artist, it.artist) } ?: return null
+        val file = WebDavRepository.findFirst { OwnFileMatcher.sameArtist(artist, it.artist) }?.let { WebDavRepository.song(it.videoId) ?: it } ?: return null
         val url = WebDavConfig.fileUrlOf(file.videoId) ?: return null
         val albumDir = url.substringBeforeLast('/')
         val folderName = WebDavRepository.artistFolderOf(file.videoId)
