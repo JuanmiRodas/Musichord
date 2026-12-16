@@ -2,6 +2,7 @@ import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { recentLines } from './changeLog';
+import { applyDiscography, discographyArtists, type ArtistDiscography } from './discography';
 import { Likes, type LikeOp, type SongLink } from './likes';
 import { nameOf, nfc, parentOf } from './paths';
 import { Biblioteca } from './service';
@@ -315,6 +316,13 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
     return folder(str(dir));
   });
   on('biblioteca:songs', () => songs());
+  // YouTube Music releases of each artist (the page reads them; song-links learns their ids).
+  on('biblioteca:discography-artists', () => discographyArtists(songLinks(), new Set(likesStore().list().map((l) => l.key))));
+  on('biblioteca:discography', (disco) => {
+    const result = applyDiscography(biblioteca().root, disco as ArtistDiscography);
+    linksCache = null;
+    return result;
+  });
   on('biblioteca:series-for', (items) => seriesFor(Array.isArray(items) ? (items as { key: string; y?: string[]; album?: string }[]) : []));
   on('biblioteca:changes', (limit) => recentLines(typeof limit === 'number' ? limit : 500));
   on('biblioteca:rescan', (dir) => (str(dir) ? biblioteca().rescan(nfc(str(dir))) : biblioteca().fullScan('manual')));

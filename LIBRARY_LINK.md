@@ -302,3 +302,14 @@ fichas del catálogo que nombran la ruta o la carpeta antigua, `catalog/folders.
 `00 - Lista completa.m3u` / `00 - Dónde está cada canción.txt` de las carpetas afectadas. Copia de cada archivo antes
 de escribirlo en `claude-changes/watcher/<fecha>/`. A las canciones nuevas sin `BITCHORD_ID` se lo pone BitChord
 Library (orden `tags` en su buzón), con el mismo valor que les dio `song-links.json`.
+
+### 2026-12-16 · Mac · `song-links.json`: todos los lanzamientos de YouTube Music de cada grabación
+
+El Mac (BitChord Audio for Mac, `biblioteca/discography.ts`) lee de noche (01:00–07:00, una petición cada 4 s, los
+artistas con más Me gusta primero; cada artista otra vez a los 30 días) los álbumes y singles de cada artista en
+YouTube Music y añade a `y` de cada grabación los ids de todos los lanzamientos donde sale: recopilatorios, best-ofs,
+reediciones. Solo cuando la pista es claramente esa grabación: mismo artista principal, mismo título (romaji o
+japonés), misma versión (live, remix, cover, instrumental…) y duración a ±4 s; si podría ser dos grabaciones, no se
+añade. Así una canción reproducida desde un recopilatorio (p. ej. «ZARD Best Request ~35th Anniversary~») se reconoce
+como tu archivo. Copia de `song-links.json` antes del primer cambio de cada día en
+`claude-changes/discography/<fecha>/`; cada artista deja una línea en `changes/<mes>.jsonl`.

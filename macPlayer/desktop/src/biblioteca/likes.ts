@@ -64,7 +64,7 @@ export const loose = (t?: string, a?: string) =>
     .replace(/[^\p{L}\p{N}|]+/gu, '')}`;
 
 /** The main artist, for comparing: "Aitana, Fangoria" → "aitana". */
-const mainArtist = (a: string) =>
+export const mainArtist = (a: string) =>
   nfc(a.split(/\s*(?:,|、|&|＆|\bfeat\.?|\bft\.?|×|\sx\s|\swith\s)\s*/)[0] ?? a)
     .toLowerCase()
     .replace(/\(.*?\)|\[.*?\]/g, '')

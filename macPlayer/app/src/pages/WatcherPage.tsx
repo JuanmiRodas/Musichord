@@ -1,3 +1,4 @@
+import { discographyRunning, readDiscographies, stopDiscographies } from '@/biblioteca/discography';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, FilePlus2, FileX2, FolderInput, Map as MapIcon, PauseCircle, Pencil, Info } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -98,6 +99,7 @@ export default function WatcherPage() {
       )}
       <div className="mx-(--body-gutter) mt-4 flex flex-wrap gap-2">
         <Pill onClick={() => void lib!.rescan()}>Rescan everything now</Pill>
+        <DiscographyButton />
         {(['all', 'moves', 'adds', 'removes'] as const).map((k) => (
           <Pill key={k} active={kinds === k} onClick={() => setKinds(k)}>
             {{ all: 'All', moves: 'Moves', adds: 'Added', removes: 'Removed' }[k]}
@@ -162,5 +164,26 @@ function Settings({ settings }: { settings: LibSettings }) {
         </label>
       </div>
     </details>
+  );
+}
+
+/** BitChord Audio: reads the artists' YouTube Music releases now (otherwise at night). */
+function DiscographyButton() {
+  const [state, setState] = useState<string | null>(null);
+  return (
+    <Pill
+      active={discographyRunning()}
+      onClick={() => {
+        if (discographyRunning()) {
+          stopDiscographies();
+          setState('Stopping…');
+          return;
+        }
+        setState('Reading YouTube Music releases…');
+        void readDiscographies(true).then((added) => setState(`Done: ${added} more YouTube ids linked to your files`));
+      }}
+    >
+      {state ?? 'Read YouTube Music releases now'}
+    </Pill>
   );
 }

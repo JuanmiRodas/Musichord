@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { aliasTarget } from './alias';
 import { diffEntries, folderMoves, looksLikeOutage, type Entry } from './diff';
 import { webdavId } from './paths';
+import { titleKeys as dTitleKeys } from './discography';
 import { artistOfPath, sameArtist } from './likes';
 import { barsBox } from './protocol';
 
@@ -89,5 +90,13 @@ describe('Likes: covers stay apart from the original', () => {
     expect(sameArtist('Aitana, Fangoria', 'Aitana')).toBe(true);
     expect(sameArtist(undefined, 'ZARD')).toBe(true);
     expect(artistOfPath('Otros artistas/JPOP/SARD UNDERGROUND/マイ フレンド - SARD UNDERGROUND - 2019.m4a')).toBe('SARD UNDERGROUND');
+  });
+});
+
+describe('Discography matching keys', () => {
+  it('joins romaji and Japanese titles and keeps versions apart', () => {
+    expect(dTitleKeys('Ame ni Nurete (雨に濡れて)')).toContain('雨に濡れて#');
+    expect(dTitleKeys('雨に濡れて')).toEqual(['雨に濡れて#']);
+    expect(dTitleKeys('雨に濡れて (Live)')[0]).toBe('雨に濡れて#live');
   });
 });

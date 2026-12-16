@@ -2,6 +2,7 @@
 import { useBibliotecaEvents } from '@/biblioteca/api';
 import { useLikesSync } from '@/biblioteca/likesSync';
 import { countPlays } from '@/biblioteca/plays';
+import { useDiscographyNights } from '@/biblioteca/discography';
 import { resumeSession } from '@/party/listenTogether';
 import { startPartySync } from '@/party/partySync';
 import { useDiscordPresence } from '@/playback/discordPresence';
@@ -50,6 +51,7 @@ export function AppShell() {
   useBibliotecaEvents();
   useLikesSync();
   countPlays();
+  useDiscographyNights();
   useDiscordPresence();
   // Listen Together: pick a party back up after a reload, and keep the player in step with it.
   useEffect(() => {
