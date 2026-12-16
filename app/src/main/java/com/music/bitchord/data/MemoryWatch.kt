@@ -161,6 +161,12 @@ object MemoryWatch {
         val parts = listOf(
             runCatching { com.music.bitchord.data.webdav.WebDavRepository.held()?.let { est("library held", it) } ?: "library not held (${com.music.bitchord.data.webdav.WebDavRepository.count()} in the database)" }.getOrDefault("library ?"),
             runCatching { est("liked", LikedMusicCache.likedSongs.value) }.getOrDefault("liked ?"),
+            runCatching {
+                com.music.bitchord.data.sources.OwnFileMatcher.indexSize()?.let { (names, entries) ->
+                    // A key string (~60 bytes) and a list slot per name, a reference per entry.
+                    "matcher names $names ≈ ${(names * 120L + entries * 8L) / (1024 * 1024)} MB"
+                } ?: "matcher names not held"
+            }.getOrDefault("matcher ?"),
             runCatching { est("local likes", LocalLikes.liked.value.values) }.getOrDefault("local likes ?"),
             runCatching { est("offline lists", OfflinePlaylists.playlists.value.flatMap { it.songs }) }.getOrDefault("offline lists ?"),
             runCatching { est("downloads", com.music.bitchord.download.Downloads.savedMetadataSongs()) }.getOrDefault("downloads ?"),

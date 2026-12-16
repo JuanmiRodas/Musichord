@@ -196,6 +196,9 @@ object OwnFileMatcher {
         get() = indexedRef?.get()
         set(v) { indexedRef = v?.let { java.lang.ref.SoftReference(it) } }
 
+    /** BitChord Audio: for the memory census — the name index's names and entries, when held. */
+    fun indexSize(): Pair<Int, Int>? = indexedRef?.get()?.second?.let { m -> m.size to m.values.sumOf { it.size } }
+
     /** Files whose title tag was cut off, by the key it starts with. */
     @Volatile
     private var truncated: List<Pair<String, Song>> = emptyList()

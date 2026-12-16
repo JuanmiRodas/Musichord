@@ -188,7 +188,7 @@ object LikesImport {
     private fun check(likes: org.json.JSONArray) {
         val liked = LikedMusicCache.likedIds.value
         val local = LocalLikes.liked.value
-        var inPlace = 0; var total = 0
+        var inPlace = 0; var total = 0; var retry = 0
         val notLiked = ArrayList<String>(); val stillLiked = ArrayList<String>()
         for (i in 0 until likes.length()) {
             val o = likes.optJSONObject(i) ?: continue
@@ -204,8 +204,22 @@ object LikesImport {
             total++
             if (LikedMusicCache.wasUnliked(file.videoId)) { inPlace++; continue }
             val own = LibraryLinks.youTubeIdsOf(file.videoId)
-            var ok = local.containsKey(file.videoId) || own.any { it in liked }
-            if (!ok) notLiked += name
+            // Liked: the file here, one of its own YouTube songs, the liked song `y` itself (a plain
+            // like), or the song the file's heart is tied to.
+            val y = o.optString("y").takeIf { it.length == 11 }
+            var ok = local.containsKey(file.videoId) || own.any { it in liked } ||
+                (!key.startsWith(REPLACE) && y != null && y in liked) ||
+                LocalLikes.links.value[file.videoId]?.let { it in liked || local.containsKey(it) } == true
+            if (!ok) {
+                notLiked += name
+                // Applied again on the next run (twice at most): a like that didn't take.
+                val p = prefs
+                val tries = p?.getInt("t:$key", 0) ?: 2
+                if (tries < 2 && (y == null || !LikedMusicCache.wasUnliked(y))) {
+                    p?.edit()?.putInt("t:$key", tries + 1)?.remove("k:$key")?.remove("r3:$key")?.putBoolean("done", false)?.apply()
+                    retry++
+                }
+            }
             if (key.startsWith(REPLACE)) {
                 val old = o.optString("y").takeIf { it.length == 11 } ?: likedMatch(o, key.removePrefix(REPLACE), own)
                 val same = old != null && old in own && com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(file.artist, o.optString("a"))
@@ -217,7 +231,8 @@ object LikesImport {
             TAG,
             "likes check: $inPlace of $total reviewer likes in place" +
                 (if (notLiked.isEmpty()) "" else "; ${notLiked.size} files not liked: ${notLiked.take(15).joinToString()}") +
-                (if (stillLiked.isEmpty()) "" else "; ${stillLiked.size} earlier versions still liked: ${stillLiked.take(15).joinToString()}"),
+                (if (stillLiked.isEmpty()) "" else "; ${stillLiked.size} earlier versions still liked: ${stillLiked.take(15).joinToString()}") +
+                (if (retry == 0) "" else "; $retry applied again on the next run"),
         )
     }
 
