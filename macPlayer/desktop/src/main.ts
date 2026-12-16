@@ -22,6 +22,7 @@ import { playbackFlush, playbackGet, playbackSaveNow, playbackSet } from './play
 import { browserWindows, closeBrowserWindow, openBrowserWindow, openExternally, opensInApp } from './windows';
 // BitChord Audio: Biblioteca (Music collection, Library view, watcher, BitChord Likes).
 import { libScheme, serveBiblioteca } from './biblioteca/protocol';
+import { mountAlive } from './biblioteca/mount';
 import { applyLoginItem, biblioteca, openedHidden, serveBibliotecaIpc } from './biblioteca/ipc';
 
 
@@ -414,4 +415,11 @@ app.on('before-quit', () => {
   extensionStorage().flush();
   flushDesktopSettings();
   configFlush();
+});
+
+// BitChord Audio: everything is saved by now (before-quit). A read of a stuck pCloud Drive
+// still waiting in a worker would keep Node from shutting down for good, so don't wait for it.
+app.on('will-quit', () => {
+  if (!mountAlive()) app.exit(0);
+  else setTimeout(() => app.exit(0), 3000).unref();
 });
