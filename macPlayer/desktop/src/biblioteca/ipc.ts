@@ -124,6 +124,15 @@ function songs() {
     dirSeries.set(dir, found);
     return found;
   };
+  // BitChord Audio: where else each real file is filed (its Finder aliases): a single that is also
+  // an opening lives in Singles/ with an alias in Openings/, and the Library must say Openings.
+  const aliasDirs = new Map<string, string[]>();
+  for (const e of biblioteca().index.entries.values()) {
+    if (e.kind !== 'alias' || !e.target) continue;
+    const t = nfc(e.target);
+    aliasDirs.set(t, [...(aliasDirs.get(t) ?? []), parentOf(e.p)]);
+  }
+  const recSection = catalogSections();
   for (const e of biblioteca().index.entries.values()) {
     if (e.kind !== 'audio') continue;
     const link = byF.get(e.p);
@@ -133,8 +142,20 @@ function songs() {
     const dir = seriesDirOf(parentOf(e.p)) ?? (t.series ? (byName.get(nfc(t.series).toLowerCase()) ?? null) : null);
     let sr = null;
     if (dir) {
-      const inside = e.p.startsWith(`${dir}/`) ? e.p.slice(dir.length + 1).split('/') : [];
-      sr = { type: series[dir]!.type, id: series[dir]!.id, name: nameOf(dir), dir, section: inside.length > 1 ? inside[0]! : 'Other' };
+      const sectionIn = (p: string) => {
+        const inside = p.startsWith(`${dir}/`) ? p.slice(dir.length + 1).split('/') : [];
+        return inside.length > 1 ? inside[0]! : 'Other';
+      };
+      // The series page's own placement (catalog recs/ `in`) wins, so the Mac and the phone agree;
+      // then an alias in Openings/Endings/Películas; then the file's own folder.
+      const id = t.bitchordId ?? link?.id ?? null;
+      const candidates = [
+        ...(id ? (recSection(id, series[dir]!.id) ?? []) : []),
+        ...(aliasDirs.get(e.p) ?? []).map((d) => sectionIn(`${d}/x`)),
+        sectionIn(e.p),
+      ];
+      const section = candidates.reduce((best, c) => (SECTION_PRIORITY(c) < SECTION_PRIORITY(best) ? c : best), candidates[candidates.length - 1]!);
+      sr = { type: series[dir]!.type, id: series[dir]!.id, name: nameOf(dir), dir, section };
     }
     out.push({
       sr,
@@ -155,6 +176,51 @@ function songs() {
     });
   }
   return out;
+}
+
+/** BitChord Audio: a song's role, best first: an opening is an Opening even when its file is the single. */
+const PRIORITY = ['Openings', 'Endings', 'Películas'];
+const SECTION_PRIORITY = (name: string) => {
+  const i = PRIORITY.indexOf(name);
+  return i < 0 ? PRIORITY.length : i;
+};
+
+/** Catalog section ids (page.json) → Biblioteca's section folder names, as the Library view shows them. */
+const SECTION_OF_CATALOG: Record<string, string> = {
+  openings: 'Openings',
+  endings: 'Endings',
+  movies: 'Películas',
+  characters: 'Character songs',
+  soundtracks: 'Soundtracks',
+  discography: 'Singles',
+};
+
+/**
+ * BitChord Audio: the catalog's own placement of a song (recs/<x>.json `in`), the same
+ * data the phone's series pages read: BITCHORD_ID → the sections of [seriesId] it is in.
+ */
+function catalogSections(): (id: string, seriesId: string) => string[] | null {
+  const dir = join(biblioteca().root, '.bitchord-library', 'catalog', 'recs');
+  const shards = new Map<string, Record<string, { in?: { series?: string; section?: string }[] }>>();
+  return (id, seriesId) => {
+    const key = id.replace(/^bc:/, '');
+    const shard = key[0]?.toLowerCase();
+    if (!shard) return null;
+    if (!shards.has(shard)) {
+      try {
+        shards.set(shard, JSON.parse(readFileSync(join(dir, `${shard}.json`), 'utf8')));
+      } catch {
+        shards.set(shard, {});
+      }
+    }
+    const rec = shards.get(shard)![key] ?? shards.get(shard)![`bc:${key}`];
+    if (!rec?.in) return null;
+    const out = rec.in
+      .filter((i) => !i.series || i.series === seriesId || i.series.endsWith(`/${seriesId}`))
+      .map((i) => SECTION_OF_CATALOG[i.section ?? ''])
+      .filter((x): x is string => !!x);
+    return out.length ? out : null;
+  };
 }
 
 /** BitChord Audio: names of the catalog's series (anime-index / games-index), normalised, for matching. */
