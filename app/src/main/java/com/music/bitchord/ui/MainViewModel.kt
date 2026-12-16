@@ -155,7 +155,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * paging or de-duplication ever sees it.
      */
     val home: StateFlow<UiState<List<HomeShelf>>> = combine(_home, _signedIn) { state, signedIn ->
-        if (signedIn && state is UiState.Success) UiState.Success(listOf(pinnedLikedShelf()) + state.data) else state
+        if (signedIn && state is UiState.Success) UiState.Success(listOf(pinnedLikedShelf()) + withoutYouTubeLikedCards(state.data)) else state
     }.stateIn(viewModelScope, SharingStarted.Eagerly, _home.value)
 
 
@@ -1754,7 +1754,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             items.isEmpty() -> page.shelves.filterNot { it === existing }
             else -> page.shelves.map { if (it === existing) existing.copy(items = items) else it }
         }
-        _library.value = UiState.Success(page.copy(shelves = shelves))
+        _library.value = UiState.Success(page.copy(shelves = withYouTubeLikesCard(shelves)))
     }
 
     /**
@@ -3016,6 +3016,18 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * BitChord Audio: YouTube Music's own liked list, as the library feed lists it, becomes
      * "Me gusta" — YouTube's likes only — beside BitChord's "Música que te gusta" on Home.
      */
+    /**
+     * BitChord Audio: Home's own cards for YouTube's Liked Music ("Música que te gusta" in
+     * YouTube's feed) are left out: the pinned card is BitChord's list, and YouTube's own one
+     * lives in the library as "Me gusta". Two cards with the same name read as a third list.
+     */
+    private fun withoutYouTubeLikedCards(shelves: List<HomeShelf>): List<HomeShelf> =
+        if (shelves.none { s -> s.items.any { it.browseId in LikedMusicCache.IDS } }) shelves
+        else shelves.mapNotNull { shelf ->
+            if (shelf.items.none { it.browseId in LikedMusicCache.IDS }) shelf
+            else shelf.copy(items = shelf.items.filterNot { it.browseId in LikedMusicCache.IDS }).takeIf { it.items.isNotEmpty() }
+        }
+
     private fun withYouTubeLikesCard(shelves: List<HomeShelf>): List<HomeShelf> = shelves.map { shelf ->
         if (shelf.items.none { it.browseId in LikedMusicCache.IDS }) shelf
         else shelf.copy(items = shelf.items.map { item ->

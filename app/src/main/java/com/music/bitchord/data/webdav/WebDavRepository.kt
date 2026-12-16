@@ -138,11 +138,17 @@ object WebDavRepository {
             if (!isConfigured()) return@launch
             // At most twice a day: the saved listing serves in between, and
             // the liked-songs map only needs the songs added since.
+            // BitChord Audio: walking the whole library (33,000 files, hundreds of folders) took
+            // the memory to its limit and stalled playback when it ran during the day. With a
+            // saved listing it waits for the night hours, with the app left alone; only a first
+            // listing runs straight away.
             val last = startPrefs?.getLong("listed_at", 0L) ?: 0L
-            if (System.currentTimeMillis() - last > STARTUP_REFRESH_EVERY_MS) {
-                runCatching { getSongs() }
-            } else {
-                com.music.bitchord.data.sources.SourceMap.fill()
+            if (last == 0L) runCatching { getSongs() } else com.music.bitchord.data.sources.SourceMap.fill()
+            while (true) {
+                com.music.bitchord.data.BackgroundHours.await()
+                val listed = startPrefs?.getLong("listed_at", 0L) ?: 0L
+                if (System.currentTimeMillis() - listed > STARTUP_REFRESH_EVERY_MS) runCatching { getSongs() }
+                kotlinx.coroutines.delay(60 * 60_000L)
             }
         }
     }
