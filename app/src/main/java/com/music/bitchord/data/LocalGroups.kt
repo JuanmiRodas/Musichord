@@ -307,7 +307,10 @@ private fun List<Song>.oneOfEach(): List<Song> {
     fun seconds(s: Song) = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }?.fold(0) { a, p -> a * 60 + p }
     val groups = LinkedHashMap<String, MutableList<Song>>()
     for (s in this) {
-        val key = "${s.trackNumber ?: ""}|${s.title.lowercase().filter { it.isLetterOrDigit() }}|${s.artist.lowercase().filter { it.isLetterOrDigit() }}"
+        // BitChord Audio: a numbered track is one track whoever it is credited to (the band, or
+        // its singer by name on another copy of the same file); unnumbered, the artist tells.
+        val who = if (s.trackNumber != null) "" else s.artist.lowercase().filter { it.isLetterOrDigit() }
+        val key = "${s.trackNumber ?: ""}|${s.title.lowercase().filter { it.isLetterOrDigit() }}|$who"
         groups.getOrPut(key) { ArrayList() } += s
     }
     return groups.values.flatMap { copies ->

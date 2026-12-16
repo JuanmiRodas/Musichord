@@ -151,6 +151,21 @@ object AlbumReference {
 
     fun isMissing(song: Song) = song.videoId.startsWith(MISSING)
 
+    /**
+     * BitChord Audio: where an album's list is kept — its name *and* its artist: "early best",
+     * "Best" or "Greatest Hits" are many artists' albums, and one artist's list (and cover)
+     * was given to another's album of the same name. A compilation (no one artist): its name.
+     */
+    private fun refKey(album: String, artist: String?): String =
+        artist?.let { key(it) }?.takeIf { it.isNotEmpty() }?.let { key(album) + "|" + it } ?: key(album)
+
+    /** The artist most of [songs] are by, as [complete] works it out (null for a compilation). */
+    private fun mainArtist(songs: List<Song>): String? {
+        if (songs.isEmpty()) return null
+        val byArtist = songs.groupingBy { it.artist.split(',', '&', '、').first().trim() }.eachCount()
+        return if (byArtist.size > 1 && byArtist.values.max() * 2 < songs.size) null else byArtist.maxByOrNull { it.value }?.key
+    }
+
     // ── Your album, completed ──
 
     /**
@@ -160,18 +175,17 @@ object AlbumReference {
      */
     suspend fun complete(album: String, songs: List<Song>, waitMs: Long = 6_000): List<Song> {
         if (songs.isEmpty() || album.isBlank()) return songs
-        val byArtist = songs.groupingBy { it.artist.split(',', '&', '、').first().trim() }.eachCount()
         // A compilation (several artists) is looked up by its name alone.
-        val artist = if (byArtist.size > 1 && byArtist.values.max() * 2 < songs.size) null else byArtist.maxByOrNull { it.value }?.key
+        val artist = mainArtist(songs)
         // The look-up carries on past the wait (one per album at a time) and is kept: a slow
         // catalogue fills the page the next time it opens instead of never.
         val job = synchronized(running) {
-            running[key(album)]?.takeIf { it.isActive } ?: syncScope.async { find(album, artist, songs) }.also { j ->
-                running[key(album)] = j
-                j.invokeOnCompletion { synchronized(running) { running.remove(key(album), j) } }
+            running[refKey(album, artist)]?.takeIf { it.isActive } ?: syncScope.async { find(album, artist, songs) }.also { j ->
+                running[refKey(album, artist)] = j
+                j.invokeOnCompletion { synchronized(running) { running.remove(refKey(album, artist), j) } }
             }
         }
-        val ref = withTimeoutOrNull(waitMs) { job.await() } ?: cached(album)?.takeIf { fits(it, songs) } ?: return songs
+        val ref = withTimeoutOrNull(waitMs) { job.await() } ?: cached(album, artist)?.takeIf { fits(it, songs) } ?: return songs
         // BitChord Audio: off the main thread — the layout compares against the whole library
         // (33,000 files) and held the screen long enough for Android to call it not responding.
         return withContext(Dispatchers.Default) { layOut(ref, album, artist, songs) }
@@ -454,14 +468,14 @@ object AlbumReference {
     /** BitChord Audio: the songs of album [album] missing from [songs], when a fitting reference is kept here (no look-up). */
     fun knownMissing(album: String, songs: List<Song>): List<Song>? {
         if (songs.isEmpty() || album.isBlank()) return null
-        val ref = cached(album)?.takeIf { fits(it, songs) } ?: return null
+        val ref = cached(album, mainArtist(songs))?.takeIf { fits(it, songs) } ?: return null
         return runCatching { layOut(ref, album, null, songs).filter(::isMissing) }.getOrNull()
     }
 
     // ── The catalogues ──
 
-    private fun cached(album: String): Reference? {
-        val o = synchronized(cache) { cache.optJSONObject(key(album)) }?.takeIf { it.optInt("v") == VERSION } ?: return null
+    private fun cached(album: String, artist: String?): Reference? {
+        val o = synchronized(cache) { cache.optJSONObject(refKey(album, artist)) }?.takeIf { it.optInt("v") == VERSION } ?: return null
         val a = o.optJSONArray("t")?.takeIf { it.length() > 0 } ?: return null
         return Reference(o.optString("s"), (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
             Track(it.optInt("d", 1), it.optInt("n"), it.optString("t"), it.optInt("l").takeIf { l -> l > 0 }, it.optString("a").takeIf { x -> x.isNotBlank() }, it.optString("y").takeIf { x -> x.isNotBlank() },
@@ -470,35 +484,37 @@ object AlbumReference {
     }
 
     /** The album's real cover from the catalogue whose list was taken (null when none is kept yet). */
-    fun coverOf(album: String): String? =
-        synchronized(cache) { cache.optJSONObject(key(album)) }?.takeIf { it.optInt("v") == VERSION && (it.optJSONArray("t")?.length() ?: 0) > 0 }
+    fun coverOf(album: String, songs: List<Song>): String? = coverOf(album, mainArtist(songs))
+
+    fun coverOf(album: String, artist: String?): String? =
+        synchronized(cache) { cache.optJSONObject(refKey(album, artist)) }?.takeIf { it.optInt("v") == VERSION && (it.optJSONArray("t")?.length() ?: 0) > 0 }
             ?.optString("c")?.takeIf { it.isNotBlank() }
 
-    private fun keep(album: String, ref: Reference?) {
+    private fun keep(album: String, artist: String?, ref: Reference?) {
         val o = JSONObject().put("at", System.currentTimeMillis()).put("s", ref?.source.orEmpty()).put("v", VERSION)
         ref?.cover?.let { o.put("c", it) }
-        synchronized(cache) { cache.optJSONObject(key(album))?.takeIf { it.optInt("v") == VERSION }?.optJSONObject("p") }?.let { o.put("p", it) }
+        synchronized(cache) { cache.optJSONObject(refKey(album, artist))?.takeIf { it.optInt("v") == VERSION }?.optJSONObject("p") }?.let { o.put("p", it) }
         o.put("t", JSONArray().apply {
             ref?.tracks?.forEach { put(JSONObject().put("d", it.disc).put("n", it.number).put("t", it.title).put("l", it.seconds ?: 0).also { t -> it.artist?.let { a -> t.put("a", a) }; it.videoId?.let { v -> t.put("y", v) }
                 if (it.aka.isNotEmpty()) t.put("k", it.aka.joinToString("\u0001")); if (it.akaArtists.isNotEmpty()) t.put("ka", it.akaArtists.joinToString("\u0001")) }) }
         })
-        synchronized(cache) { cache.put(key(album), o) }
+        synchronized(cache) { cache.put(refKey(album, artist), o) }
         save()
     }
 
     /** The first catalogue whose list fits your songs (kept, a miss too). */
     suspend fun find(album: String, artist: String?, songs: List<Song>): Reference? = withContext(Dispatchers.IO) {
         // A list found is kept for good; a miss is asked again after a month.
-        synchronized(cache) { cache.optJSONObject(key(album)) }?.takeIf {
+        synchronized(cache) { cache.optJSONObject(refKey(album, artist)) }?.takeIf {
             it.optInt("v") == VERSION && ((it.optJSONArray("t")?.length() ?: 0) > 0 || System.currentTimeMillis() - it.optLong("at") < TTL_MS)
         }?.let {
-            return@withContext cached(album)?.takeIf { r -> fits(r, songs) }
+            return@withContext cached(album, artist)?.takeIf { r -> fits(r, songs) }
         }
         // YouTube Music first (fast, and each of its tracks plays as it is): taken when it fits.
         val yt = runCatching { youTubeMusic(album, artist, songs) }.getOrDefault(emptyList())
         yt.mapNotNull { r -> score(r, songs)?.let { r to it } }.maxByOrNull { it.second }?.first?.let { best ->
             TrackLog.d(TAG, "album '$album': YouTube Music's list fits (${best.tracks.size} tracks)")
-            keep(album, best)
+            keep(album, artist, best)
             return@withContext best
         }
         // Else every other catalogue asked (at once), and the list that fits your songs best taken.
@@ -528,11 +544,11 @@ object AlbumReference {
         if (best != null) {
             TrackLog.d(TAG, "album '$album': ${all.size} lists found, ${best.source}'s fits best (${best.tracks.size} tracks)")
             val named = withNames(best, yt + all)
-            keep(album, named)
+            keep(album, artist, named)
             return@withContext named
         }
         TrackLog.d(TAG, "album '$album': no catalogue lists it")
-        keep(album, null)
+        keep(album, artist, null)
         null
     }
 

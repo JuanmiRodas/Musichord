@@ -48,7 +48,23 @@ object PcloudAlbums {
     /** YouTube Music's album named like [song]'s, by its artist; null when none matches. */
     suspend fun youTubeAlbumId(song: Song): String? {
         val album = song.albumName?.takeIf { it.isNotBlank() } ?: return null
+        // BitChord Audio: the Mac's release mapping first — every release the recording is on,
+        // with its YouTube Music id: the one of this name is the album, whoever it is billed to.
+        mappedRelease(song, album)?.let { return it }
         val artist = song.artist.substringBefore(',').trim()
+        // BitChord Audio: the album's artist as your library files it too (its folders, the
+        // song links' artist) — a file tagged with the singer's own name ("Chiaki Ishikawa")
+        // still finds the band's album ("See-Saw").
+        val path = if (WebDavConfig.isWebDavId(song.videoId)) {
+            runCatching { java.net.URLDecoder.decode(song.videoId.removePrefix("webdav:").replace("+", "%2B"), "UTF-8") }.getOrNull()
+        } else null
+        val recArtist = runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.artist }.getOrNull()
+        fun byArtist(subtitle: String): Boolean {
+            val credit = subtitle.substringAfterLast(" • ")
+            return subtitle.contains(artist, ignoreCase = true) || OwnFileMatcher.sameArtist(song.artist, credit) ||
+                (recArtist != null && OwnFileMatcher.sameArtist(recArtist, credit)) ||
+                (path != null && credit.isNotBlank() && com.music.bitchord.data.library.LibraryLinks.artistInPath(credit, path.substringBeforeLast('/')))
+        }
         // A search YouTube refused is thrown: "not asked" isn't "no album".
         val results = com.music.bitchord.data.YtMusicRepository.search(
             "$album $artist",
@@ -56,7 +72,7 @@ object PcloudAlbums {
         ).getOrThrow()
         val albums = results.mapNotNull { (it as? com.music.bitchord.data.model.SearchResult.Browse)?.item }
         val hit = albums.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) && it.subtitle.contains(artist, ignoreCase = true) }
-            ?: albums.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) && OwnFileMatcher.sameArtist(song.artist, it.subtitle.substringAfterLast(" • ")) }
+            ?: albums.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) && byArtist(it.subtitle) }
         // A compilation is billed to many artists (or "Various"): its name alone, strictly.
         val compiled = hit ?: if (com.music.bitchord.data.OwnLibrary.isCompilationName(album)) {
             com.music.bitchord.data.YtMusicRepository.search(album, com.music.bitchord.data.model.SearchFilter.ALBUMS)
@@ -66,6 +82,22 @@ object PcloudAlbums {
         TrackLog.d("BitChord", "album of '${song.title}': '$album' on YouTube Music " +
             (compiled?.let { "→ ${it.title}" + if (hit == null) " (compilation, by name)" else "" } ?: "not found (${albums.size} albums)"))
         return compiled?.browseId
+    }
+
+    /** BitChord Audio: the YouTube Music release named [album] among those the Mac mapped for [song]'s recording. */
+    private suspend fun mappedRelease(song: Song, album: String): String? {
+        val links = com.music.bitchord.data.library.LibraryLinks
+        val ids = (if (com.music.bitchord.data.LocalLikes.isYouTubeId(song.videoId)) listOf(song.videoId) else emptyList()) +
+            runCatching { links.youTubeIdsOf(song.videoId) }.getOrDefault(emptyList())
+        for (id in ids.distinct().take(3)) {
+            val info = runCatching { com.music.bitchord.data.library.Releases.of(id) }.getOrNull() ?: continue
+            val r = info.releases.firstOrNull { OwnFileMatcher.key(it.title) == OwnFileMatcher.key(album) }
+                ?: info.releases.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) }
+                ?: continue
+            TrackLog.d("BitChord", "album of '${song.title}': '$album' → ${r.title} (${r.type}, the Mac's release mapping)")
+            return r.id
+        }
+        return null
     }
 
     fun open(id: String, song: Song) {

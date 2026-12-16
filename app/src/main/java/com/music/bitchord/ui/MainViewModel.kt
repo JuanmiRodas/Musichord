@@ -4149,7 +4149,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 (com.music.bitchord.data.OwnLibrary.albumNameOf(browseId) ?: LocalGroups.albumNameOf(browseId))?.let { album ->
                     val first = (group?.songs ?: local.data).firstOrNull { !com.music.bitchord.data.AlbumReference.isMissing(it) }
                     if (first == null || com.music.bitchord.data.covers.CoverOverrides.get(first) == null) {
-                        com.music.bitchord.data.AlbumReference.coverOf(album)?.let { artwork = it }
+                        com.music.bitchord.data.AlbumReference.coverOf(album, group?.songs ?: local.data)?.let { artwork = it }
                     }
                 }
                 if (thumbnailUrl == null && artwork == null) {
