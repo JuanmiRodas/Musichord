@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { logLines } from './changeLog';
 import { mainArtist, sameArtist, type SongLink } from './likes';
@@ -349,14 +350,15 @@ export interface RecordingReleases {
  * BitChord Audio: at play time, the recording [videoId] is and every release it is on, from
  * `releases/`. Reads only the two small shards it needs.
  */
-export function releasesOf(root: string, videoId: string): RecordingReleases | null {
+export async function releasesOf(root: string, videoId: string): Promise<RecordingReleases | null> {
   if (!videoId) return null;
   const base = join(root, '.bitchord-library', 'releases');
   try {
-    const videos = JSON.parse(readFileSync(join(base, 'videos', `${shardOfVideo(videoId)}.json`), 'utf8')) as Record<string, string>;
+    // BitChord Audio: off the main thread: a stuck pCloud mount must not freeze the app.
+    const videos = JSON.parse(await readFile(join(base, 'videos', `${shardOfVideo(videoId)}.json`), 'utf8')) as Record<string, string>;
     const key = videos[videoId];
     if (!key) return null;
-    const recordings = JSON.parse(readFileSync(join(base, 'recordings', `${shardOfKey(key)}.json`), 'utf8')) as Record<string, Omit<RecordingReleases, 'key'>>;
+    const recordings = JSON.parse(await readFile(join(base, 'recordings', `${shardOfKey(key)}.json`), 'utf8')) as Record<string, Omit<RecordingReleases, 'key'>>;
     const entry = recordings[key];
     return entry ? { key, ...entry } : null;
   } catch {

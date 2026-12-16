@@ -65,7 +65,7 @@ describe('releasesOf', () => {
     mkdirSync(join(root, '.bitchord-library'));
     writeFileSync(join(root, '.bitchord-library', 'song-links.json'), JSON.stringify({ version: 1, updated: 0, songs: [{ id: 'r9', f: 'A/x.m4a', t: 'Song', a: 'A', s: 200, y: ['v1'] }] }));
     applyDiscography(root, { artist: 'A', artistId: null, releases: [{ id: 'MPREb_x', title: 'Hits', subtitle: 'Album • 2001', thumbnail: null, tracks: [{ videoId: 'v2', title: 'Song', durationSec: 201, artists: ['A'] }] }] });
-    expect(releasesOf(root, 'v2')).toMatchObject({ key: 'r9', f: 'A/x.m4a', releases: [{ id: 'MPREb_x', type: 'compilation', year: 2001 }] });
-    expect(releasesOf(root, 'nope')).toBeNull();
+    await expect(releasesOf(root, 'v2')).resolves.toMatchObject({ key: 'r9', f: 'A/x.m4a', releases: [{ id: 'MPREb_x', type: 'compilation', year: 2001 }] });
+    await expect(releasesOf(root, 'nope')).resolves.toBeNull();
   });
 });

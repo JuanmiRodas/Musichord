@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync } from 'node:fs';
+import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomic, firstCredit, norm, releaseType, titleKeys, yearOf, type ArtistDiscography, type YtRelease } from './discography';
 import { mainArtist } from './likes';
@@ -331,17 +332,18 @@ export function writeAlbums(root: string, runs: { artist: string; albums: AlbumE
 }
 
 /** BitChord Audio: an album as the player asks for it when opened: by album id or by folder. */
-export function albumOf(root: string, idOrFolder: string): AlbumEntry | null {
+export async function albumOf(root: string, idOrFolder: string): Promise<AlbumEntry | null> {
   const base = join(root, '.bitchord-library', 'releases');
-  const read = (abs: string) => {
+  // BitChord Audio: off the main thread: a stuck pCloud mount must not freeze the app.
+  const read = async (abs: string) => {
     try {
-      return JSON.parse(readFileSync(abs, 'utf8')) as Record<string, unknown>;
+      return JSON.parse(await readFile(abs, 'utf8')) as Record<string, unknown>;
     } catch {
       return {};
     }
   };
   let id = idOrFolder;
-  if (!id.startsWith('MPREb_') && !id.startsWith('dir:')) id = (read(join(base, 'folders', `${shard(id)}.json`))[id] as string | undefined) ?? '';
+  if (!id.startsWith('MPREb_') && !id.startsWith('dir:')) id = ((await read(join(base, 'folders', `${shard(id)}.json`)))[id] as string | undefined) ?? '';
   if (!id) return null;
-  return (read(join(base, 'albums', `${shard(id)}.json`))[id] as AlbumEntry | undefined) ?? null;
+  return ((await read(join(base, 'albums', `${shard(id)}.json`)))[id] as AlbumEntry | undefined) ?? null;
 }
