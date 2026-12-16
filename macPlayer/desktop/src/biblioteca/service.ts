@@ -1,3 +1,4 @@
+import { mountAlive, onMountChange, watchMount } from './mount';
 import { existsSync, mkdirSync, renameSync, statSync, watch, writeFileSync, type FSWatcher } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -72,12 +73,9 @@ export class Biblioteca {
     return this.settings.root;
   }
 
+  /** BitChord Audio: from the off-thread check (mount.ts): a stat here would hang on a stuck pCloud. */
   available(): boolean {
-    try {
-      return statSync(this.root).isDirectory();
-    } catch {
-      return false;
-    }
+    return mountAlive();
   }
 
   status(): Status {
@@ -113,6 +111,21 @@ export class Biblioteca {
 
   start(): void {
     this.stopped = false;
+    // BitChord Audio: nothing touches pCloud Drive until it answers; it starts when it does.
+    watchMount(this.root);
+    this.unmountListener?.();
+    this.unmountListener = onMountChange((up) => {
+      if (up && !this.stopped && !this.started) this.startNow();
+      this.emit({ type: 'status' });
+    });
+    if (mountAlive()) this.startNow();
+  }
+
+  private started = false;
+  private unmountListener: (() => void) | null = null;
+
+  private startNow(): void {
+    this.started = true;
     this.watchRoot();
     this.scheduleRescans();
     // First run, or a stale index: one full listing.
@@ -123,6 +136,9 @@ export class Biblioteca {
 
   stop(): void {
     this.stopped = true;
+    this.started = false;
+    this.unmountListener?.();
+    this.unmountListener = null;
     this.watcher?.close();
     this.syncWatcher?.close();
     this.watcher = this.syncWatcher = null;
@@ -179,6 +195,11 @@ export class Biblioteca {
 
   /** Lists again the folders something happened in (their outermost common folders), then compares. */
   private settle(): Promise<void> {
+    // BitChord Audio: pCloud not answering: keep the changes for when it does.
+    if (!mountAlive()) {
+      this.settleTimer = setTimeout(() => void this.settle(), 30_000);
+      return Promise.resolve();
+    }
     const dirs = [...this.dirty.entries()];
     this.dirty.clear();
     this.settleTimer = null;
@@ -207,6 +228,7 @@ export class Biblioteca {
   }
 
   fullScan(by: LogLine['by'] = 'manual'): Promise<void> {
+    if (!mountAlive()) return Promise.resolve();
     return this.queue(() => this.compare([''], by));
   }
 
@@ -351,6 +373,10 @@ export class Biblioteca {
    * time, from pCloud Drive (which downloads each file) only from 01:00 to 07:00.
    */
   private async tagLoop(): Promise<void> {
+    if (!mountAlive()) {
+      setTimeout(() => void this.tagLoop(), 60_000);
+      return;
+    }
     if (this.stopped || this.tagging) return;
     this.tagging = true;
     try {

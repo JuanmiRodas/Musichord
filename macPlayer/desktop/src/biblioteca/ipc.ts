@@ -2,6 +2,7 @@ import { app, ipcMain, shell, type BrowserWindow, type IpcMainInvokeEvent } from
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { recentLines } from './changeLog';
+import { mountAlive } from './mount';
 import { albumOf, artistAlbums, writeAlbums } from './albums';
 import { applyDiscography, cachedDiscography, discographyArtists, releasesOf, type ArtistDiscography } from './discography';
 import { Likes, type LikeOp, type SongLink } from './likes';
@@ -304,8 +305,11 @@ const str = (v: unknown) => (typeof v === 'string' ? v : '');
 
 export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => boolean, window: () => BrowserWindow | null): void {
   const lib = biblioteca();
+  // BitChord Audio: while pCloud Drive doesn't answer, the page gets nothing from Biblioteca
+  // instead of the main thread hanging on a read of it (mount.ts).
+  const OFFLINE_OK = new Set(['biblioteca:status', 'biblioteca:settings', 'biblioteca:set-settings']);
   const on = <T>(channel: string, handler: (...args: unknown[]) => T) =>
-    ipcMain.handle(channel, (event, ...args: unknown[]) => (fromPage(event) ? handler(...args) : null));
+    ipcMain.handle(channel, (event, ...args: unknown[]) => (fromPage(event) && (mountAlive() || OFFLINE_OK.has(channel)) ? handler(...args) : null));
 
   on('biblioteca:status', () => lib.status());
   on('biblioteca:settings', () => bibliotecaSettings());

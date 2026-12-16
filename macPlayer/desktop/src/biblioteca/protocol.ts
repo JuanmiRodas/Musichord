@@ -1,3 +1,4 @@
+import { mountAlive } from './mount';
 import { nativeImage, protocol, type CustomScheme } from 'electron';
 import { createHash } from 'node:crypto';
 import { createReadStream, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
@@ -44,6 +45,8 @@ export function serveBiblioteca(service: () => Biblioteca, pageOrigin: string): 
     if (request.method === 'OPTIONS') {
       return new Response(null, { status: 204, headers: { ...cors, 'Access-Control-Allow-Methods': 'GET, HEAD', 'Access-Control-Allow-Headers': 'Range' } });
     }
+    // BitChord Audio: pCloud Drive not answering: say so rather than hang the main thread.
+    if (!mountAlive()) return new Response(null, { status: 503, headers: cors });
     const url = new URL(request.url);
     const rel = nfc(decodeURIComponent(url.pathname.replace(/^\/+/, '')));
     const lib = service();
