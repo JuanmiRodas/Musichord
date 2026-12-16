@@ -1,0 +1,332 @@
+import type { LibSeries, LibSong, Like } from './api';
+
+/**
+ * BitChord Audio: the Library view's data. Liked songs become rows; rows are
+ * grouped into albums (by the album's main artist, so a featured artist never
+ * splits an album) or into one block per series. Loose singles are folded into
+ * the releases of your collection that hold the same recording: complete
+ * albums first (7+ songs; an LP has 5–6, a single fewer), then compilations
+ * for what's left, so as few songs as possible stand on their own. A series'
+ * song shows the album or single it first came out on, not "<Series> Openings".
+ */
+
+export interface Row {
+  key: string;
+  own: LibSong | null;
+  videoId: string | null;
+  title: string;
+  artist: string;
+  /** The main artist the row is filed under (first credit of the album artist). */
+  albumArtist: string;
+  album: string;
+  year: number | null;
+  track: number | null;
+  disc: number | null;
+  genre: string | null;
+  duration: number | null;
+  series: LibSeries | null;
+  /** The file of the release the row is shown in (its cover, its folder for the Album link). */
+  release: LibSong | null;
+  like: Like;
+}
+
+export interface Group {
+  key: string;
+  kind: 'album' | 'series';
+  title: string;
+  /** The album's main artist; for a series, its name. What the list is sorted by. */
+  artist: string;
+  year: number | null;
+  rows: Row[];
+  /** A series' songs by section, in the order of SECTION_ORDER. */
+  sections: { name: string; rows: Row[] }[];
+  series: LibSeries | null;
+}
+
+export type SortBy = 'artist' | 'album' | 'year' | 'added';
+
+export const norm = (s: string) =>
+  s
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, '');
+export const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
+
+/** The first credited artist: "Aitana, Fangoria" → "Aitana"; "Allie X feat. Empress Of" → "Allie X". */
+export function primaryArtist(name: string): string {
+  const first = name.split(/\s*(?:,|、|，|&|＆|\bfeat\.?|\bft\.?|×|\sx\s|\swith\s|\s\/\s)\s*/)[0]?.trim();
+  return first || name;
+}
+const artistKey = (name: string) => norm(primaryArtist(name)) || norm(name);
+
+const VERSION = /\b(cover|live|en directo|en vivo|remix|acoustic|ac[uú]stic[oa]|instrumental|karaoke|symphonic|orchestra|off vocal|tv size|tv ver|demo|remaster(?:ed)?\s*\d*)\b|ver\.|version|ヴァージョン|バージョン/gi;
+/** What tells two recordings apart in a title: "(Live)", "(Cover)", "Symphonic ver."… */
+const versionOf = (title: string) => (title.match(VERSION) ?? []).map((v) => v.toLowerCase().replace(/\s+/g, '')).sort().join('+');
+
+/** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone. */
+export function titleKeys(title: string): string[] {
+  const version = versionOf(title);
+  const keys = new Set<string>();
+  const whole = norm(title);
+  if (whole) keys.add(whole);
+  for (const m of title.matchAll(/[(（【[]([^)）】\]]+)[)）】\]]/g)) {
+    const inner = norm(m[1]!);
+    if (inner && !VERSION.test(m[1]!)) keys.add(inner);
+    VERSION.lastIndex = 0;
+  }
+  for (const part of title.split(/\s+[-–]\s+/)) {
+    const k = norm(part);
+    if (k.length >= 2) keys.add(k);
+  }
+  return [...keys].map((k) => `${k}#${version}`);
+}
+
+const COMPILATION = /\b(best|greatest|hits|collection|selection|singles|anthology|complete|essential|memorial|golden|recopilatorio|grandes [eé]xitos|the very)\b|ベスト|コレクション|セレクション|シングルズ/i;
+const isVarious = (name: string | null | undefined) => !!name && /^(varios artistas|various artists|v\.?a\.?)\b/i.test(name);
+
+interface Release {
+  key: string;
+  title: string;
+  year: number | null;
+  size: number;
+  compilation: boolean;
+  /** Title key → the file of that song in this release. */
+  tracks: Map<string, LibSong>;
+}
+
+/** Releases of the collection by main artist, from the files' tags (album, album artist). */
+function releasesByArtist(songs: LibSong[]): Map<string, Map<string, Release>> {
+  const out = new Map<string, Map<string, Release>>();
+  for (const s of songs) {
+    if (!s.l || s.sr) continue; // A series' files are placed by the series block.
+    const credit = isVarious(s.aa) ? null : (s.aa ?? s.a);
+    if (!credit) continue;
+    const artist = artistKey(credit);
+    const key = norm(s.l);
+    if (!artist || !key) continue;
+    const byAlbum = out.get(artist) ?? new Map<string, Release>();
+    out.set(artist, byAlbum);
+    let release = byAlbum.get(key);
+    if (!release) {
+      release = { key, title: s.l, year: s.yr, size: 0, compilation: COMPILATION.test(s.l), tracks: new Map() };
+      byAlbum.set(key, release);
+    }
+    release.size++;
+    if (s.yr && (!release.year || s.yr < release.year)) release.year = s.yr;
+    for (const k of titleKeys(s.t ?? '')) if (!release.tracks.has(k)) release.tracks.set(k, s);
+  }
+  return out;
+}
+
+export function rowsOf(likes: Like[], songs: LibSong[], extra: Record<string, LibSeries> = {}): Row[] {
+  const byP = new Map(songs.map((s) => [s.p, s]));
+  const byY = new Map<string, LibSong>();
+  for (const s of songs) for (const y of s.y) byY.set(y, s);
+  return likes.map((like) => {
+    const own = (like.f ? byP.get(like.f) : undefined) ?? like.y?.map((y) => byY.get(y)).find(Boolean) ?? null;
+    const artist = own?.a ?? like.a ?? 'Unknown artist';
+    const title = own?.t ?? like.t ?? (own ? own.p.slice(own.p.lastIndexOf('/') + 1) : 'Unknown');
+    const credit = own?.aa && !isVarious(own.aa) ? own.aa : artist;
+    return {
+      key: like.key,
+      own,
+      videoId: like.y?.[0] ?? own?.y[0] ?? null,
+      title,
+      artist,
+      albumArtist: primaryArtist(credit),
+      album: own?.l ?? like.l ?? title,
+      year: own?.yr ?? null,
+      track: own?.n ?? null,
+      disc: own?.dn ?? null,
+      genre: own?.g ?? null,
+      duration: own?.s ?? like.s ?? null,
+      series: own?.sr ?? extra[like.key] ?? null,
+      release: own,
+      like,
+    };
+  });
+}
+
+const moveTo = (r: Row, release: Release, file: LibSong): Row => ({
+  ...r,
+  own: r.own ?? file,
+  album: release.title,
+  year: file.yr ?? release.year ?? r.year,
+  track: file.n,
+  disc: file.dn,
+  genre: r.genre ?? file.g,
+  release: file,
+});
+
+const sizeClass = (size: number) => (size > 6 ? 2 : size >= 5 ? 1 : 0);
+
+/**
+ * Folds rows into fewer releases (see the file's comment). Series rows are
+ * left to [seriesReleases]. Only releases of your own collection are used:
+ * their track lists are known.
+ */
+export function consolidate(rows: Row[], songs: LibSong[]): Row[] {
+  const releases = releasesByArtist(songs);
+  const byArtist = new Map<string, number[]>();
+  rows.forEach((r, i) => {
+    if (r.series) return;
+    const a = artistKey(r.albumArtist);
+    byArtist.set(a, [...(byArtist.get(a) ?? []), i]);
+  });
+  const out = rows.slice();
+  for (const [artist, indexes] of byArtist) {
+    const mine = releases.get(artist);
+    if (!mine) continue;
+    const keysOf = new Map(indexes.map((i) => [i, titleKeys(rows[i]!.title)]));
+    const fileIn = (release: Release, i: number) => {
+      for (const k of keysOf.get(i)!) {
+        const f = release.tracks.get(k);
+        if (f) return f;
+      }
+      return null;
+    };
+    const left = new Set(indexes);
+    const pass = (candidates: Release[], minCover: number) => {
+      for (;;) {
+        let best: { release: Release; covered: number[] } | null = null;
+        for (const release of candidates) {
+          const covered = [...left].filter((i) => fileIn(release, i));
+          if (covered.length < minCover) continue;
+          if (
+            !best ||
+            covered.length > best.covered.length ||
+            (covered.length === best.covered.length &&
+              (sizeClass(release.size) > sizeClass(best.release.size) ||
+                (sizeClass(release.size) === sizeClass(best.release.size) && (release.year ?? 9999) < (best.release.year ?? 9999))))
+          ) {
+            best = { release, covered };
+          }
+        }
+        if (!best) return;
+        for (const i of best.covered) {
+          out[i] = moveTo(rows[i]!, best.release, fileIn(best.release, i)!);
+          left.delete(i);
+        }
+      }
+    };
+    const all = [...mine.values()];
+    // 1. Albums and LPs (not compilations): any song of theirs goes there.
+    pass(all.filter((r) => !r.compilation && sizeClass(r.size) > 0), 1);
+    // 2. Compilations, for two or more songs still loose.
+    pass(all.filter((r) => r.compilation), 2);
+    // 3. What's left stays on its own release; a song found in one of your singles is shown with it.
+    pass(all.filter((r) => !r.compilation && sizeClass(r.size) === 0), 2);
+  }
+  return out;
+}
+
+/**
+ * A series' song shows the release it first came out on: another file of the
+ * same song by the same artist outside the series' Openings/Endings/Movies
+ * folders (its single, its album), the earliest one.
+ */
+export function seriesReleases(rows: Row[], songs: LibSong[]): Row[] {
+  const index = new Map<string, LibSong[]>();
+  for (const s of songs) {
+    if (!s.t || !s.l) continue;
+    const a = artistKey(s.a ?? s.aa ?? '');
+    for (const k of titleKeys(s.t)) index.set(`${a}|${k}`, [...(index.get(`${a}|${k}`) ?? []), s]);
+  }
+  return rows.map((r) => {
+    if (!r.series) return r;
+    const dir = r.series.dir;
+    const name = norm(r.series.name);
+    const inSection = (s: LibSong) =>
+      ['Openings', 'Endings', 'Películas', 'Recopilatories'].some((sec) => s.p.startsWith(`${dir}/${sec}/`)) || norm(s.l ?? '').startsWith(name);
+    if (r.own && !inSection(r.own)) return r;
+    const a = artistKey(r.artist);
+    const found = new Map<string, LibSong>();
+    for (const k of titleKeys(r.title)) for (const s of index.get(`${a}|${k}`) ?? []) if (!inSection(s)) found.set(s.p, s);
+    const first = [...found.values()].sort((x, y) => (x.yr ?? 9999) - (y.yr ?? 9999) || x.p.split('/').length - y.p.split('/').length)[0];
+    if (!first) return r;
+    return { ...r, album: first.l!, year: first.yr ?? r.year, release: first, own: r.own ?? first };
+  });
+}
+
+/** Biblioteca's section folders, in the order a series page shows them, with their names here. */
+export const SECTION_ORDER: [string, string][] = [
+  ['Openings', 'Openings'],
+  ['Endings', 'Endings'],
+  ['Películas', 'Movies'],
+  ['Singles', 'Singles'],
+  ['Character songs', 'Character songs'],
+  ['Soundtracks', 'Soundtracks'],
+  ['Canciones en español', 'Spanish songs'],
+  ['Canciones en inglés', 'English songs'],
+  ['Videojuegos', 'Video games'],
+  ['Recopilatories', 'Compilations'],
+  ['Other', 'Other'],
+];
+const sectionRank = (name: string) => {
+  const i = SECTION_ORDER.findIndex(([folder]) => folder.toLowerCase() === name.toLowerCase());
+  return i < 0 ? SECTION_ORDER.length - 1.5 : i;
+};
+export const sectionLabel = (name: string) => SECTION_ORDER.find(([folder]) => folder.toLowerCase() === name.toLowerCase())?.[1] ?? name;
+
+const bySlot = (a: Row, b: Row) =>
+  (a.series?.slot ?? 9999) - (b.series?.slot ?? 9999) ||
+  (a.year ?? 9999) - (b.year ?? 9999) ||
+  (a.track ?? 999) - (b.track ?? 999) ||
+  cmp(a.title, b.title);
+
+export function groupsOf(rows: Row[], sortBy: SortBy): Group[] {
+  const map = new Map<string, Group>();
+  for (const r of rows) {
+    const key = r.series ? `series:${r.series.type}/${r.series.id}` : `${artistKey(r.albumArtist)}|${norm(r.album) || r.album}`;
+    let g = map.get(key);
+    if (!g) {
+      g = r.series
+        ? { key, kind: 'series', title: r.series.name, artist: r.series.name, year: null, rows: [], sections: [], series: r.series }
+        : { key, kind: 'album', title: r.album, artist: r.albumArtist, year: r.year, rows: [], sections: [], series: null };
+      map.set(key, g);
+    }
+    g.rows.push(r);
+    if (g.kind === 'album' && r.year && (!g.year || r.year < g.year)) g.year = r.year;
+  }
+  const groups = [...map.values()];
+  for (const g of groups) {
+    if (g.kind === 'series') {
+      const sections = new Map<string, Row[]>();
+      for (const r of g.rows) {
+        const name = r.series?.section ?? 'Other';
+        sections.set(name, [...(sections.get(name) ?? []), r]);
+      }
+      g.sections = [...sections]
+        .sort(([a], [b]) => sectionRank(a) - sectionRank(b) || cmp(a, b))
+        .map(([name, list]) => ({ name, rows: list.sort(bySlot) }));
+      g.rows = g.sections.flatMap((s) => s.rows);
+    } else {
+      g.rows.sort((a, b) => (a.disc ?? 1) - (b.disc ?? 1) || (a.track ?? 999) - (b.track ?? 999) || cmp(a.title, b.title));
+    }
+  }
+  const newest = (g: Group) => Math.max(...g.rows.map((r) => r.like.at));
+  groups.sort((a, b) => {
+    if (sortBy === 'album') return cmp(a.title, b.title);
+    if (sortBy === 'year') return (b.year ?? 0) - (a.year ?? 0) || cmp(a.artist, b.artist);
+    if (sortBy === 'added') return newest(b) - newest(a);
+    return cmp(a.artist, b.artist) || (a.year ?? 9999) - (b.year ?? 9999) || cmp(a.title, b.title);
+  });
+  return groups;
+}
+
+/** The rows, folded into releases (the slow part: done once per change of likes or songs). */
+export function libraryRows(likes: Like[], songs: LibSong[], extra: Record<string, LibSeries>): Row[] {
+  return seriesReleases(consolidate(rowsOf(likes, songs, extra), songs), songs);
+}
+
+/** Rows matching [filter], grouped and sorted. */
+export function filterGroups(rows: Row[], sortBy: SortBy, filter: string): Group[] {
+  const q = norm(filter);
+  return groupsOf(q ? rows.filter((r) => norm(`${r.title} ${r.artist} ${r.album} ${r.series?.name ?? ''}`).includes(q)) : rows, sortBy);
+}
+
+/** All of it: rows, folded into releases, grouped and sorted. */
+export function libraryGroups(likes: Like[], songs: LibSong[], extra: Record<string, LibSeries>, sortBy: SortBy, filter: string): Group[] {
+  return filterGroups(libraryRows(likes, songs, extra), sortBy, filter);
+}

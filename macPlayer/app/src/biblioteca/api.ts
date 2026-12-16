@@ -17,6 +17,8 @@ export interface LibSeries {
   name: string;
   dir: string;
   section: string;
+  /** Its number in the section (opening 3, ending 12), from the file or alias name. */
+  slot?: number | null;
 }
 
 export interface LibSong {

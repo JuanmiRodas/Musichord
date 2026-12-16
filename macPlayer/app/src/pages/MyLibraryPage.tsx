@@ -9,6 +9,8 @@ import { playList } from '@/components/music/play';
 import { fetchAlbum, fetchTrackLinks, findArtistPageId, searchSongs } from '@/data/music/api';
 import type { Track } from '@/data/music/types';
 import {
+  catalogImage,
+  catalogUrl,
   coverUrl,
   folderCoverUrl,
   lib,
@@ -23,10 +25,12 @@ import {
   type LibSong,
   type Like,
 } from '@/biblioteca/api';
+import { filterGroups, libraryRows, norm, primaryArtist, sectionLabel, type Group, type Row, type SortBy } from '@/biblioteca/libraryModel';
 import { playsOf, usePlaysVersion } from '@/biblioteca/plays';
 import { CloudMark, formatDuration, LibImage, Pill } from '@/biblioteca/ui';
 import { queryClient } from '@/lib/queryClient';
 import { usePlayer } from '@/state/player';
+import { collectionHref } from '@/pages/CollectionPage';
 
 /**
  * BitChord Audio: Library, the iTunes "album by artist" view of BitChord Likes.
@@ -40,132 +44,7 @@ import { usePlayer } from '@/state/player';
  * letter. Only the blocks on screen are drawn, so thousands of likes stay light.
  */
 
-// ── Data ────────────────────────────────────────────────────────────────────
-
-interface Row {
-  key: string;
-  own: LibSong | null;
-  videoId: string | null;
-  title: string;
-  artist: string;
-  albumArtist: string;
-  album: string;
-  year: number | null;
-  track: number | null;
-  disc: number | null;
-  genre: string | null;
-  duration: number | null;
-  series: LibSeries | null;
-  like: Like;
-}
-
-interface Group {
-  key: string;
-  kind: 'album' | 'series';
-  title: string;
-  /** The album's artist; for a series, its name. What the list is sorted by. */
-  artist: string;
-  year: number | null;
-  rows: Row[];
-  /** A series' songs by section, in the order of SECTION_ORDER. */
-  sections: { name: string; rows: Row[] }[];
-  series: LibSeries | null;
-}
-
-type SortBy = 'artist' | 'album' | 'year' | 'added';
-
-const norm = (s: string) => s.normalize('NFKC').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^\p{L}\p{N}]+/gu, '');
-const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
-
-/** Biblioteca's section folders, in the order a series page shows them, with their names here. */
-const SECTION_ORDER: [string, string][] = [
-  ['Openings', 'Openings'],
-  ['Endings', 'Endings'],
-  ['Películas', 'Movies'],
-  ['Singles', 'Singles'],
-  ['Character songs', 'Character songs'],
-  ['Soundtracks', 'Soundtracks'],
-  ['Canciones en español', 'Spanish songs'],
-  ['Canciones en inglés', 'English songs'],
-  ['Videojuegos', 'Video games'],
-  ['Recopilatories', 'Compilations'],
-  ['Other', 'Other'],
-];
-const sectionRank = (name: string) => {
-  const i = SECTION_ORDER.findIndex(([folder]) => folder.toLowerCase() === name.toLowerCase());
-  return i < 0 ? SECTION_ORDER.length - 1.5 : i;
-};
-const sectionLabel = (name: string) => SECTION_ORDER.find(([folder]) => folder.toLowerCase() === name.toLowerCase())?.[1] ?? name;
-
-function rowsOf(likes: Like[], songs: LibSong[], extra: Record<string, LibSeries> = {}): Row[] {
-  const byP = new Map(songs.map((s) => [s.p, s]));
-  const byY = new Map<string, LibSong>();
-  for (const s of songs) for (const y of s.y) byY.set(y, s);
-  return likes.map((like) => {
-    const own = (like.f ? byP.get(like.f) : undefined) ?? like.y?.map((y) => byY.get(y)).find(Boolean) ?? null;
-    const artist = own?.a ?? like.a ?? 'Unknown artist';
-    const title = own?.t ?? like.t ?? (own ? own.p.slice(own.p.lastIndexOf('/') + 1) : 'Unknown');
-    return {
-      key: like.key,
-      own,
-      videoId: like.y?.[0] ?? own?.y[0] ?? null,
-      title,
-      artist,
-      albumArtist: own?.aa ?? artist,
-      album: own?.l ?? like.l ?? title,
-      year: own?.yr ?? null,
-      track: own?.n ?? null,
-      disc: own?.dn ?? null,
-      genre: own?.g ?? null,
-      duration: own?.s ?? like.s ?? null,
-      series: own?.sr ?? extra[like.key] ?? null,
-      like,
-    };
-  });
-}
-
-const byTrack = (a: Row, b: Row) =>
-  (a.year ?? 9999) - (b.year ?? 9999) || (a.disc ?? 1) - (b.disc ?? 1) || (a.track ?? 999) - (b.track ?? 999) || cmp(a.title, b.title);
-
-function groupsOf(rows: Row[], sortBy: SortBy): Group[] {
-  const map = new Map<string, Group>();
-  for (const r of rows) {
-    const key = r.series ? `series:${r.series.type}/${r.series.id}` : `${norm(r.albumArtist)}|${norm(r.album)}`;
-    let g = map.get(key);
-    if (!g) {
-      g = r.series
-        ? { key, kind: 'series', title: r.series.name, artist: r.series.name, year: null, rows: [], sections: [], series: r.series }
-        : { key, kind: 'album', title: r.album, artist: r.albumArtist, year: r.year, rows: [], sections: [], series: null };
-      map.set(key, g);
-    }
-    g.rows.push(r);
-    if (g.kind === 'album') g.year ??= r.year;
-  }
-  const groups = [...map.values()];
-  for (const g of groups) {
-    if (g.kind === 'series') {
-      const sections = new Map<string, Row[]>();
-      for (const r of g.rows) {
-        const name = r.series?.section ?? 'Other';
-        sections.set(name, [...(sections.get(name) ?? []), r]);
-      }
-      g.sections = [...sections]
-        .sort(([a], [b]) => sectionRank(a) - sectionRank(b) || cmp(a, b))
-        .map(([name, list]) => ({ name, rows: list.sort(byTrack) }));
-      g.rows = g.sections.flatMap((s) => s.rows);
-    } else {
-      g.rows.sort((a, b) => (a.disc ?? 1) - (b.disc ?? 1) || (a.track ?? 999) - (b.track ?? 999) || cmp(a.title, b.title));
-    }
-  }
-  const newest = (g: Group) => Math.max(...g.rows.map((r) => r.like.at));
-  groups.sort((a, b) => {
-    if (sortBy === 'album') return cmp(a.title, b.title);
-    if (sortBy === 'year') return (b.year ?? 0) - (a.year ?? 0) || cmp(a.artist, b.artist);
-    if (sortBy === 'added') return newest(b) - newest(a);
-    return cmp(a.artist, b.artist) || (a.year ?? 9999) - (b.year ?? 9999) || cmp(a.title, b.title);
-  });
-  return groups;
-}
+// ── Data: biblioteca/libraryModel.ts ─────────────────────────────────────────
 
 const trackOf = (r: Row, ctx: string | null): Track =>
   r.own
@@ -191,7 +70,7 @@ const LETTERS = ['#', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'];
 
 // ── Columns (resizable, kept on this Mac) ────────────────────────────────────
 
-type ColumnId = 'n' | 'title' | 'cloud' | 'time' | 'artist' | 'album' | 'genre' | 'plays';
+type ColumnId = 'n' | 'title' | 'cloud' | 'time' | 'artist' | 'album' | 'year' | 'genre' | 'plays';
 const COLUMNS: { id: ColumnId; label: ReactNode; resizable: boolean; align?: 'end' | 'center' }[] = [
   { id: 'n', label: '', resizable: false, align: 'end' },
   { id: 'title', label: 'Title', resizable: true },
@@ -199,12 +78,13 @@ const COLUMNS: { id: ColumnId; label: ReactNode; resizable: boolean; align?: 'en
   { id: 'time', label: 'Time', resizable: true, align: 'end' },
   { id: 'artist', label: 'Artist', resizable: true },
   { id: 'album', label: 'Album', resizable: true },
+  { id: 'year', label: 'Year', resizable: true, align: 'end' },
   { id: 'genre', label: 'Genre', resizable: true },
   { id: 'plays', label: 'Plays', resizable: true, align: 'end' },
 ];
-const DEFAULT_WIDTHS: Record<ColumnId, number> = { n: 34, title: 300, cloud: 28, time: 56, artist: 160, album: 190, genre: 100, plays: 60 };
-const WIDTHS_KEY = 'bitchord.library.columns.v2';
-const ALBUM_COLUMN = 230;
+const DEFAULT_WIDTHS: Record<ColumnId, number> = { n: 34, title: 230, cloud: 28, time: 52, artist: 140, album: 170, year: 48, genre: 90, plays: 52 };
+const WIDTHS_KEY = 'bitchord.library.columns.v3';
+const ALBUM_COLUMN = 210;
 
 function useColumnWidths() {
   const [widths, setWidths] = useState<Record<ColumnId, number>>(() => {
@@ -244,19 +124,18 @@ export default function MyLibraryPage() {
     enabled: !!likes.data && !!songs.data,
     staleTime: Infinity,
     queryFn: () => {
-      const rows = rowsOf(likes.data!, songs.data!).filter((r) => !r.series);
+      const rows = libraryRows(likes.data!, songs.data!, {}).filter((r) => !r.series);
       return lib!.seriesFor(rows.map((r) => ({ key: r.key, y: r.own?.y.length ? r.own.y : (r.like.y ?? []), album: r.album })));
     },
   });
 
+  const rows = useMemo(
+    () => (likes.data && songs.data ? libraryRows(likes.data, songs.data, extraSeries.data ?? {}) : []),
+    [likes.data, songs.data, extraSeries.data],
+  );
   const groups = useMemo(() => {
-    if (!likes.data || !songs.data) return [];
-    const q = norm(filter);
-    const rows = rowsOf(likes.data, songs.data, extraSeries.data).filter(
-      (r) => !q || norm(`${r.title} ${r.artist} ${r.album} ${r.series?.name ?? ''}`).includes(q),
-    );
-    return groupsOf(rows, sortBy);
-  }, [likes.data, songs.data, extraSeries.data, sortBy, filter]);
+    return filterGroups(rows, sortBy, filter);
+  }, [rows, sortBy, filter]);
 
   // The page's scroll container shows its scroll bar here (the app hides them elsewhere).
   const [scrollElement, setScrollElement] = useState<HTMLElement | null>(null);
@@ -287,15 +166,17 @@ export default function MyLibraryPage() {
     getScrollElement: () => scrollElement,
     estimateSize: (i) => {
       const g = groups[i]!;
-      const rows = g.rows.length + g.sections.length;
-      const cover = open.has(g.key) || g.rows.length >= threshold ? ALBUM_COLUMN + 60 : 70;
-      return Math.max(cover, rows * ROW_HEIGHT) + 17;
+      return groupHeight(g, open.has(g.key), g.rows.length < threshold) + (open.has(g.key) && g.kind === 'album' ? 400 : 0);
     },
     overscan: 4,
     scrollMargin: listTop,
     scrollPaddingStart: headerHeight,
     getItemKey: (i) => groups[i]!.key,
   });
+  // An album opening or closing above the top of the window must not move what you're looking at.
+  virtualizer.shouldAdjustScrollPositionOnItemSizeChange = () => false;
+  // The sizes are worked out (groupHeight): when what they depend on changes, they're worked out again.
+  useEffect(() => virtualizer.measure(), [virtualizer, groups, open, threshold]);
 
   const letters = useMemo(() => {
     const first = new Map<string, number>();
@@ -364,7 +245,7 @@ export default function MyLibraryPage() {
             <div
               key={item.key}
               data-index={item.index}
-              ref={virtualizer.measureElement}
+              ref={open.has(g.key) && g.kind === 'album' ? virtualizer.measureElement : undefined}
               style={{ position: 'absolute', top: 0, left: 0, width: '100%', transform: `translateY(${item.start - listTop}px)` }}
             >
               <GroupBlock
@@ -502,6 +383,35 @@ function AlphabetIndex({
 
 const ROW_HEIGHT = 34;
 
+const SECTION_HEADER = 30;
+const LEFT_BIG = 194 + 8 + 44 + 20;
+const LEFT_SMALL = 64;
+
+/**
+ * A block's height, worked out rather than measured: every part of it has a
+ * fixed size, so the list never jumps while scrolling (only an open album,
+ * whose length comes from YouTube Music, is measured).
+ */
+function groupHeight(g: Group, open: boolean, small: boolean): number {
+  const right = g.rows.length * ROW_HEIGHT + g.sections.length * SECTION_HEADER;
+  const left = open || !small ? LEFT_BIG : LEFT_SMALL;
+  return 16 + 1 + Math.max(left, right);
+}
+
+/** A series' poster from its catalog page (hero.poster), or null. */
+function useSeriesPoster(series: LibSeries | null): string | null {
+  const page = useQuery({
+    queryKey: ['biblioteca', 'series', series?.type, series?.id],
+    enabled: !!lib && !!series,
+    staleTime: 30 * 60_000,
+    queryFn: async () => {
+      const response = await fetch(catalogUrl(`${series!.type}/${series!.id}/page.json`));
+      return response.ok ? ((await response.json()) as { hero?: { poster?: string } }) : null;
+    },
+  });
+  return catalogImage(page.data?.hero?.poster) ?? null;
+}
+
 const GroupBlock = memo(function GroupBlock({
   group,
   small,
@@ -518,12 +428,13 @@ const GroupBlock = memo(function GroupBlock({
   template: string;
 }) {
   const navigate = useNavigate();
-  const ownRow = group.rows.find((r) => r.own);
+  const ownRow = group.rows.find((r) => r.release ?? r.own);
+  const poster = useSeriesPoster(group.series);
   const cover =
     group.kind === 'series' && group.series
-      ? folderCoverUrl(group.series.dir)
-      : ownRow?.own
-        ? coverUrl(ownRow.own.p)
+      ? (poster ?? folderCoverUrl(group.series.dir))
+      : ownRow
+        ? coverUrl((ownRow.release ?? ownRow.own)!.p)
         : null;
   const ytId = group.rows.find((r) => r.videoId)?.videoId;
   const src = cover ?? (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : null);
@@ -533,25 +444,28 @@ const GroupBlock = memo(function GroupBlock({
   const openTitle = () => (isSeries && group.series ? navigate(`/series/${group.series.type}/${group.series.id}`) : onToggle(group.key));
 
   return (
-    <section className="grid border-b-[0.5px] border-b-divider py-2" style={{ gridTemplateColumns: `${ALBUM_COLUMN}px minmax(0,1fr)` }}>
-      <div className={`flex min-w-0 pe-4 ${big ? 'flex-col items-start gap-2' : 'items-center gap-2.5'} self-start pt-0.5`}>
+    <section
+      className="grid overflow-hidden border-b border-b-divider py-2"
+      style={{ gridTemplateColumns: `${ALBUM_COLUMN}px minmax(0,1fr)`, height: open && !isSeries ? undefined : groupHeight(group, false, small) }}
+    >
+      <div className={`flex min-w-0 pe-4 ${big ? 'flex-col items-start gap-2' : 'items-start gap-2.5'} self-start`}>
         <button
           type="button"
           onClick={openTitle}
           title={isSeries ? 'Open the series page' : open ? 'Show only your likes' : 'Show the whole album'}
-          className={`shrink-0 ${big ? 'w-full max-w-[200px]' : 'w-12'}`}
+          className={`shrink-0 ${big ? 'w-full max-w-[194px]' : 'w-12'}`}
         >
           <LibImage src={src} crop={crop} rounded={big ? 'rounded-[8px]' : 'rounded-[5px]'} className="w-full shadow-sm" />
         </button>
         <div className="flex min-w-0 flex-col">
-          <button type="button" onClick={openTitle} className="flex items-start gap-1 text-start type-body-emphasized text-primary hover:underline">
+          <button type="button" onClick={openTitle} className="flex h-[44px] items-start gap-1 overflow-hidden text-start type-body-emphasized text-primary hover:underline">
             <span className="line-clamp-2 min-w-0">{group.title}</span>
             {!isSeries && (open ? <ChevronUp size={15} className="mt-0.5 shrink-0" /> : <ChevronDown size={15} className="mt-0.5 shrink-0 opacity-50" />)}
           </button>
           {isSeries ? (
-            <span className="type-callout text-secondary">Series · {group.rows.length} liked</span>
+            <span className="h-[20px] type-callout text-secondary">Series · {group.rows.length} liked</span>
           ) : (
-            <span className="line-clamp-1 type-callout text-secondary">
+            <span className="line-clamp-1 h-[20px] type-callout text-secondary">
               <ArtistLink name={group.artist} />
               {group.year ? ` · ${group.year}` : ''}
             </span>
@@ -594,6 +508,25 @@ function ArtistLink({ name }: { name: string }) {
   );
 }
 
+/** An album's name that opens it: its folder in the Music collection, else its YouTube Music page. */
+function AlbumLink({ name, file, videoId }: { name: string; file: string | null; videoId: string | null }) {
+  const navigate = useNavigate();
+  const go = async (e: MouseEvent) => {
+    e.stopPropagation();
+    if (file) return navigate(collectionHref(file.slice(0, file.lastIndexOf('/'))));
+    if (!videoId) return;
+    const id = await queryClient
+      .fetchQuery({ queryKey: ['biblioteca', 'album-of', videoId], queryFn: async () => (await fetchTrackLinks(videoId))?.album?.id ?? null, staleTime: Infinity })
+      .catch(() => null);
+    if (id) navigate(`/album/${id}`);
+  };
+  return (
+    <button type="button" onClick={(e) => void go(e)} className="max-w-full truncate text-start text-inherit hover:text-primary hover:underline">
+      {name}
+    </button>
+  );
+}
+
 function unlike(like: Like | undefined) {
   if (!like) return;
   void lib!.like([{ op: 'unlike', key: like.key }]).then((list) => queryClient.setQueryData(libKeys.likes, list));
@@ -621,6 +554,8 @@ function Rows({ rows, all, source, template }: { rows: Row[]; all: Row[]; source
             duration={r.duration}
             artist={r.artist}
             album={r.album}
+            albumOf={{ file: r.release?.p ?? null, videoId: r.videoId }}
+            year={r.year}
             genre={r.genre}
             plays={playsOf(t.videoId, ...(r.own?.y ?? []), r.videoId !== t.videoId ? r.videoId : null)}
             current={playing === t.videoId || (!!r.videoId && playing === r.videoId)}
@@ -652,7 +587,7 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
   });
   // Your files of this album, liked or not.
   const owned = useMemo(
-    () => songs.filter((s) => s.l && norm(s.l) === norm(group.title) && norm(s.aa ?? s.a ?? '') === norm(group.artist)),
+    () => songs.filter((s) => s.l && norm(s.l) === norm(group.title) && norm(primaryArtist(s.aa ?? s.a ?? '')) === norm(group.artist)),
     [songs, group],
   );
 
@@ -718,6 +653,8 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
           duration={l.track.durationSec}
           artist={l.artist}
           album={group.title}
+          albumOf={{ file: l.own?.p ?? null, videoId: l.y }}
+          year={l.own?.yr ?? group.year}
           genre={l.own?.g ?? null}
           plays={playsOf(l.track.videoId, l.y)}
           current={playing === l.track.videoId || (!!l.own && playing === libKey(l.own.p)) || (!!l.y && playing === l.y)}
@@ -750,6 +687,8 @@ const SongRow = memo(function SongRow(p: {
   duration: number | null | undefined;
   artist: string;
   album: string;
+  albumOf: { file: string | null; videoId: string | null };
+  year: number | null;
   genre: string | null;
   plays: number;
   current: boolean;
@@ -794,8 +733,11 @@ const SongRow = memo(function SongRow(p: {
         </span>
       </span>
       <span className={`${cell} text-secondary`}>
-        <span className="truncate">{p.album}</span>
+        <span className="truncate">
+          <AlbumLink name={p.album} {...p.albumOf} />
+        </span>
       </span>
+      <span className={`${cell} justify-end text-secondary tabular-nums`}>{p.year ?? ''}</span>
       <span className={`${cell} text-secondary`}>
         <span className="truncate">{p.genre ?? ''}</span>
       </span>

@@ -124,6 +124,18 @@ function songs() {
     dirSeries.set(dir, found);
     return found;
   };
+  // BitChord Audio: the Finder aliases pointing at each file. A single's song is an opening or
+  // an ending when the series' Openings/ or Endings/ holds an alias of it (§4 of the organizer).
+  const aliasesOf = new Map<string, string[]>();
+  for (const e of biblioteca().index.entries.values()) {
+    if (e.kind === 'alias' && e.target) aliasesOf.set(e.target, [...(aliasesOf.get(e.target) ?? []), e.p]);
+  }
+  const ROLE_SECTIONS = ['Openings', 'Endings', 'Películas'];
+  /** "01 - …", "SP01 - …", "2004 - 03 - …" (movies): the number a song has in its section. */
+  const slotOf = (name: string): number | null => {
+    const m = /^(?:(?:19|20)\d\d - )?(?:SP)?(\d{1,3}) - /.exec(name);
+    return m ? Number(m[1]) + (name.startsWith('SP') ? 1000 : 0) : null;
+  };
   for (const e of biblioteca().index.entries.values()) {
     if (e.kind !== 'audio') continue;
     const link = byF.get(e.p);
@@ -134,7 +146,20 @@ function songs() {
     let sr = null;
     if (dir) {
       const inside = e.p.startsWith(`${dir}/`) ? e.p.slice(dir.length + 1).split('/') : [];
-      sr = { type: series[dir]!.type, id: series[dir]!.id, name: nameOf(dir), dir, section: inside.length > 1 ? inside[0]! : 'Other' };
+      let section = inside.length > 1 ? inside[0]! : 'Other';
+      let slot = ROLE_SECTIONS.includes(section) ? slotOf(nameOf(e.p)) : null;
+      if (!ROLE_SECTIONS.includes(section)) {
+        // The alias in Openings/Endings/Películas says what the song is in the series.
+        for (const sec of ROLE_SECTIONS) {
+          const alias = (aliasesOf.get(e.p) ?? []).find((a) => a.startsWith(`${dir}/${sec}/`));
+          if (alias) {
+            section = sec;
+            slot = slotOf(nameOf(alias));
+            break;
+          }
+        }
+      }
+      sr = { type: series[dir]!.type, id: series[dir]!.id, name: nameOf(dir), dir, section, slot };
     }
     out.push({
       sr,
