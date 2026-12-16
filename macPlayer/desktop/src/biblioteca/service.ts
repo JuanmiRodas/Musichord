@@ -116,6 +116,7 @@ export class Biblioteca {
     this.unmountListener?.();
     this.unmountListener = onMountChange((up) => {
       if (up && !this.stopped && !this.started) this.startNow();
+      else if (up && !this.stopped && !this.watcher) this.watchRoot();
       this.emit({ type: 'status' });
     });
     if (mountAlive()) this.startNow();
@@ -165,7 +166,7 @@ export class Biblioteca {
           if (by === 'watch') this.watcher = null;
           else this.syncWatcher = null;
           // pCloud Drive unmounted: try again in a minute.
-          setTimeout(() => !this.stopped && this.watchRoot(), 60_000);
+          setTimeout(() => !this.stopped && mountAlive() && this.watchRoot(), 60_000);
         });
         return w;
       } catch {
@@ -174,7 +175,7 @@ export class Biblioteca {
     };
     this.watcher = watchOne(this.root, 'watch');
     if (this.settings.syncRoot && this.settings.syncRoot !== this.root) this.syncWatcher = watchOne(this.settings.syncRoot, 'sync');
-    if (!this.watcher) setTimeout(() => !this.stopped && !this.watcher && this.watchRoot(), 60_000);
+    if (!this.watcher) setTimeout(() => !this.stopped && !this.watcher && mountAlive() && this.watchRoot(), 60_000);
     this.emit({ type: 'status' });
   }
 

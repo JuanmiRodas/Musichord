@@ -1,4 +1,4 @@
-import { stat } from 'node:fs/promises';
+import { opendir } from 'node:fs/promises';
 
 /**
  * BitChord Audio: whether pCloud Drive answers.
@@ -40,8 +40,17 @@ function set(next: boolean) {
 /** One check. A stat still pending from before means the disk is still stuck. */
 export function probeMount(): Promise<boolean> {
   if (pending) return pending.then(() => alive);
-  const probe = stat(root).then(
-    (s) => s.isDirectory(),
+  // An open and a read, not a stat: macOS answers a stat of a stuck FUSE disk from its cache,
+  // while opening anything on it (what fs.watch and every read do) hangs.
+  const probe = opendir(root).then(
+    async (dir) => {
+      try {
+        await dir.read();
+        return true;
+      } finally {
+        await dir.close().catch(() => {});
+      }
+    },
     () => false,
   );
   pending = probe;
