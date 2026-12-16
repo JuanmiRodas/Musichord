@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync } from 'node:fs';
+import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { atomic, firstCredit, norm, releaseType, titleKeys, yearOf, type ArtistDiscography, type YtRelease } from './discography';
@@ -328,6 +328,15 @@ export function writeAlbums(root: string, runs: { artist: string; albums: AlbumE
   const done = new Set(runs.map((r) => r.artist));
   const issues = [...audit.issues.filter((i) => !done.has(i.artist)), ...runs.flatMap((r) => r.issues)];
   atomic(auditFile, JSON.stringify({ updated: Date.now(), issues }, null, 1));
+  // BitChord Audio: a readable record, one line per artist mapped, so whoever continues
+  // (Juanmi, another assistant) sees exactly how far the mapping got.
+  const lines = runs.map((r) => {
+    const own = r.albums.filter((a) => a.folders.length).length;
+    const yt = r.albums.filter((a) => a.id.startsWith('MPREb_')).length;
+    const kinds = ['duplicate-song', 'stray', 'duplicate-folder'].map((k) => r.issues.filter((i) => i.kind === k).length);
+    return `- ${new Date().toISOString().slice(0, 16).replace('T', ' ')} · **${r.artist}**: ${r.albums.length} albums (${yt} on YouTube Music, ${own} with your folders); ${kinds[0]} duplicate songs, ${kinds[1]} strays, ${kinds[2]} doubled folders\n`;
+  });
+  if (lines.length) appendFileSync(join(base, 'progress.md'), lines.join(''));
   return { albums, issues: runs.reduce((n, r) => n + r.issues.length, 0) };
 }
 

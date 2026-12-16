@@ -372,6 +372,7 @@ archivo etiquetado con él (también en carpetas de series).
   con una copia por canción, en orden de disco y pista.
 - La clave del artista es `mainArtist` (minúsculas, sin puntuación, primer crédito).
 - Al abrir un álbum: `folders/<sha1(carpeta)>` → id → `albums/<sha1(id)>`. No se lee nada al arrancar.
+- `progress.md`: una línea por artista mapeado (fecha, álbumes, problemas), para saber hasta dónde llegó.
 - `audit.json` solo informa; no se mueve ni se borra nada. Se rehace por artista en cada pasada nocturna o con
   «Check albums now» en la página Watcher.
 - Álbumes (móvil): al abrir un álbum de la biblioteca se piden `folders/<sha1(carpeta)>` y `albums/<sha1(id)>` de la
