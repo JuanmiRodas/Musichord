@@ -74,7 +74,7 @@ object LikesImport {
         val entry = WebDavClient.listFiles(folder, user, pass).getOrNull()
             ?.firstOrNull { it.displayName == PATH.substringAfterLast('/') } ?: return@withLock
         val stamp = "${entry.size}|${entry.modified}"
-        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements5", false)) return@withLock
+        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements6", false) && p.getBoolean("names2", false)) return@withLock
         val text = WebDavClient.readText(lib + SeriesCatalog.encodePath(PATH), user, pass, 8 * 1024 * 1024)
             .onFailure { TrackLog.w(TAG, "likes import: reading it failed: ${it.message}") }
             .getOrNull() ?: return@withLock
@@ -83,6 +83,33 @@ object LikesImport {
             return@withLock
         }
         p.edit().putString("stamp", stamp).putBoolean("done", false).apply()
+        // BitChord Audio: likes here renamed from file names by 1.9.449 ("OP01 - …" as titles):
+        // named as the library has them again, once.
+        // And a «sustituir» file tied to the version it replaces (a cover by another artist)
+        // is untied: that version no longer shares the file's heart.
+        if (!p.getBoolean("names2", false) && LikedMusicCache.likedSongs.value.isNotEmpty()) {
+            val likedSongs = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
+            var untied = 0
+            for (i in 0 until likes.length()) {
+                val o = likes.optJSONObject(i) ?: continue
+                val key = o.optString("key")
+                if (!key.startsWith(REPLACE)) continue
+                runCatching {
+                    val file = fileSongOf(o) ?: return@runCatching
+                    LocalLikes.rewrite(file)
+                    val to = LocalLikes.links.value[file.videoId] ?: return@runCatching
+                    val y = o.optString("y").takeIf { it.length == 11 }
+                    val other = likedSongs[to]?.let { !com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(file.artist, it.artist) } ?: false
+                    val named = likedSongs[to]?.let { letters(it.title + it.artist) == key.removePrefix(REPLACE) } == true
+                    if (to == y || other || named) {
+                        LocalLikes.unlink(file.videoId, to)
+                        untied++
+                    }
+                }
+            }
+            if (untied > 0) TrackLog.d(TAG, "likes import: $untied files untied from the version they replace")
+            p.edit().putBoolean("names2", true).apply()
+        }
         var onYouTube = 0; var local = 0; var already = 0; var unliked = 0; var nowhere = 0; var failed = 0; var replaced = 0; var removed = 0
         val liked = LikedMusicCache.likedIds.value
         for (i in 0 until likes.length()) {
@@ -144,7 +171,7 @@ object LikesImport {
             }
             p.edit().putBoolean("k:$key", true).apply()
         }
-        p.edit().putBoolean("done", true).putBoolean("replacements5", true).apply()
+        p.edit().putBoolean("done", true).putBoolean("replacements6", true).apply()
         TrackLog.d(
             TAG,
             "likes import: $onYouTube liked in YouTube Music, $local liked here (your files), $already liked already, " +
@@ -292,26 +319,27 @@ object LikesImport {
             }?.videoId
     }
 
+    /**
+     * BitChord Audio: the library's file as the song links name it (the Mac's reading of its
+     * tags), else as the phone's listing of the library has it. Never the liked version's `t` and `a` (for a «sustituir»,
+     * the other version's: SARD UNDERGROUND on ZARD's file), nor names guessed from the file
+     * name ("OP01 - Cagayake! GIRLS - …" as a title).
+     */
     private fun fileSongOf(o: JSONObject): Song? {
+        val path = o.optString("f").takeIf { it.isNotBlank() }
+        // The song links' entry first: its id is the one likes and links use for the file, and
+        // its title and artist are the file's tags as the Mac read them.
         val linked = o.optString("id").takeIf { it.isNotBlank() }?.let { LibraryLinks.songFor("id:$it") }
-            ?: o.optString("f").takeIf { it.isNotBlank() }?.let { LibraryLinks.fileIdOf(it) }?.let { LibraryLinks.songFor(it) }
-        // BitChord Audio: the artist the file's own name gives (song-links can carry the liked
-        // version's: SARD UNDERGROUND on ZARD's file).
-        val named = pathSongOf(o)
-        if (linked != null) return if (named != null && named.artist.isNotBlank()) linked.copy(artist = named.artist) else linked
-        return named
-    }
-
-    private fun pathSongOf(o: JSONObject): Song? {
-        val path = o.optString("f").takeIf { it.isNotBlank() } ?: return null
-        val url = SeriesCatalog.libraryFileUrl(path) ?: return null
-        // BitChord Audio: the file as named in the library. `t` and `a` are the liked song's
-        // (for a «sustituir», the other version's: SARD UNDERGROUND on ZARD's file).
+            ?: path?.let { LibraryLinks.fileIdOf(it) }?.let { LibraryLinks.songFor(it) }
+        if (linked != null) return linked
+        val url = path?.let { SeriesCatalog.libraryFileUrl(it) } ?: return null
+        com.music.bitchord.data.webdav.WebDavRepository.song(WebDavConfig.idFor(url))?.let { return it }
+        // Neither: the liked song's title, and its artist only when the file's path names it
+        // (else the path's top folder, the library's artist folder).
         val song = WebDavConfig.songFor(url, o.optString("l").takeIf { it.isNotBlank() })
-        return if (song.title.isBlank() || song.artist.isBlank()) song.copy(
-            title = song.title.ifBlank { o.optString("t").ifBlank { path.substringAfterLast('/').substringBeforeLast('.') } },
-            artist = song.artist.ifBlank { o.optString("a") },
-        ) else song
+        val f = path.orEmpty()
+        val a = o.optString("a").takeIf { it.isNotBlank() && LibraryLinks.artistInPath(it, f) } ?: f.substringBefore('/')
+        return song.copy(title = o.optString("t").ifBlank { f.substringAfterLast('/').substringBeforeLast('.') }, artist = a)
     }
 
     private fun songOf(o: JSONObject, yt: String) = Song(

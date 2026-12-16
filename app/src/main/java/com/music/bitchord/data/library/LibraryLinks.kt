@@ -147,18 +147,25 @@ object LibraryLinks {
         val list = ArrayList<Rec>(arr.length())
         val keys = HashMap<String, Int>(arr.length() * 4)
         fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else List(a.length()) { a.optString(it) }.filter { it.isNotBlank() }
+        var dropped = 0
         for (i in 0 until arr.length()) {
             val s = arr.optJSONObject(i) ?: continue
             val file = s.optString("f").takeIf { it.isNotBlank() } ?: continue
+            val artist = s.optString("a")
+            // BitChord Audio: another place of the recording only when its path names the same
+            // artist: a cover filed elsewhere (SARD UNDERGROUND's "マイ フレンド" listed under ZARD's
+            // "My Friend") is another recording, and shared ZARD's heart — un-liking one took
+            // the other's like away, liking one showed the cover as liked.
+            val also = strings(s.optJSONArray("also")).filter { p -> artistInPath(artist, p).also { if (!it) dropped++ } }
             val rec = Rec(
                 id = s.optString("id").ifBlank { file },
                 file = file,
                 seconds = s.optDouble("s", 0.0),
                 kbps = s.optInt("k", 0),
                 title = s.optString("t"),
-                artist = s.optString("a"),
+                artist = artist,
                 album = s.optString("l").takeIf { it.isNotBlank() },
-                also = strings(s.optJSONArray("also")),
+                also = also,
                 ytm = strings(s.optJSONArray("y")),
                 old = strings(s.optJSONArray("o")),
             )
@@ -172,6 +179,7 @@ object LibraryLinks {
         }
         recs = list
         byKey = keys
+        if (dropped > 0) TrackLog.d(TAG, "song links ($from): $dropped places by another artist left out of their recording")
         TrackLog.d(TAG, "song links ($from): ${list.size} recordings, ${keys.size} ids — ${list.count { it.ytm.isNotEmpty() }} with a YouTube song, ${list.count { it.also.isNotEmpty() }} on more than one album, ${list.count { it.old.isNotEmpty() }} with old addresses")
         apply()
         _version.value = _version.value + 1
@@ -232,7 +240,9 @@ object LibraryLinks {
     fun youTubeIdsOf(id: String?): List<String> {
         val rec = recFor(id) ?: return emptyList()
         val liked = LikedMusicCache.likedIds.value
-        return rec.ytm.sortedBy { if (it in liked) 0 else 1 }
+        val likedSongs = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
+        // BitChord Audio: never a cover by another artist the links tied to the file.
+        return rec.ytm.filterNot { otherArtist(rec, it, likedSongs) }.sortedBy { if (it in liked) 0 else 1 }
     }
 
     private fun formatSeconds(s: Double): String {
@@ -247,6 +257,35 @@ object LibraryLinks {
      */
     @Volatile private var appliedFor: String? = null
 
+    private fun letters(s: String): String {
+        val n = Normalizer.normalize(s, Normalizer.Form.NFD)
+        return buildString { n.lowercase().forEach { if (it.isLetterOrDigit()) append(it) } }
+    }
+
+    /**
+     * BitChord Audio: whether [path] names [artist] (or one of its names: the part before a
+     * bracket, the part inside it, any one of several credited). Library paths always carry
+     * the artist (its folder or "Title - Artist - …"); no artist given, nothing to tell.
+     */
+    internal fun artistInPath(artist: String, path: String): Boolean {
+        if (artist.isBlank()) return true
+        val p = letters(path)
+        val names = HashSet<String>()
+        names += artist
+        names += artist.substringBefore('(').substringBefore('（')
+        Regex("""[(（]([^)）]+)[)）]""").findAll(artist).forEach { names += it.groupValues[1] }
+        artist.split(',', '&', '、', '/', '×').forEach { names += it.substringBefore('(').substringBefore('（') }
+        return names.map(::letters).filter { it.length >= 2 }.any { it in p }
+    }
+
+    /** BitChord Audio: a liked YouTube song of [rec] credited to another artist (a cover), or not liked at all. */
+    private fun otherArtist(rec: Rec, id: String, likedSongs: Map<String, Song>): Boolean {
+        val song = likedSongs[id] ?: return false
+        if (rec.artist.isBlank() || song.artist.isBlank()) return false
+        return !com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(rec.artist, song.artist) &&
+            !artistInPath(song.artist, rec.artist) && !artistInPath(rec.artist, song.artist)
+    }
+
     private fun apply() {
         val liked = LikedMusicCache.likedIds.value
         // BitChord Audio: worked out once for the same links and the same likes.
@@ -255,6 +294,8 @@ object LibraryLinks {
         appliedFor = signature
         val pairs = HashMap<String, String>()
         var moved = 0
+        var covers = 0
+        val likedSongs = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
         for (rec in recs) {
             val file = fileIdOf(rec.file) ?: continue
             // A like kept here (the song isn't on YouTube) of an old file: onto the library's file.
@@ -266,10 +307,13 @@ object LibraryLinks {
                 }
             }
             val local = LocalLikes.liked.value
-            val canonical = rec.ytm.firstOrNull { it in liked }
+            // BitChord Audio: a liked YouTube song by another artist (a cover tied to the file by
+            // the links) is not this recording: it keeps its own heart.
+            val ytm = rec.ytm.filterNot { otherArtist(rec, it, likedSongs).also { o -> if (o) covers++ } }
+            val canonical = ytm.firstOrNull { it in liked }
                 ?: file.takeIf { it in local }
                 ?: rec.old.firstOrNull { it in local }
-                ?: rec.ytm.firstOrNull()
+                ?: ytm.firstOrNull()
                 ?: continue
             fun link(id: String) {
                 if (id != canonical && !NotSame.blocked(id, canonical)) pairs[id] = canonical
@@ -277,9 +321,10 @@ object LibraryLinks {
             link(file)
             rec.also.forEach { p -> fileIdOf(p)?.let(::link) }
             rec.old.forEach(::link)
-            rec.ytm.forEach(::link)
+            ytm.forEach(::link)
         }
         LocalLikes.aliasAll(pairs)
+        if (covers > 0) TrackLog.d(TAG, "song links: $covers liked YouTube songs by another artist kept apart from the file they were tied to")
         TrackLog.d(TAG, "song links: ${pairs.size} ids share a heart with their recording's liked song${if (moved > 0) "; $moved like(s) moved onto the library's file" else ""}")
     }
 }
