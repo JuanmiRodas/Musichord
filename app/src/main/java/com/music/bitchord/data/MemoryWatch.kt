@@ -54,6 +54,13 @@ object MemoryWatch {
             }
         })
         scope.launch {
+            delay(5 * 60_000L)
+            while (true) {
+                runCatching { census(app) }
+                delay(60 * 60_000L)
+            }
+        }
+        scope.launch {
             var last = 0L
             while (true) {
                 delay(60_000)
@@ -130,6 +137,42 @@ object MemoryWatch {
     }
 
     @Volatile private var lastApp: Context? = null
+
+    /**
+     * BitChord Audio: where the memory goes — the heap before and after a collection (what is
+     * kept, not garbage waiting), Android's own split (Java, native, pictures, code), and the
+     * big lists the app keeps, each with a size estimated from a sample of its songs.
+     * Five minutes after start, then every hour.
+     */
+    private fun census(context: Context) {
+        val before = usedMb()
+        System.gc(); System.runFinalization(); System.gc()
+        val after = usedMb()
+        val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
+        fun stat(k: String) = (mi.getMemoryStat(k)?.toLongOrNull() ?: 0L) / 1024
+        val pictures = runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.size ?: 0L }.getOrDefault(0L) / (1024 * 1024)
+        fun est(name: String, songs: Collection<com.music.bitchord.data.model.Song>): String {
+            if (songs.isEmpty()) return "$name 0"
+            val sample = songs.asSequence().take(300).toList()
+            // A data class's text is about its strings; two bytes a character, plus objects.
+            val per = sample.sumOf { it.toString().length * 2L + 400 } / sample.size
+            return "$name ${songs.size} ≈ ${per * songs.size / (1024 * 1024)} MB"
+        }
+        val parts = listOf(
+            runCatching { est("library", com.music.bitchord.data.webdav.WebDavRepository.library()) }.getOrDefault("library ?"),
+            runCatching { est("liked", LikedMusicCache.likedSongs.value) }.getOrDefault("liked ?"),
+            runCatching { est("local likes", LocalLikes.liked.value.values) }.getOrDefault("local likes ?"),
+            runCatching { est("offline lists", OfflinePlaylists.playlists.value.flatMap { it.songs }) }.getOrDefault("offline lists ?"),
+            runCatching { est("downloads", com.music.bitchord.download.Downloads.savedMetadataSongs()) }.getOrDefault("downloads ?"),
+        )
+        TrackLog.d(
+            "BitChord",
+            "memory census: heap $before MB, $after MB kept after a collection · Android: java ${stat("summary.java-heap")} MB, " +
+                "native ${stat("summary.native-heap")} MB, pictures ${stat("summary.graphics")} MB, code ${stat("summary.code")} MB, " +
+                "other ${stat("summary.private-other")} MB, total ${stat("summary.total-pss")} MB · picture cache $pictures MB · " +
+                parts.joinToString(" · "),
+        )
+    }
 
     private fun freeCaches(context: Context) {
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
