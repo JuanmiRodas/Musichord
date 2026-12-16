@@ -466,9 +466,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun starredOnly(list: List<Song>): List<Song> {
         val overrides = com.music.bitchord.data.LikeState.overrides.value
         val seen = HashSet<String>(list.size * 2)
+        val local = com.music.bitchord.data.LocalLikes.liked.value
         return LikedMusicCache.starred(list).filter { s ->
             val o = overrides[s.videoId]
-            (o == null || o == LikeStatus.LIKE || com.music.bitchord.data.LocalLikes.liked.value.containsKey(s.videoId)) && seen.add(s.videoId)
+            val mine = local.containsKey(s.videoId)
+            (o == null || o == LikeStatus.LIKE || mine) &&
+                (mine || !com.music.bitchord.data.library.LikesImport.hides(s)) &&
+                seen.add(s.videoId)
         }
     }
 
@@ -4216,7 +4220,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // No overlap (or a week old) and the page fills in as upstream does.
             var pageState = state
             if (browseId in LikedMusicCache.IDS && state is UiState.Success) {
-                val merged = likedSaved?.takeUnless { it.stale }?.let { LikedMusicCache.merge(state.data, it.songs) }
+                // BitChord Audio: with a saved list the page never walks YouTube's pages (that
+                // walk, mirrored by the player, doubled the list to 8,000): the newest likes go
+                // in front of the saved list, and the whole list is walked at night.
+                val merged = likedSaved?.let { saved ->
+                    LikedMusicCache.merge(state.data, saved.songs)
+                        ?: (LikedMusicCache.alive(state.data) + saved.songs).distinctBy { it.videoId }
+                }
+                if (likedSaved != null) LikedMusicCache.walkAtNight(if (likedSaved.stale) "a week old or out of date" else "kept in step")
                 if (merged != null) {
                     pageState = UiState.Success(merged)
                     more = null

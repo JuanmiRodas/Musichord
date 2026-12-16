@@ -3,6 +3,7 @@ package com.music.bitchord.data
 import android.content.Context
 import com.music.bitchord.data.model.Song
 import java.io.File
+import kotlinx.coroutines.launch
 
 /**
  * BitChord Audio: the Liked Music list as it was last seen, kept on the device.
@@ -48,9 +49,50 @@ object LikedMusicCache {
 
     /** The whole of YouTube's Liked Music was just walked and saved. */
     fun walkedWhole() {
-        if (!resyncDue) return
         resyncDue = false
-        placements?.edit()?.putInt(RESYNC_KEY, RESYNC)?.apply()
+        placements?.edit()?.putInt(RESYNC_KEY, RESYNC)?.putString(WALKED_KEY, System.currentTimeMillis().toString())?.apply()
+    }
+
+    private const val WALKED_KEY = "~walkedAt"
+
+    /** Whether the whole list is due a walk: never walked, a resync asked for, or a week old. */
+    fun walkDue(): Boolean {
+        if (resyncDue) return true
+        val at = placements?.getString(WALKED_KEY, null)?.toLongOrNull() ?: return true
+        return System.currentTimeMillis() - at > FULL_REFRESH_MS
+    }
+
+    @Volatile private var walkJob: kotlinx.coroutines.Job? = null
+
+    /**
+     * BitChord Audio: YouTube's whole Liked Music walked in the background — in the night
+     * hours, with the app left alone, a page every few seconds — and saved. The page itself
+     * never walks it any more: it shows the saved list with the newest likes merged in front.
+     */
+    fun walkAtNight(reason: String) {
+        if (!walkDue() || walkJob?.isActive == true) return
+        walkJob = scope.launch {
+            TrackLog.d("BitChord", "liked music: whole list to be walked tonight ($reason)")
+            BackgroundHours.await()
+            val profile = lastProfile
+            val first = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull() ?: return@launch
+            val seen = HashSet<String>()
+            val all = ArrayList<Song>(4500)
+            first.songs.filterTo(all) { seen.add(it.videoId) }
+            val tokens = HashSet<String>()
+            var next = first.continuation
+            while (next != null && tokens.add(next)) {
+                kotlinx.coroutines.delay(3_000)
+                BackgroundHours.await()
+                val page = YtMusicRepository.moreSongs(next).getOrNull() ?: return@launch
+                page.songs.filterTo(all) { seen.add(it.videoId) }
+                next = page.continuation
+            }
+            val kept = alive(all)
+            save(profile, kept)
+            walkedWhole()
+            TrackLog.d("BitChord", "liked music: whole list walked at night — ${kept.size} songs saved (${all.size - kept.size} un-liked here left out)")
+        }
     }
 
     // ── BitChord Audio: un-likes that stay un-liked ──────────────────────
@@ -77,6 +119,44 @@ object LikedMusicCache {
         dropFromSaved(ids.toSet())
     }
 
+    /**
+     * BitChord Audio: songs the reviewer replaced by your file or took away («sustituir»,
+     * «quitar»): un-liked for good. They never come back to the list from YouTube's pages,
+     * and if YouTube still lists one it is un-liked there again (once a run). Only liking it
+     * again in the app brings it back.
+     */
+    fun markReplaced(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        unliked?.edit()?.apply { ids.forEach { putLong(it, FOR_GOOD) } }?.apply()
+        dropFromSaved(ids.toSet())
+    }
+
+    private const val FOR_GOOD = Long.MAX_VALUE
+
+    /** Every un-like remembered now is kept for good (see [markReplaced]). */
+    fun makeUnlikesLast() {
+        val all = unliked?.all ?: return
+        if (all.isEmpty()) return
+        unliked?.edit()?.apply { all.keys.forEach { putLong(it, FOR_GOOD) } }?.apply()
+        dropFromSaved(all.keys)
+        TrackLog.d("BitChord", "liked music: ${all.size} un-likes kept for good")
+    }
+    fun replaced(id: String): Boolean = unliked?.getLong(id, 0L) == FOR_GOOD
+    private val unlikedAgain = java.util.Collections.synchronizedSet(HashSet<String>())
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+
+    private fun unlikeAgain(songs: List<Song>) {
+        val todo = songs.map { it.videoId }.filter { replaced(it) && unlikedAgain.add(it) }
+        if (todo.isEmpty()) return
+        scope.launch {
+            for (id in todo) {
+                YtMusicRepository.rate(id, com.music.bitchord.data.model.LikeStatus.INDIFFERENT)
+                kotlinx.coroutines.delay(4_000)
+            }
+            TrackLog.d("BitChord", "liked music: ${todo.size} replaced songs YouTube still listed un-liked there again")
+        }
+    }
+
     private fun dropFromSaved(ids: Set<String>) {
         val files = dir?.listFiles { f -> f.name.startsWith("liked_") && f.name.endsWith(".json") } ?: return
         for (f in files) {
@@ -94,7 +174,7 @@ object LikedMusicCache {
 
     fun isUnliked(id: String): Boolean {
         val at = unliked?.getLong(id, 0L) ?: 0L
-        return at > 0L && System.currentTimeMillis() - at < UNLIKE_MS
+        return at == FOR_GOOD || (at > 0L && System.currentTimeMillis() - at < UNLIKE_MS)
     }
 
     /**
@@ -115,7 +195,7 @@ object LikedMusicCache {
         // Listed by YouTube after the catch-up window: liked again elsewhere.
         songs.filter { wasUnliked(it.videoId) && !isUnliked(it.videoId) }.forEach { clearUnliked(it.videoId) }
         val (gone, kept) = songs.partition { isUnliked(it.videoId) }
-        if (gone.isNotEmpty()) onStillLiked?.invoke(gone)
+        if (gone.isNotEmpty()) { onStillLiked?.invoke(gone); unlikeAgain(gone) }
         return kept
     }
 

@@ -52,9 +52,25 @@ object LikesImport {
     private val lock = Mutex()
     @Volatile private var prefs: android.content.SharedPreferences? = null
 
+    /**
+     * BitChord Audio: the songs the reviewer replaced or took away, by name (letters of title
+     * and artist, as their keys name them). The liked page leaves out any YouTube song so named,
+     * whichever of its ids (song, video, another upload) YouTube lists.
+     */
+    @Volatile private var hidden: Set<String> = emptySet()
+
+    fun hides(song: Song): Boolean = hidden.isNotEmpty() && letters(song.title + song.artist) in hidden
+
     fun init(context: Context) {
         if (prefs != null) return
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        hidden = prefs?.getStringSet("hidden", null)?.toSet().orEmpty()
+        // Un-likes made before (the reviewer's, yours) stay un-liked for good: a list saved
+        // before them brought them back once their half hour had passed. Once.
+        if (prefs?.getBoolean("forgood1", false) == false) {
+            LikedMusicCache.makeUnlikesLast()
+            prefs?.edit()?.putBoolean("forgood1", true)?.apply()
+        }
         scope.launch {
             delay(90_000)
             while (true) {
@@ -83,6 +99,19 @@ object LikesImport {
             return@withLock
         }
         p.edit().putString("stamp", stamp).putBoolean("done", false).apply()
+        run {
+            val names = HashSet<String>()
+            for (i in 0 until likes.length()) {
+                val k = likes.optJSONObject(i)?.optString("key") ?: continue
+                when {
+                    k.startsWith(REPLACE) -> names += k.removePrefix(REPLACE)
+                    k.startsWith(REMOVE) -> names += k.removePrefix(REMOVE)
+                }
+            }
+            names.removeAll { it.length < 4 }
+            hidden = names
+            p.edit().putStringSet("hidden", names).apply()
+        }
         // BitChord Audio: likes here renamed from file names by 1.9.449 ("OP01 - …" as titles):
         // named as the library has them again, once.
         // And a «sustituir» file tied to the version it replaces (a cover by another artist)
@@ -293,7 +322,7 @@ object LikesImport {
         if (old in LikedMusicCache.likedIds.value || !LikedMusicCache.wasUnliked(old)) {
             if (YtMusicRepository.rate(old, LikeStatus.INDIFFERENT).isFailure) return Outcome.FAILED
         }
-        LikedMusicCache.markUnliked(listOf(old))
+        LikedMusicCache.markReplaced(listOf(old))
         LocalLikes.liked.value[old]?.let { LocalLikes.setLocal(it, false) }
         runCatching { BitChordLikes.record(songOf(o, old), false) }
         TrackLog.d(TAG, "likes import: '${o.optString("t")}' · ${o.optString("a")} ($old) taken away")
@@ -341,7 +370,7 @@ object LikesImport {
         if (old in liked || !LikedMusicCache.wasUnliked(old)) {
             if (YtMusicRepository.rate(old, LikeStatus.INDIFFERENT).isFailure) return Outcome.FAILED
         }
-        LikedMusicCache.markUnliked(listOf(old))
+        LikedMusicCache.markReplaced(listOf(old))
         runCatching { BitChordLikes.record(songOf(o, old), false) }
         TrackLog.d(TAG, "likes import: '${o.optString("t")}' ($old) replaced by your file '${file.title}'" + (target?.let { " (liked as $it)" } ?: " (liked here)"))
         return Outcome.REPLACED

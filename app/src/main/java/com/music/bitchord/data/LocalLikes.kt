@@ -188,13 +188,11 @@ object LocalLikes {
     fun withCover(song: Song): Song {
         found[song.videoId]?.let { return song.copy(thumbnailUrl = song.thumbnailUrl ?: it.first, durationText = song.durationText ?: it.second) }
         if (!song.thumbnailUrl.isNullOrBlank() || !WebDavConfig.isWebDavId(song.videoId)) return song
-        val library = WebDavRepository.library()
-        val own = library.firstOrNull { it.videoId == song.videoId }
-        val thumb = own?.thumbnailUrl
-            ?: WebDavConfig.fileUrlOf(song.videoId)?.substringBeforeLast('/')?.let { folder ->
-                library.firstOrNull { !it.thumbnailUrl.isNullOrBlank() && WebDavConfig.fileUrlOf(it.videoId)?.substringBeforeLast('/') == folder }?.thumbnailUrl
-            }
-        return if (thumb != null) song.copy(thumbnailUrl = thumb) else song
+        // BitChord Audio: the library's cover for the album first (covers.json), then the
+        // file's own picture as the library index has it — never the whole library in memory.
+        val thumb = runCatching { com.music.bitchord.data.library.LibraryCovers.coverFor(song.videoId) }.getOrNull()
+            ?: runCatching { com.music.bitchord.data.webdav.LibraryIndex.song(song.videoId)?.thumbnailUrl }.getOrNull()
+        return if (!thumb.isNullOrBlank()) song.copy(thumbnailUrl = thumb) else song
     }
 
     private const val TOP = "^"
