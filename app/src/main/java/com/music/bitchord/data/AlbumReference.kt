@@ -257,7 +257,7 @@ object AlbumReference {
                 out += mine.copy(trackNumber = t.number)
             } else {
                 out += Song(
-                    videoId = MISSING + key(album) + ":" + t.disc + ":" + t.number,
+                    videoId = MISSING + refKey(album, artist).replace(":", "") + ":" + t.disc + ":" + t.number,
                     title = t.title,
                     // The singer as a person's name where a catalogue gives one, not a role's credit.
                     artist = t.artists.firstOrNull { !CJK.containsMatchIn(it) && !CV.containsMatchIn(it) && '(' !in it }
@@ -474,8 +474,10 @@ object AlbumReference {
 
     // ── The catalogues ──
 
-    private fun cached(album: String, artist: String?): Reference? {
-        val o = synchronized(cache) { cache.optJSONObject(refKey(album, artist)) }?.takeIf { it.optInt("v") == VERSION } ?: return null
+    private fun cached(album: String, artist: String?): Reference? = cachedAt(refKey(album, artist))
+
+    private fun cachedAt(k: String): Reference? {
+        val o = synchronized(cache) { cache.optJSONObject(k) }?.takeIf { it.optInt("v") == VERSION } ?: return null
         val a = o.optJSONArray("t")?.takeIf { it.length() > 0 } ?: return null
         return Reference(o.optString("s"), (0 until a.length()).mapNotNull { a.optJSONObject(it) }.map {
             Track(it.optInt("d", 1), it.optInt("n"), it.optString("t"), it.optInt("l").takeIf { l -> l > 0 }, it.optString("a").takeIf { x -> x.isNotBlank() }, it.optString("y").takeIf { x -> x.isNotBlank() },
@@ -883,12 +885,13 @@ object AlbumReference {
 
     /** Somewhere [missing] plays (YouTube Music: same title in any script, length within 6 s when known). */
     suspend fun findPlayable(missing: Song): Song? = withContext(Dispatchers.IO) {
-        val albumKey = key(missing.albumName.orEmpty())
+        // BitChord Audio: the album's place among the kept lists (its name and artist) is in the id.
+        val albumKey = missing.videoId.removePrefix(MISSING).substringBefore(':')
         val trackKey = missing.videoId.removePrefix(MISSING).substringAfter(':')
         // A talk between songs ("MC", "トーク") is no song to find elsewhere.
         if (TALK.containsMatchIn(missing.title)) return@withContext null
         // Listed by YouTube Music: its own track there.
-        cached(missing.albumName.orEmpty())?.tracks?.firstOrNull { "${it.disc}:${it.number}" == trackKey && it.videoId != null }?.let { t ->
+        cachedAt(albumKey)?.tracks?.firstOrNull { "${it.disc}:${it.number}" == trackKey && it.videoId != null }?.let { t ->
             return@withContext missing.copy(videoId = t.videoId!!)
         }
         synchronized(cache) { cache.optJSONObject(albumKey)?.takeIf { it.optInt("v") == VERSION }?.optJSONObject("p")?.optJSONObject(trackKey) }?.let { p ->
