@@ -42,15 +42,24 @@ object DownloadedCopies {
         }
     }
 
+    /** BitChord Audio: each download's other copies, worked out once per download (and per links version). */
+    private val copiesOf = HashMap<String, List<String>>()
+    @Volatile private var copiesFor = -1
+
     private fun withCopies(keys: Set<String>, links: Map<String, String>): Set<String> {
         if (keys.isEmpty()) return keys
         val out = HashSet<String>(keys.size * 3)
         out.addAll(keys)
         runCatching {
+            val v = LibraryLinks.version.value
+            if (v != copiesFor) { copiesOf.clear(); copiesFor = v }
+            copiesOf.keys.retainAll(keys)
             for (k in keys) {
-                val rec = LibraryLinks.recFor(k) ?: continue
-                out.addAll(rec.ytm)
-                LibraryLinks.fileIdOf(rec.file)?.let(out::add)
+                val copies = copiesOf.getOrPut(k) {
+                    val rec = LibraryLinks.recFor(k)
+                    if (rec == null) emptyList() else rec.ytm + listOfNotNull(LibraryLinks.fileIdOf(rec.file))
+                }
+                out.addAll(copies)
             }
             for ((file, yt) in links) {
                 if (file in keys) out.add(yt)

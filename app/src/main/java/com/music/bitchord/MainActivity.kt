@@ -1304,12 +1304,11 @@ private fun BitChordApp(
             val gone = before.filter { (id, st) -> st == com.music.bitchord.data.model.LikeStatus.LIKE && now[id] != com.music.bitchord.data.model.LikeStatus.LIKE }.keys
             before = now
             if (gone.isEmpty()) return@collect
-            val links = com.music.bitchord.data.LocalLikes.links.value
             for (i in active.mediaItemCount - 1 downTo active.currentMediaItemIndex + 1) {
                 val item = active.getMediaItemAt(i)
                 val song = item.toSong()
                 val fromLiked = song.playbackSourceId in com.music.bitchord.data.LikedMusicCache.IDS
-                if (fromLiked && (item.mediaId in gone || links[item.mediaId] in gone)) active.removeMediaItem(i)
+                if (fromLiked && (item.mediaId in gone || com.music.bitchord.data.LocalLikes.youTubeOf(item.mediaId) in gone)) active.removeMediaItem(i)
             }
         }
     }

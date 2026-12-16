@@ -132,6 +132,9 @@ internal class OwnFirst(
         val seconds = song.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
             ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
         val refused = YouTubeRefusals.has(song.videoId)
+        // BitChord Audio: the Mac's release mapping for this one song (two small shards, fetched
+        // only when pCloud has newer ones): which file of yours it is, on whichever release.
+        runCatching { com.music.bitchord.data.library.Releases.of(song.videoId) }
         fun decide() = runCatching { OwnFileMatcher.decide(song.title, song.artist, seconds, song.albumName, song.videoId, youTubeRefused = refused) }.getOrNull()
         var verdict = decide()
         // BitChord Audio: a lossy file below JioSaavn's 320 kbps is only chosen

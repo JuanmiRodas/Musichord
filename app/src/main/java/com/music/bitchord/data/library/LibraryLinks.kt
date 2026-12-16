@@ -1,6 +1,9 @@
 package com.music.bitchord.data.library
 
 import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
+import com.music.bitchord.data.StreamJson
 import com.music.bitchord.data.LikedMusicCache
 import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.TrackLog
@@ -47,9 +50,9 @@ import java.text.Normalizer
  * the source map), and a download made from anything else is made again from the library's
  * file the next time the song plays ([com.music.bitchord.download.DownloadUpgrader]).
  *
- * Kept on the phone (`files/library_links.json`) and asked for again when the app opens and
- * every 30 minutes on Wi-Fi (every 6 hours on data). Only what is in the file is held: the
- * library itself is not listed.
+ * Kept on the phone in a database (`song_links.db`, indexed by every id) and fetched again only
+ * when pCloud's copy changed (checked every 30 minutes on Wi-Fi, every 6 hours on data).
+ * Nothing is held in memory: each song's record is looked up when it is asked for.
  */
 object LibraryLinks {
 
@@ -58,7 +61,10 @@ object LibraryLinks {
     private const val CACHE = "library_links.json"
     private const val WIFI_EVERY_MS = 30L * 60 * 1000
     private const val METERED_EVERY_MS = 6L * 60 * 60 * 1000
-    private const val MAX_BYTES = 4 * 1024 * 1024
+    private const val DB = "song_links.db"
+    private const val DB_VERSION = 1
+    private const val PREFS = "bitchord_song_links"
+    private const val STAMP = "stamp"
 
     class Rec(
         /** The recording's stable reference: its BITCHORD_ID. */
@@ -78,32 +84,67 @@ object LibraryLinks {
         val old: List<String>,
     )
 
-    @Volatile private var recs: List<Rec> = emptyList()
-    /** Every member id (normalised, see [key]) → its entry in [recs]. */
-    @Volatile private var byKey: Map<String, Int> = emptyMap()
     @Volatile private var dir: File? = null
     @Volatile private var checkedAt = 0L
     private val lock = Mutex()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     private val _version = MutableStateFlow(0)
-    /** Bumped each time the links are read anew. */
+    /** Bumped each time the links are written anew (a new song-links.json from the Mac). */
     val version: StateFlow<Int> = _version.asStateFlow()
 
-    /** pCloud's "size|date" of the copy read last (this run). */
-    @Volatile private var lastStamp: String? = null
+    /**
+     * BitChord Audio: the links live in a database on the phone (song_links.db), one row per
+     * recording and one indexed row per id it is known by — not in memory. Nothing is read
+     * when the app opens: when a song plays (or a heart, a download, a row asks), only that
+     * song's record is looked up, with its file and every album and compilation it is on.
+     */
+    @Volatile private var helper: Helper? = null
+    @Volatile private var prefs: android.content.SharedPreferences? = null
+
+    private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, DB_VERSION) {
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE recs (n INTEGER PRIMARY KEY, json TEXT NOT NULL)")
+            db.execSQL("CREATE TABLE keys (k TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID")
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            db.execSQL("DROP TABLE IF EXISTS recs")
+            db.execSQL("DROP TABLE IF EXISTS keys")
+            onCreate(db)
+        }
+    }
+
+    private fun db(): SQLiteDatabase? = runCatching { helper?.writableDatabase }.getOrNull()
+
+    /** Recordings in the database (0 before the first song-links.json is written). */
+    fun count(): Int = runCatching {
+        db()?.rawQuery("SELECT COUNT(*) FROM recs", null)?.use { if (it.moveToFirst()) it.getInt(0) else 0 } ?: 0
+    }.getOrDefault(0)
+
+    /** Records looked up lately (and ids known to have none), so a row asked for twice costs nothing. */
+    private val NONE = Rec("", "", 0.0, 0, "", "", null, emptyList(), emptyList(), emptyList())
+    private val cache = object : android.util.LruCache<String, Rec>(3000) {}
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun init(context: Context) {
         if (dir != null) return
         dir = context.filesDir
+        helper = Helper(context.applicationContext)
+        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         scope.launch {
-            runCatching { File(context.filesDir, CACHE).takeIf { it.isFile }?.readText()?.let { read(it, "kept copy") } }
-                .onFailure { TrackLog.w(TAG, "song links: the kept copy isn't readable: ${it.message}") }
+            // BitChord Audio: once, the copy older versions kept as one JSON file moves into the
+            // database (read item by item), and the file goes.
+            val kept = File(context.filesDir, CACHE)
+            if (kept.isFile) {
+                if (count() == 0) runCatching { write(kept, "kept copy") }
+                    .onFailure { TrackLog.w(TAG, "song links: the kept copy isn't readable: ${it.message}") }
+                kept.delete()
+            }
             // The hearts follow Liked Music as it loads and changes.
             launch {
                 // BitChord Audio: once Liked Music has settled (it loads in steps), not at each step.
-                LikedMusicCache.likedIds.map { it.size }.distinctUntilChanged().debounce(3_000).collect { if (recs.isNotEmpty()) apply() }
+                LikedMusicCache.likedIds.map { it.size }.distinctUntilChanged().debounce(3_000).collect { runCatching { apply() } }
             }
             while (true) {
                 if (AppSettings.meteredConnection.value != null) runCatching { sync() }
@@ -120,71 +161,103 @@ object LibraryLinks {
             if (!force && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return
             val url = SeriesCatalog.libraryUrl()?.let { it + SeriesCatalog.encodePath(PATH) } ?: return
             checkedAt = System.currentTimeMillis()
-            // BitChord Audio: its folder listed first (a small request): the 3 MB file is read
-            // only when pCloud's size or date for it changed since the copy kept here.
+            // BitChord Audio: its folder listed first (a small request): the file is fetched
+            // only when pCloud's size or date for it changed since the one written here.
             val stamp = WebDavClient.listFiles(url.substringBeforeLast('/') + "/", AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
                 .getOrNull()?.firstOrNull { it.displayName == PATH.substringAfterLast('/') }?.let { "${it.size}|${it.modified}" }
-            val kept0 = dir?.let { File(it, CACHE) }
-            if (!force && stamp != null && stamp == lastStamp && kept0?.isFile == true) return
-            val text = WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, MAX_BYTES)
-                .onFailure { TrackLog.w(TAG, "song links: reading $url failed: ${it.javaClass.simpleName} ${it.message}") }
-                .getOrNull()?.takeIf { it.isNotBlank() } ?: return
-            val kept = dir?.let { File(it, CACHE) }
-            if (kept != null && kept.isFile && kept.length() == text.toByteArray().size.toLong() && runCatching { kept.readText() == text }.getOrDefault(false)) {
-                return
+            if (!force && stamp != null && stamp == prefs?.getString(STAMP, null) && count() > 0) return
+            val tmp = File(dir ?: return, "$CACHE.download")
+            try {
+                WebDavClient.download(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, tmp)
+                    .onFailure { TrackLog.w(TAG, "song links: reading $url failed: ${it.javaClass.simpleName} ${it.message}") }
+                    .getOrNull()?.takeIf { it > 0 } ?: return
+                if (write(tmp, "pCloud")) prefs?.edit()?.putString(STAMP, stamp)?.apply()
+            } finally {
+                tmp.delete()
             }
-            if (read(text, "pCloud")) runCatching { kept?.writeText(text) }
-            lastStamp = stamp
         }
     }
 
-    private fun read(text: String, from: String): Boolean {
-        val o = runCatching { JSONObject(text) }.getOrNull() ?: run {
-            TrackLog.w(TAG, "song links ($from): not JSON (${text.length} chars)")
+    /** BitChord Audio: [file] (song-links.json) written into the database, one recording at a time. */
+    private fun write(file: File, from: String): Boolean {
+        val db = db() ?: return false
+        var n = 0
+        var keys = 0
+        var withYt = 0
+        var multi = 0
+        var withOld = 0
+        var dropped = 0
+        db.beginTransaction()
+        val ok = try {
+            db.execSQL("DELETE FROM recs")
+            db.execSQL("DELETE FROM keys")
+            val insRec = db.compileStatement("INSERT INTO recs (n, json) VALUES (?, ?)")
+            val keyOver = db.compileStatement("INSERT OR REPLACE INTO keys (k, n) VALUES (?, ?)")
+            val keyNew = db.compileStatement("INSERT OR IGNORE INTO keys (k, n) VALUES (?, ?)")
+            fun put(st: android.database.sqlite.SQLiteStatement, k: String, i: Int) {
+                st.bindString(1, k); st.bindLong(2, i.toLong()); st.executeInsert(); st.clearBindings(); keys++
+            }
+            val read = StreamJson.readArrayItems(file, "songs") { s ->
+                val f = s.optString("f").takeIf { it.isNotBlank() } ?: return@readArrayItems
+                val artist = s.optString("a")
+                // BitChord Audio: another place of the recording only when its path names the same
+                // artist: a cover filed elsewhere (SARD UNDERGROUND's "マイ フレンド" listed under ZARD's
+                // "My Friend") is another recording, and shared ZARD's heart — un-liking one took
+                // the other's like away, liking one showed the cover as liked.
+                val also = strings(s.optJSONArray("also")).filter { p -> artistInPath(artist, p).also { if (!it) dropped++ } }
+                s.put("also", JSONArray(also))
+                val rec = recOf(s) ?: return@readArrayItems
+                val i = n++
+                insRec.bindLong(1, i.toLong()); insRec.bindString(2, s.toString()); insRec.executeInsert(); insRec.clearBindings()
+                fileKeyOf(rec.file)?.let { put(keyOver, it, i) }
+                rec.also.forEach { p -> fileKeyOf(p)?.let { put(keyNew, it, i) } }
+                rec.ytm.forEach { put(keyNew, it, i) }
+                rec.old.forEach { put(keyNew, key(it), i) }
+                put(keyNew, "id:" + rec.id, i)
+                if (rec.ytm.isNotEmpty()) withYt++
+                if (rec.also.isNotEmpty()) multi++
+                if (rec.old.isNotEmpty()) withOld++
+            }
+            if (read && n > 0) { db.setTransactionSuccessful(); true } else false
+        } finally {
+            db.endTransaction()
+        }
+        if (!ok) {
+            TrackLog.w(TAG, "song links ($from): not readable (${file.length()} bytes)")
             return false
         }
-        val arr = o.optJSONArray("songs") ?: return false
-        val list = ArrayList<Rec>(arr.length())
-        val keys = HashMap<String, Int>(arr.length() * 4)
-        fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else List(a.length()) { a.optString(it) }.filter { it.isNotBlank() }
-        var dropped = 0
-        for (i in 0 until arr.length()) {
-            val s = arr.optJSONObject(i) ?: continue
-            val file = s.optString("f").takeIf { it.isNotBlank() } ?: continue
-            val artist = s.optString("a")
-            // BitChord Audio: another place of the recording only when its path names the same
-            // artist: a cover filed elsewhere (SARD UNDERGROUND's "マイ フレンド" listed under ZARD's
-            // "My Friend") is another recording, and shared ZARD's heart — un-liking one took
-            // the other's like away, liking one showed the cover as liked.
-            val also = strings(s.optJSONArray("also")).filter { p -> artistInPath(artist, p).also { if (!it) dropped++ } }
-            val rec = Rec(
-                id = s.optString("id").ifBlank { file },
-                file = file,
-                seconds = s.optDouble("s", 0.0),
-                kbps = s.optInt("k", 0),
-                title = s.optString("t"),
-                artist = artist,
-                album = s.optString("l").takeIf { it.isNotBlank() },
-                also = also,
-                ytm = strings(s.optJSONArray("y")),
-                old = strings(s.optJSONArray("o")),
-            )
-            val n = list.size
-            list += rec
-            fileKeyOf(rec.file)?.let { keys[it] = n }
-            rec.also.forEach { p -> fileKeyOf(p)?.let { keys.putIfAbsent(it, n) } }
-            rec.ytm.forEach { keys.putIfAbsent(it, n) }
-            rec.old.forEach { keys.putIfAbsent(key(it), n) }
-            keys.putIfAbsent("id:" + rec.id, n)
-        }
-        recs = list
-        byKey = keys
+        cache.evictAll()
+        appliedFor = null
         if (dropped > 0) TrackLog.d(TAG, "song links ($from): $dropped places by another artist left out of their recording")
-        TrackLog.d(TAG, "song links ($from): ${list.size} recordings, ${keys.size} ids — ${list.count { it.ytm.isNotEmpty() }} with a YouTube song, ${list.count { it.also.isNotEmpty() }} on more than one album, ${list.count { it.old.isNotEmpty() }} with old addresses")
-        apply()
+        TrackLog.d(TAG, "song links ($from): $n recordings, $keys ids — $withYt with a YouTube song, $multi on more than one album, $withOld with old addresses (kept in the database, looked up per song)")
         _version.value = _version.value + 1
+        runCatching { apply() }
         return true
     }
+
+    private fun strings(a: JSONArray?): List<String> = if (a == null) emptyList() else List(a.length()) { a.optString(it) }.filter { it.isNotBlank() }
+
+    private fun recOf(s: JSONObject): Rec? {
+        val file = s.optString("f").takeIf { it.isNotBlank() } ?: return null
+        return Rec(
+            id = s.optString("id").ifBlank { file },
+            file = file,
+            seconds = s.optDouble("s", 0.0),
+            kbps = s.optInt("k", 0),
+            title = s.optString("t"),
+            artist = s.optString("a"),
+            album = s.optString("l").takeIf { it.isNotBlank() },
+            also = strings(s.optJSONArray("also")),
+            ytm = strings(s.optJSONArray("y")),
+            old = strings(s.optJSONArray("o")),
+        )
+    }
+
+    /** The record stored under the id key [k], straight from the database. */
+    private fun lookup(k: String): Rec? = runCatching {
+        db()?.rawQuery("SELECT r.json FROM keys k JOIN recs r ON r.n = k.n WHERE k.k = ? LIMIT 1", arrayOf(k))
+            ?.use { c -> if (c.moveToFirst()) recOf(JSONObject(c.getString(0))) else null }
+    }.getOrNull()
 
     /** A webdav id compared by its path as text: decoded, NFC, wherever its bytes came from. */
     private fun key(id: String): String {
@@ -202,11 +275,56 @@ object LibraryLinks {
 
     /** The recording [id] (a YouTube id, a file's, JioSaavn's, an old address, or `id:<BITCHORD_ID>`) is. */
     fun recFor(id: String?): Rec? {
-        if (id.isNullOrBlank()) return null
-        val map = byKey
-        if (map.isEmpty()) return null
-        val i = map[id] ?: map[key(id)] ?: return null
-        return recs.getOrNull(i)
+        if (id.isNullOrBlank() || helper == null) return null
+        cache.get(id)?.let { return it.takeIf { r -> r !== NONE } }
+        val k = key(id)
+        val rec = lookup(id) ?: if (k != id) lookup(k) else null
+        cache.put(id, rec ?: NONE)
+        return rec
+    }
+
+    /**
+     * BitChord Audio: every place in Biblioteca the recording of [id] is — its file first, then
+     * each other album and compilation it is on — as library file ids. Empty when the links
+     * don't know the song.
+     */
+    fun placesOf(id: String?): List<String> {
+        val rec = recFor(id) ?: return emptyList()
+        return (listOf(rec.file) + rec.also).mapNotNull(::fileIdOf).distinct()
+    }
+
+    /**
+     * BitChord Audio: the id a heart on [id] belongs to — the liked YouTube song of its
+     * recording, else the song liked here — worked out for this one song from its record
+     * (see [apply], which does it ahead for liked songs). Null when it is [id] itself.
+     */
+    fun canonicalOf(id: String?): String? {
+        val rec = recFor(id) ?: return null
+        val c = canonical(rec, LikedMusicCache.likedIds.value, LocalLikes.liked.value.keys, likedById()) ?: return null
+        return c.takeIf { it != id && !NotSame.blocked(id, it) }
+    }
+
+    /** Every id of the recording of [id] (its files, old addresses, YouTube songs), or none. */
+    fun membersOf(id: String?): Set<String> {
+        val rec = recFor(id) ?: return emptySet()
+        val liked = likedById()
+        val out = LinkedHashSet<String>()
+        fileIdOf(rec.file)?.let(out::add)
+        rec.also.forEach { p -> fileIdOf(p)?.let(out::add) }
+        out.addAll(rec.old)
+        rec.ytm.filterNot { otherArtist(rec, it, liked) }.forEach(out::add)
+        return out.filterTo(LinkedHashSet()) { it == id || !NotSame.blocked(id, it) }
+    }
+
+    @Volatile private var likedMap: Pair<List<Song>, Map<String, Song>>? = null
+
+    /** Liked Music by id, worked out once per version of the list. */
+    private fun likedById(): Map<String, Song> {
+        val list = LikedMusicCache.likedSongs.value
+        likedMap?.takeIf { it.first === list }?.let { return it.second }
+        val map = list.associateBy { it.videoId }
+        likedMap = list to map
+        return map
     }
 
     /** The stable reference (BITCHORD_ID) of the song [videoId] is, when the links know it. */
@@ -214,7 +332,9 @@ object LibraryLinks {
 
     /** Biblioteca's file for the song [videoId] is — unless you said they are two songs. */
     fun libraryFileFor(videoId: String?): String? {
-        val rec = recFor(videoId) ?: return null
+        // BitChord Audio: else the Mac's release mapping (a compilation's copy, any release).
+        val rec = recFor(videoId) ?: return Releases.fileIdFor(videoId)
+            ?.takeIf { videoId == it || !NotSame.blocked(videoId, it) }
         val file = fileIdOf(rec.file) ?: return null
         if (videoId == file || NotSame.blocked(videoId, file)) return file.takeIf { videoId == it }
         return file
@@ -240,7 +360,7 @@ object LibraryLinks {
     fun youTubeIdsOf(id: String?): List<String> {
         val rec = recFor(id) ?: return emptyList()
         val liked = LikedMusicCache.likedIds.value
-        val likedSongs = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
+        val likedSongs = likedById()
         // BitChord Audio: never a cover by another artist the links tied to the file.
         return rec.ytm.filterNot { otherArtist(rec, it, likedSongs) }.sortedBy { if (it in liked) 0 else 1 }
     }
@@ -286,17 +406,40 @@ object LibraryLinks {
             !artistInPath(song.artist, rec.artist) && !artistInPath(rec.artist, song.artist)
     }
 
+    /** BitChord Audio: the id a heart on [rec] goes to (see [canonicalOf]), or null. */
+    private fun canonical(rec: Rec, liked: Set<String>, local: Set<String>, likedSongs: Map<String, Song>): String? {
+        val file = fileIdOf(rec.file) ?: return null
+        // BitChord Audio: a liked YouTube song by another artist (a cover tied to the file by
+        // the links) is not this recording: it keeps its own heart.
+        val ytm = rec.ytm.filterNot { otherArtist(rec, it, likedSongs) }
+        return ytm.firstOrNull { it in liked }
+            ?: file.takeIf { it in local }
+            ?: rec.old.firstOrNull { it in local }
+            ?: ytm.firstOrNull()
+    }
+
+    /**
+     * BitChord Audio: the ids of each *liked* recording linked to its liked song, so a list row of
+     * any of them shows the heart — looked up only for your likes (YouTube's and the ones kept
+     * here), one indexed row each, not every recording of the library. Any other song's links
+     * are looked up when it is asked for ([canonicalOf], [membersOf]).
+     */
     private fun apply() {
+        if (helper == null || count() == 0) return
         val liked = LikedMusicCache.likedIds.value
-        // BitChord Audio: worked out once for the same links and the same likes.
-        val signature = "${System.identityHashCode(recs)}|${liked.size}|${LocalLikes.liked.value.size}"
+        val signature = "${_version.value}|${liked.size}|${LocalLikes.liked.value.size}"
         if (signature == appliedFor) return
         appliedFor = signature
         val pairs = HashMap<String, String>()
         var moved = 0
-        var covers = 0
-        val likedSongs = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
-        for (rec in recs) {
+        val likedSongs = likedById()
+        val done = HashSet<String>()
+        val ids = ArrayList<String>(liked.size + LocalLikes.liked.value.size)
+        ids.addAll(liked)
+        ids.addAll(LocalLikes.liked.value.keys)
+        for (likedId in ids) {
+            val rec = recFor(likedId) ?: continue
+            if (!done.add(rec.id)) continue
             val file = fileIdOf(rec.file) ?: continue
             // A like kept here (the song isn't on YouTube) of an old file: onto the library's file.
             if (rec.ytm.none { it in liked }) {
@@ -306,25 +449,16 @@ object LibraryLinks {
                     }
                 }
             }
-            val local = LocalLikes.liked.value
-            // BitChord Audio: a liked YouTube song by another artist (a cover tied to the file by
-            // the links) is not this recording: it keeps its own heart.
-            val ytm = rec.ytm.filterNot { otherArtist(rec, it, likedSongs).also { o -> if (o) covers++ } }
-            val canonical = ytm.firstOrNull { it in liked }
-                ?: file.takeIf { it in local }
-                ?: rec.old.firstOrNull { it in local }
-                ?: ytm.firstOrNull()
-                ?: continue
+            val canonical = canonical(rec, liked, LocalLikes.liked.value.keys, likedSongs) ?: continue
             fun link(id: String) {
                 if (id != canonical && !NotSame.blocked(id, canonical)) pairs[id] = canonical
             }
             link(file)
             rec.also.forEach { p -> fileIdOf(p)?.let(::link) }
             rec.old.forEach(::link)
-            ytm.forEach(::link)
+            rec.ytm.filterNot { otherArtist(rec, it, likedSongs) }.forEach(::link)
         }
         LocalLikes.aliasAll(pairs)
-        if (covers > 0) TrackLog.d(TAG, "song links: $covers liked YouTube songs by another artist kept apart from the file they were tied to")
-        TrackLog.d(TAG, "song links: ${pairs.size} ids share a heart with their recording's liked song${if (moved > 0) "; $moved like(s) moved onto the library's file" else ""}")
+        TrackLog.d(TAG, "song links: ${done.size} liked recordings looked up, ${pairs.size} ids share a heart with their liked song${if (moved > 0) "; $moved like(s) moved onto the library's file" else ""}")
     }
 }

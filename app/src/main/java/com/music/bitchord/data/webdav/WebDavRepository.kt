@@ -113,6 +113,7 @@ object WebDavRepository {
         com.music.bitchord.data.sources.SourceMap.init(context)
         // BitChord Audio: one reference per recording across likes, downloads and the Mac's library.
         com.music.bitchord.data.library.LibraryLinks.init(context)
+        com.music.bitchord.data.library.Releases.init(context)
         com.music.bitchord.data.library.LibraryCovers.init(context)
         com.music.bitchord.data.library.LikesImport.init(context)
         com.music.bitchord.data.library.BitChordLikes.init(context)

@@ -10288,7 +10288,7 @@ class PlaybackService : MediaLibraryService() {
                             } else {
                                 val id = item.mediaId
                                 val yt = if (com.music.bitchord.data.LocalLikes.isYouTubeId(id)) id
-                                else com.music.bitchord.data.LocalLikes.links.value[id]
+                                else com.music.bitchord.data.LocalLikes.youTubeOf(id)
                                 yt?.let(::toggleFavoriteFromNotification)
                             }
                         }

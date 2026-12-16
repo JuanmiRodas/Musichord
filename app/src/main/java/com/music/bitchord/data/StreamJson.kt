@@ -70,6 +70,33 @@ object StreamJson {
         true
     }.getOrDefault(false)
 
+    /**
+     * BitChord Audio: the objects of [file]'s top-level array [field], one at a time
+     * (`{ …, "<field>": [ {…}, {…} ] }`), never the whole file in memory. False if unreadable.
+     */
+    fun readArrayItems(file: File, field: String, onItem: (JSONObject) -> Unit): Boolean = runCatching {
+        file.bufferedReader(Charsets.UTF_8, 64 * 1024).use { input ->
+            val r = JsonReader(input)
+            r.isLenient = true
+            r.beginObject()
+            while (r.hasNext()) {
+                val name = r.nextName()
+                if (name == field && r.peek() == JsonToken.BEGIN_ARRAY) {
+                    r.beginArray()
+                    while (r.hasNext()) {
+                        if (r.peek() == JsonToken.BEGIN_OBJECT) {
+                            val item = readObject(r)
+                            runCatching { onItem(item) }
+                        } else r.skipValue()
+                    }
+                    r.endArray()
+                } else r.skipValue()
+            }
+            r.endObject()
+        }
+        true
+    }.getOrDefault(false)
+
     /** BitChord Audio: `{ entries… }` written to [file] through a temporary file, entry by entry. */
     fun writeRootEntries(file: File, entries: Sequence<Pair<String, JSONObject>>) {
         val tmp = File(file.parentFile, file.name + ".tmp")

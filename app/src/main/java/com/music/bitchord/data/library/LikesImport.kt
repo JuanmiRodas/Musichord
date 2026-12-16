@@ -267,7 +267,7 @@ object LikesImport {
             val y = o.optString("y").takeIf { it.length == 11 }
             var ok = local.containsKey(file.videoId) || own.any { it in liked } ||
                 (!key.startsWith(REPLACE) && y != null && y in liked) ||
-                LocalLikes.links.value[file.videoId]?.let { it in liked || local.containsKey(it) } == true
+                LocalLikes.youTubeOf(file.videoId)?.let { it in liked || local.containsKey(it) } == true
             if (!ok) {
                 notLiked += name
                 // Applied again on the next run (twice at most): a like that didn't take.

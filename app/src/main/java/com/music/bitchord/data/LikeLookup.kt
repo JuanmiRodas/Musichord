@@ -24,7 +24,7 @@ object LikeLookup {
         overrides[videoId]?.let { return it }
         if (LocalLikes.liked.value.containsKey(videoId)) return LikeStatus.LIKE
         if (videoId in LikedMusicCache.likedIds.value) return LikeStatus.LIKE
-        LocalLikes.links.value[videoId]?.let { yt ->
+        LocalLikes.youTubeOf(videoId)?.let { yt ->
             overrides[yt]?.let { return it }
             if (yt in LikedMusicCache.likedIds.value) return LikeStatus.LIKE
             // BitChord Audio: linked to a song liked only here (not on YouTube).

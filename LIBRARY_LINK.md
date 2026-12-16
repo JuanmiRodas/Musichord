@@ -335,3 +335,12 @@ La clave es el `id` de `song-links.json` si la grabación es un archivo de Bibli
 Likes. Al reproducir el videoId X: `videos/<x>.json[X]` → clave → `recordings/<sha1>.json[clave]`: `f` dice qué
 archivo propio sonar y `releases` en qué álbumes, singles y recopilatorios está (con su portada). Los archivos se
 fusionan en cada pasada (no se pierde lo de otros artistas) y se escriben de forma atómica.
+
+### 2026-12-16 · Móvil · song-links y `releases/` bajo demanda
+
+- `song-links.json` ya no se lee entero al abrir la app: cuando pCloud tiene una copia nueva se descarga y se
+  escribe, registro a registro, en `song_links.db` (una fila por grabación y una fila indexada por cada id).
+  Cada canción se busca cuando se pide (al sonar, al mostrar su corazón o su descarga).
+- `releases/`: al sonar una canción se piden solo `videos/<x>.json` y `recordings/<h>.json` (si pCloud tiene una
+  versión nueva; las carpetas se listan como mucho cada 15 min) y se guardan en `song_releases.db`. `f` decide el
+  archivo propio cuando song-links no conoce ese videoId, y `y` da el corazón de otra publicación en Me gusta.

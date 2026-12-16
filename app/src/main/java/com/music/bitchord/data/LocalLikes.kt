@@ -83,13 +83,21 @@ object LocalLikes {
         CloudBackup.soon(PREFS)
     }
 
+    /**
+     * BitChord Audio: the liked song [id] shares a heart with: a link kept here, else its
+     * recording's (song links: looked up for this one song), else another release of it in
+     * Liked Music (the Mac's release mapping).
+     */
     fun youTubeOf(id: String): String? = _links.value[id]
+        ?: runCatching { com.music.bitchord.data.library.LibraryLinks.canonicalOf(id) }.getOrNull()
+        ?: runCatching { com.music.bitchord.data.library.Releases.likedCopyOf(id) }.getOrNull()
 
     /** BitChord Audio: every id known to be the same song as [id] (your file, other uploads, the liked one). */
     fun sameAs(id: String): Set<String> {
         val links = _links.value
-        val roots = setOfNotNull(id, links[id])
-        return roots + links.filter { (k, v) -> v in roots || k in roots }.flatMap { listOf(it.key, it.value) }
+        val roots = setOfNotNull(id, links[id] ?: youTubeOf(id))
+        val members = runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(id) }.getOrDefault(emptySet())
+        return roots + members + links.filter { (k, v) -> v in roots || k in roots }.flatMap { listOf(it.key, it.value) }
     }
 
     /** BitChord Audio: [a] and [b] are not the same song — a heart on one isn't on the other. */
