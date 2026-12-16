@@ -59,6 +59,18 @@ object AlbumReference {
     private val brainz = Mutex()
     private val running = HashMap<String, kotlinx.coroutines.Deferred<Reference?>>()
     /** An English r that katakana doesn't sound ("spurt" → スパート supaato, "master" → masutaa). */
+    // Compiled once: built on every comparison, they took most of an album page's layout.
+    private val NOT_LATIN = Regex("""[^a-z0-9]""")
+    private val MARKS = Regex("""\p{M}+""")
+    private val M_LIP = Regex("""m(?=[bpm])""")
+    private val INNER_H = Regex("""(?<=[a-z])h""")
+    private val VOWELS = Regex("""[aeiouy]""")
+    private val DOUBLED = Regex("""(.)\1+""")
+    private val OU = Regex("""ou|oo""")
+    private val CV = Regex("""\bCV\b""")
+    private const val MEMO_MAX = 8_000
+    private val soundsMemo = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val latinMemo = java.util.concurrent.ConcurrentHashMap<String, String>()
     private val SILENT_R = Regex("""(?<=[aeiou])r(?![aeiouy])""")
     private val CJK = Regex("""[\p{IsHan}\p{IsHiragana}\p{IsKatakana}\p{IsHangul}]""")
     private val TALK = Regex("""(?i)^\s*(mc|talk|トーク|ＭＣ)\b|^\s*mc\s*[-#]?\s*\d*\s*$""")
@@ -160,7 +172,9 @@ object AlbumReference {
             }
         }
         val ref = withTimeoutOrNull(waitMs) { job.await() } ?: cached(album)?.takeIf { fits(it, songs) } ?: return songs
-        return layOut(ref, album, artist, songs)
+        // BitChord Audio: off the main thread — the layout compares against the whole library
+        // (33,000 files) and held the screen long enough for Android to call it not responding.
+        return withContext(Dispatchers.Default) { layOut(ref, album, artist, songs) }
     }
 
     private fun layOut(ref: Reference, album: String, artist: String?, songs: List<Song>): List<Song> {
@@ -232,7 +246,7 @@ object AlbumReference {
                     videoId = MISSING + key(album) + ":" + t.disc + ":" + t.number,
                     title = t.title,
                     // The singer as a person's name where a catalogue gives one, not a role's credit.
-                    artist = t.artists.firstOrNull { !CJK.containsMatchIn(it) && !Regex("""\bCV\b""").containsMatchIn(it) && '(' !in it }
+                    artist = t.artists.firstOrNull { !CJK.containsMatchIn(it) && !CV.containsMatchIn(it) && '(' !in it }
                         ?: t.artist ?: artist ?: "",
                     thumbnailUrl = cover,
                     albumName = album,
@@ -309,29 +323,33 @@ object AlbumReference {
      * drops — "pokemommasutaa"/"Pokémon Master", "Taipu: wairudo"/"TYPE:WILD") and doubled
      * letters gone, l/r, c/k, v/b, m/n before a lip sound made one.
      */
-    private fun skeleton(t: String): String = skeletonMemo.getOrPut(t) { skeletonOf(t) }
+    private fun skeleton(t: String): String = skeletonMemo.also { if (it.size > MEMO_MAX) it.clear() }.getOrPut(t) { skeletonOf(t) }
 
     private fun skeletonOf(t: String): String {
         var x = latin(t)
-        x = x.replace(Regex("""[^a-z0-9]"""), "").replace(SILENT_R, "")
+        x = x.replace(NOT_LATIN, "").replace(SILENT_R, "")
             .replace("ch", "\u0001").replace("ck", "k").replace('c', 'k').replace("\u0001", "ch")
-            .replace("ph", "f").replace('l', 'r').replace('v', 'b').replace(Regex("""m(?=[bpm])"""), "n")
-            .replace(Regex("""(?<=[a-z])h"""), "").replace(Regex("""[aeiouy]"""), "")
-        return x.replace(Regex("""(.)\1+"""), "$1")
+            .replace("ph", "f").replace('l', 'r').replace('v', 'b').replace(M_LIP, "n")
+            .replace(INNER_H, "").replace(VOWELS, "")
+        return x.replace(DOUBLED, "$1")
     }
 
     /** [t] in Latin letters: kana and kanji read (アローラ → arora), accents gone; "" when it can't be read. */
-    private fun latin(t: String): String {
+    private fun latin(t: String): String = latinMemo.also { if (it.size > MEMO_MAX) it.clear() }.getOrPut(t) { latinOf(t) }
+
+    private fun latinOf(t: String): String {
         var x = t
         if (CJK.containsMatchIn(x)) x = com.music.bitchord.data.sources.JapaneseReading.romaji(x) ?: com.music.bitchord.data.sources.TrackMatcher.romajiOf(x)
-        x = java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD).replace(Regex("""\p{M}+"""), "").lowercase()
+        x = java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFD).replace(MARKS, "").lowercase()
         return if (CJK.containsMatchIn(x)) "" else x
     }
 
     /** As heard, vowels kept: arora for both アローラ and "Alola". */
-    private fun sounds(t: String): String = latin(t).replace(Regex("""[^a-z0-9]"""), "")
-        .replace(SILENT_R, "").replace('l', 'r').replace("ck", "k").replace('c', 'k').replace('v', 'b')
-        .replace(Regex("""ou|oo"""), "o").replace(Regex("""(.)\1+"""), "$1")
+    private fun sounds(t: String): String = soundsMemo.also { if (it.size > MEMO_MAX) it.clear() }.getOrPut(t) {
+        latin(t).replace(NOT_LATIN, "")
+            .replace(SILENT_R, "").replace('l', 'r').replace("ck", "k").replace('c', 'k').replace('v', 'b')
+            .replace(OU, "o").replace(DOUBLED, "$1")
+    }
 
     private fun soundsAlike(x: String, y: String): Boolean {
         val sx = sounds(x)

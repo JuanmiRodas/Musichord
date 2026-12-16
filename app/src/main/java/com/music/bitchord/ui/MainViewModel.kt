@@ -3036,8 +3036,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         })
     }
 
+    // BitChord Audio: a picture of its own (the star of a BitChord like on a warm gradient), so the
+    // page has a cover and its colours like YouTube's has; the launcher icon is an adaptive
+    // icon, which no picture loader draws, and left the page grey.
     private fun bitchordLikesArt(): String =
-        "android.resource://${getApplication<Application>().packageName}/mipmap/ic_launcher"
+        "android.resource://${getApplication<Application>().packageName}/drawable/bitchord_likes_cover"
 
     /**
      * BitChord Audio: YouTube Music's liked songs alone — without the likes kept here for songs

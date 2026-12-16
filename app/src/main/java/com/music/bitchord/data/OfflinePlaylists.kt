@@ -81,6 +81,19 @@ object OfflinePlaylists {
         io.launch {
             playlists.filter { it !== loaded }.conflate().collect { persist(it) }
         }
+        // BitChord Audio: songs whose file is gone (the downloads deleted) are let go of, so
+        // "Liked songs" on this device doesn't show a count and open empty.
+        val app = context.applicationContext
+        io.launch {
+            kotlinx.coroutines.delay(30_000)
+            val before = _playlists.value
+            val kept = before.associate { pl -> pl.id to runCatching { LocalMediaRepository.present(app, pl.songs) }.getOrDefault(pl.songs) }
+            val gone = before.sumOf { it.songs.size - (kept[it.id]?.size ?: it.songs.size) }
+            if (gone > 0) {
+                mutate { list -> list.map { pl -> kept[pl.id]?.let { k -> val keep = k.mapTo(HashSet()) { it.localUri ?: it.videoId }; pl.copy(songs = pl.songs.filter { (it.localUri ?: it.videoId) in keep }) } ?: pl } }
+                TrackLog.d("BitChord", "device playlists: $gone songs whose file is gone let go of")
+            }
+        }
     }
 
     fun isOfflinePlaylist(browseId: String?): Boolean = browseId?.startsWith(PREFIX) == true

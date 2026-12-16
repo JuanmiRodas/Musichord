@@ -473,6 +473,20 @@ object LocalLikes {
         TrackLog.d("BitChord", "likes: ${candidates.size} liked file(s) of a series page not where its catalog has them; $moved moved onto their renamed file")
     }
 
+    /**
+     * BitChord Audio: a local like's song written again (its title and artist as your file has
+     * them), keeping its place. Nothing when [song] isn't liked here or is already the same.
+     */
+    fun rewrite(song: Song) {
+        val old = _liked.value[song.videoId] ?: return
+        if (old.title == song.title && old.artist == song.artist) return
+        val anchor = anchors[song.videoId] ?: TOP
+        _liked.value = _liked.value + (song.videoId to song)
+        prefs?.edit()?.putString(LIKED + song.videoId, songJson(song, anchor))?.apply()
+        CloudBackup.soon(PREFS)
+        TrackLog.d("BitChord", "likes: '${old.title}' · ${old.artist} shown as your file: '${song.title}' · ${song.artist}")
+    }
+
     fun setLocal(song: Song, like: Boolean) {
         val id = song.videoId
         if (like) {
