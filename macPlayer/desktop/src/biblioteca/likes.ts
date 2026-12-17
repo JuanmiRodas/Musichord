@@ -122,7 +122,7 @@ export class Likes {
       return link && (nfc(link.f) === nfc(f) || sameArtist(artistOfPath(f), link.a)) ? same(link) : undefined;
     };
     return (
-      (op.key ? this.byId.get(op.key) : undefined) ??
+      (op.key ? same(this.byId.get(op.key)) : undefined) ??
       (op.f ? byAlso(op.f) : undefined) ??
       (op.y ? same(this.byY.get(op.y)) : undefined) ??
       (op.key?.startsWith('y:') ? same(this.byY.get(op.key.slice(2))) : undefined)
@@ -155,10 +155,18 @@ export class Likes {
     return ops;
   }
 
+  /** Backfills missing artist metadata on historical ops sharing the same YouTube videoId. */
+  private withKnownArtists(ops: LikeOp[], extra?: { y: string; a?: string }[]): LikeOp[] {
+    const artistByY = new Map<string, string>();
+    for (const r of extra ?? []) if (r.y && r.a) artistByY.set(r.y, r.a);
+    for (const op of ops) if (op.y && op.a) artistByY.set(op.y, op.a);
+    return ops.map((op) => (op.a || !op.y || !artistByY.has(op.y) ? op : { ...op, a: artistByY.get(op.y) }));
+  }
+
   /** The merged list: latest operation per song, likes only, newest first. */
-  list(): Like[] {
+  list(extra?: { y: string; a?: string }[]): Like[] {
     const latest = new Map<string, LikeOp & { ys: Set<string> }>();
-    for (const op of this.readAll().sort((a, b) => a.at - b.at)) {
+    for (const op of this.withKnownArtists(this.readAll(), extra).sort((a, b) => a.at - b.at)) {
       const key = this.canonical(op);
       const prev = latest.get(key);
       const ys = prev?.ys ?? new Set<string>();
@@ -186,11 +194,12 @@ export class Likes {
   }
 
   /** Whether the list's latest word on this song is "like", "unlike" or nothing. */
-  stateOf(op: { key?: string; f?: string; y?: string }): 'like' | 'unlike' | null {
+  stateOf(op: { key?: string; f?: string; y?: string; a?: string }): 'like' | 'unlike' | null {
+    const ops = this.withKnownArtists(this.readAll());
     const key = this.canonical(op);
     let state: 'like' | 'unlike' | null = null;
     let at = 0;
-    for (const o of this.readAll()) if (this.canonical(o) === key && o.at >= at) {
+    for (const o of ops) if (this.canonical(o) === key && o.at >= at) {
       at = o.at;
       state = o.op;
     }
@@ -232,35 +241,49 @@ export class Likes {
       seen = {};
     }
     const firstSync = !Object.keys(seen).length;
-    const ops = this.readAll();
+    const ops = this.withKnownArtists(this.readAll(), liked).sort((a, b) => a.at - b.at);
     const latest = new Map<string, LikeOp>();
-    for (const op of ops.sort((a, b) => a.at - b.at)) latest.set(this.canonical(op), op);
+    for (const op of ops) latest.set(this.canonical(op), op);
     const now = Date.now();
     const there = new Set(liked.map((r) => r.y));
     const add: Omit<LikeOp, 'at'>[] = [];
     const unlikeThere: string[] = [];
     for (const row of liked) {
-      const key = this.canonical({ y: row.y });
+      const key = this.canonical({ y: row.y, t: row.t, a: row.a });
       const mine = latest.get(key);
-      if (!mine) add.push({ op: 'like', key, y: row.y, t: row.t, a: row.a, l: row.l, s: row.s, via: 'ytm' });
-      else if (mine.op === 'unlike' && mine.at > (seen[row.y] ?? 0) && !firstSync) unlikeThere.push(row.y);
-      seen[row.y] = now;
+      if (!mine) {
+        add.push({ op: 'like', key, y: row.y, t: row.t, a: row.a, l: row.l, s: row.s, via: 'ytm' });
+        seen[row.y] = now;
+      } else if (mine.op === 'unlike' && mine.at > (seen[row.y] ?? 0) && !firstSync) {
+        // Keep seen[row.y] unchanged so a failed or rate-limited unlike is retried next pass.
+        unlikeThere.push(row.y);
+      } else {
+        seen[row.y] = now;
+      }
     }
-    // The YouTube ids each song's own like/unlike lines named: song-links' other ids of the
-    // recording are never liked in YouTube Music on their own (one of them may be a cover).
+    // The YouTube ids each song's own like lines named (excluding any id later unliked):
+    // song-links' other ids of the recording are never liked in YouTube Music on their own.
     const named = new Map<string, Set<string>>();
-    for (const op of ops) if (op.y) named.set(this.canonical(op), (named.get(this.canonical(op)) ?? new Set()).add(op.y));
+    for (const op of ops) {
+      if (!op.y) continue;
+      const k = this.canonical(op);
+      const set = named.get(k) ?? new Set<string>();
+      if (op.op === 'like') set.add(op.y);
+      else set.delete(op.y);
+      named.set(k, set);
+    }
     const likeThere: string[] = [];
-    for (const like of this.list()) {
+    for (const like of this.list(liked)) {
       const ys = like.y ?? [];
       const own = [...(named.get(like.key) ?? [])];
       if (!ys.length || ys.some((y) => there.has(y))) continue;
       if (ys.some((y) => seen[y])) {
         // It was liked there and isn't any more: unliked in YouTube Music.
-        if (like.at < Math.max(...ys.map((y) => seen[y] ?? 0))) add.push({ op: 'unlike', key: like.key, y: ys[0], via: 'ytm' });
+        if (like.at < Math.max(...ys.map((y) => seen[y] ?? 0))) add.push({ op: 'unlike', key: like.key, y: ys[0], a: like.a, via: 'ytm' });
         for (const y of ys) delete seen[y];
       } else if (own[0]) likeThere.push(own[0]);
     }
+    for (const y of Object.keys(seen)) if (!there.has(y)) delete seen[y];
     this.record(add, 'ytm');
     writeFileSync(seenFile, JSON.stringify(seen));
     return { likeThere, unlikeThere };

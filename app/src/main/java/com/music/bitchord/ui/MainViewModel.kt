@@ -1154,6 +1154,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun setLike(videoId: String, status: LikeStatus, shown: LikeStatus? = null) {
+        val local = com.music.bitchord.data.LocalLikes
+        // Capture metadata and current status before markUnliked drops this song from LikedMusicCache:
+        // downstream artist checks and BitChordLikes need the song's title/artist even if never played,
+        // and previous must not race with LikedMusicCache.likedIds updating.
+        val wasInLikedCache = videoId in LikedMusicCache.likedIds.value
+        val targetSong = LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == videoId }
+            ?: local.seenSong(videoId)
+            ?: local.liked.value[videoId]
+        targetSong?.let(local::saw)
+        val previous = shown ?: likeStatusOf(videoId)
         // BitChord Audio: an un-like takes the song out everywhere it is liked — every copy of
         // it (your file, its YouTube upload, a local like) — and stays (see LikedMusicCache.alive).
         // Taking it out of only the copy playing let the others bring it back to Liked Music.
@@ -1161,11 +1171,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // Your own copies of it (files, local likes) — never another YouTube song: a
             // link to one (the song version a video was swapped for, another upload) made
             // un-liking one take the other out of Liked Music too.
-            val same = com.music.bitchord.data.LocalLikes.sameAs(videoId)
-                .filter { it == videoId || !com.music.bitchord.data.LocalLikes.isYouTubeId(it) }.toSet()
+            val same = local.sameAs(videoId)
+                .filter { it == videoId || !local.isYouTubeId(it) }.toSet()
             com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId (same song: ${same.joinToString()})")
             LikedMusicCache.markUnliked(same)
-            val local = com.music.bitchord.data.LocalLikes
             same.forEach { id ->
                 if (id != videoId) {
                     local.liked.value[id]?.let { local.setLocal(it, false) }
@@ -1192,25 +1201,27 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         } else {
-            com.music.bitchord.data.LocalLikes.sameAs(videoId).forEach(LikedMusicCache::clearUnliked)
+            local.sameAs(videoId).forEach(LikedMusicCache::clearUnliked)
             com.music.bitchord.data.TrackLog.d("BitChord", "like: liked $videoId")
         }
         // BitChord Audio: a song that isn't YouTube's (your pCloud file, a
         // JioSaavn copy) is liked on YouTube when it's there — so Liked Music
         // stays the one list — and here, on the device, when it isn't.
-        if (!com.music.bitchord.data.LocalLikes.isYouTubeId(videoId)) {
-            setLikeOfOwn(videoId, status, shown)
+        if (!local.isYouTubeId(videoId)) {
+            setLikeOfOwn(videoId, status, previous)
             return
         }
         // BitChord Audio: another upload of a liked song — the heart is the liked one's.
-        com.music.bitchord.data.LocalLikes.youTubeOf(videoId)?.takeIf { it != videoId }?.let { liked ->
-            LikeState.set(videoId, status)
-            setLike(liked, status, shown)
-            return
+        // Never redirect an un-like away from a song that is itself in Liked Music: otherwise
+        // un-liking it un-likes the linked track while leaving this one liked on YouTube Music.
+        if (status == LikeStatus.LIKE || !wasInLikedCache) {
+            local.youTubeOf(videoId)?.takeIf { it != videoId }?.let { liked ->
+                LikeState.set(videoId, status)
+                setLike(liked, status, previous)
+                return
+            }
         }
         if (!requireSignIn()) return
-        // BitChord Audio: what the heart showed (a Liked Music song is liked).
-        val previous = shown ?: likeStatusOf(videoId)
         if (previous == status) return
         LikeState.set(videoId, status)
         viewModelScope.launch {
@@ -1220,7 +1231,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     libraryStale = true
                     // BitChord Audio: shared with the Mac through BitChord Likes (likes/phone-<model>.jsonl).
                     if (status == LikeStatus.LIKE || previous == LikeStatus.LIKE) {
-                        val song = com.music.bitchord.data.LocalLikes.seenSong(videoId)
+                        val song = targetSong
+                            ?: local.seenSong(videoId)
                             ?: com.music.bitchord.data.model.Song(videoId, "", "", null)
                         com.music.bitchord.data.library.BitChordLikes.record(song, status == LikeStatus.LIKE)
                     }
@@ -1577,10 +1589,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** The heart: liked becomes neutral, anything else becomes liked. */
-    fun toggleLike(videoId: String) = setLike(
-        videoId,
-        if (likeStatusOf(videoId) == LikeStatus.LIKE) LikeStatus.INDIFFERENT else LikeStatus.LIKE,
-    )
+    fun toggleLike(videoId: String) {
+        val previous = likeStatusOf(videoId)
+        setLike(
+            videoId,
+            if (previous == LikeStatus.LIKE) LikeStatus.INDIFFERENT else LikeStatus.LIKE,
+            previous,
+        )
+    }
 
     /** As [toggleLike], for the thumb-down. */
     fun toggleDislike(videoId: String): LikeStatus? {

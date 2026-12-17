@@ -299,15 +299,21 @@ object LibraryLinks {
      * (see [apply], which does it ahead for liked songs). Null when it is [id] itself.
      */
     fun canonicalOf(id: String?): String? {
+        if (id == null) return null
         val rec = recFor(id) ?: return null
-        val c = canonical(rec, LikedMusicCache.likedIds.value, LocalLikes.liked.value.keys, likedById()) ?: return null
+        val likedSongs = likedById()
+        // A cover by another artist tied into song-links never borrows the original's heart.
+        if (otherArtist(rec, id, likedSongs)) return null
+        val c = canonical(rec, LikedMusicCache.likedIds.value, LocalLikes.liked.value.keys, likedSongs) ?: return null
         return c.takeIf { it != id && !NotSame.blocked(id, it) }
     }
 
     /** Every id of the recording of [id] (its files, old addresses, YouTube songs), or none. */
     fun membersOf(id: String?): Set<String> {
+        if (id == null) return emptySet()
         val rec = recFor(id) ?: return emptySet()
         val liked = likedById()
+        if (otherArtist(rec, id, liked)) return emptySet()
         val out = LinkedHashSet<String>()
         fileIdOf(rec.file)?.let(out::add)
         rec.also.forEach { p -> fileIdOf(p)?.let(out::add) }
@@ -335,6 +341,7 @@ object LibraryLinks {
         // BitChord Audio: else the Mac's release mapping (a compilation's copy, any release).
         val rec = recFor(videoId) ?: return Releases.fileIdFor(videoId)
             ?.takeIf { videoId == it || !NotSame.blocked(videoId, it) }
+        if (videoId != null && otherArtist(rec, videoId, likedById())) return null
         val file = fileIdOf(rec.file) ?: return null
         if (videoId == file || NotSame.blocked(videoId, file)) return file.takeIf { videoId == it }
         return file
@@ -358,9 +365,11 @@ object LibraryLinks {
 
     /** The YouTube ids of the recording of [id] (the liked one first). */
     fun youTubeIdsOf(id: String?): List<String> {
+        if (id == null) return emptyList()
         val rec = recFor(id) ?: return emptyList()
         val liked = LikedMusicCache.likedIds.value
         val likedSongs = likedById()
+        if (otherArtist(rec, id, likedSongs)) return emptyList()
         // BitChord Audio: never a cover by another artist the links tied to the file.
         return rec.ytm.filterNot { otherArtist(rec, it, likedSongs) }.sortedBy { if (it in liked) 0 else 1 }
     }
@@ -398,12 +407,17 @@ object LibraryLinks {
         return names.map(::letters).filter { it.length >= 2 }.any { it in p }
     }
 
-    /** BitChord Audio: a liked YouTube song of [rec] credited to another artist (a cover), or not liked at all. */
+    /** Whether [songArtist] names a different artist than [recArtist] (a cover). */
+    internal fun isOtherArtist(recArtist: String, songArtist: String?): Boolean {
+        if (recArtist.isBlank() || songArtist.isNullOrBlank()) return false
+        return !com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(recArtist, songArtist) &&
+            !artistInPath(songArtist, recArtist) && !artistInPath(recArtist, songArtist)
+    }
+
+    /** BitChord Audio: a liked or seen YouTube song of [rec] credited to another artist (a cover). */
     private fun otherArtist(rec: Rec, id: String, likedSongs: Map<String, Song>): Boolean {
-        val song = likedSongs[id] ?: return false
-        if (rec.artist.isBlank() || song.artist.isBlank()) return false
-        return !com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(rec.artist, song.artist) &&
-            !artistInPath(song.artist, rec.artist) && !artistInPath(rec.artist, song.artist)
+        val song = likedSongs[id] ?: LocalLikes.seenSong(id) ?: return false
+        return isOtherArtist(rec.artist, song.artist)
     }
 
     /** BitChord Audio: the id a heart on [rec] goes to (see [canonicalOf]), or null. */
@@ -439,6 +453,7 @@ object LibraryLinks {
         ids.addAll(LocalLikes.liked.value.keys)
         for (likedId in ids) {
             val rec = recFor(likedId) ?: continue
+            if (otherArtist(rec, likedId, likedSongs)) continue
             if (!done.add(rec.id)) continue
             val file = fileIdOf(rec.file) ?: continue
             // A like kept here (the song isn't on YouTube) of an old file: onto the library's file.
