@@ -42,8 +42,12 @@ catalog/
 │   ├── inserts.json              # insert songs (o inserts/N.json)
 │   ├── characters/N.json         # character songs, en partes
 │   ├── dubs/<idioma>/N.json      # versiones dobladas (es-ES, es-419, en, ca…), en partes
-│   ├── soundtracks.json          # tarjetas de bandas sonoras
-│   ├── discography.json          # tarjetas de álbumes, singles y recopilatorios, en orden de fecha
+│   ├── soundtracks.json          # tarjetas de bandas sonoras de la serie (sin películas)
+│   ├── movie-soundtracks.json    # bandas sonoras de películas
+│   ├── singles.json              # tarjetas de singles
+│   ├── recopilatories.json       # tarjetas de recopilatorios
+│   ├── albums.json               # tarjetas de álbumes
+│   ├── all.json                  # todos los lanzamientos ordenados por fecha
 │   ├── albums/<releaseId>.json   # lista de canciones de un lanzamiento (o ficha + albums/<id>/discN.json)
 │   ├── videos/N.json             # galería de vídeos (propios de pCloud y AnimeThemes), en partes
 │   └── overrides.json            # correcciones manuales que sobreviven a cada regeneración (§8)
@@ -110,12 +114,16 @@ Las portadas de lanzamientos y canciones siguen [`COVERS_SPEC.md`](COVERS_SPEC.m
       "count": 37, "parts": ["openings/pokemon-1997.json", "openings/pokemon-ag.json"] },
     { "id": "endings", "count": 49, "file": "endings.json" },
     { "id": "movies", "count": 30, "file": "movies.json" },
-    { "id": "discography", "count": 120, "file": "discography.json" },
     { "id": "characters", "count": 100, "file": "characters.json" },
+    { "id": "singles", "count": 65, "file": "singles.json" },
+    { "id": "recopilatories", "count": 12, "file": "recopilatories.json" },
+    { "id": "albums", "count": 10, "file": "albums.json" },
+    { "id": "soundtracks", "count": 3, "file": "soundtracks.json" },
+    { "id": "movie_soundtracks", "count": 22, "file": "movie-soundtracks.json" },
     { "id": "inserts", "count": 12, "file": "inserts.json" },
     { "id": "dubs", "count": 252, "file": "dubs.json" },
-    { "id": "soundtracks", "count": 24, "file": "soundtracks.json" },
-    { "id": "videos", "count": 145, "file": "videos.json" }
+    { "id": "videos", "count": 145, "file": "videos.json" },
+    { "id": "all", "count": 154, "file": "all.json" }
   ],
   "related": {
     "games": ["pokemon-games"],
@@ -240,7 +248,9 @@ para que se lea solo. Una misma grabación puede salir en varias secciones: se r
 Igual que openings, con `slot: "Movie 21"` y `movie: { names, year, poster }`; las películas con varios
 temas tienen varias entradas.
 
-### Discografía (`discography.json` y `albums/<releaseId>.json`)
+### Lanzamientos por carpeta (`singles.json`, `recopilatories.json`, `albums.json`, `soundtracks.json`, `movie-soundtracks.json`, `all.json` y `albums/<releaseId>.json`)
+
+> Nota (2026-12-17): Se sustituyó la pestaña genérica `discography.json` («Discografía») por secciones espejo de las carpetas reales de la serie (`singles`, `recopilatories`, `albums`, `soundtracks` sin películas, `movie_soundtracks` y `all` ordenado por fecha). Cada archivo sigue el esquema `{ "schemaVersion": 3, "section": "<id>", "items": [ … ] }` soportado nativamente por `SeriesV3.kt` y `SeriesPage.tsx`.
 
 ```jsonc
 // discography.json: solo tarjetas, en orden de fecha

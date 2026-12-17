@@ -97,29 +97,48 @@ function trackOf(s: Song): Track | null {
   };
 }
 
-type SeriesReleaseCategory = 'singles' | 'albums' | 'compilations' | 'soundtracks' | 'characters' | 'movies' | 'openings' | 'endings';
+type SeriesReleaseCategory =
+  | 'singles'
+  | 'albums'
+  | 'recopilatories'
+  | 'soundtracks'
+  | 'movie_soundtracks'
+  | 'characters'
+  | 'movies'
+  | 'openings'
+  | 'endings';
+
+const MOVIE_OST_RE = /(?:\b(?:movie|pel[ií]cula|gekijouban|eiga|the\s+movie|film)\b|劇場版)/i;
 
 /** BitChord Audio: classify a series release into its proper folder category instead of a catch-all "Discografía". */
-export function classifySeriesRelease(r: Pick<Release, 'folder' | 'type'>): SeriesReleaseCategory {
+export function classifySeriesRelease(r: Pick<Release, 'folder' | 'type'> & { title?: string }): SeriesReleaseCategory {
   const folder = (r.folder ?? '').normalize('NFC').toLowerCase();
+  const title = (r.title ?? '').normalize('NFC');
+  const movieOst = /\/pel[ií]culas(\/|$)|\/movies(\/|$)/.test(folder) || MOVIE_OST_RE.test(folder) || MOVIE_OST_RE.test(title);
   if (/\/openings(\/|$)/.test(folder)) return 'openings';
   if (/\/endings(\/|$)/.test(folder)) return 'endings';
-  if (/\/pel[ií]culas(\/|$)/.test(folder)) return 'movies';
   if (/\/character songs?(\/|$)/.test(folder)) return 'characters';
-  if (/\/(?:soundtracks?|bandas sonoras)(\/|$)/.test(folder)) return 'soundtracks';
-  if (/\/(?:recopilatories|recopilatorios|compilations?)(\/|$)/.test(folder)) return 'compilations';
-  if (/\/singles(\/|$)/.test(folder)) return 'singles';
+  if (/\/(?:soundtracks?|bandas sonoras)(\/|$)/.test(folder) || (r.type ?? '').toLowerCase() === 'soundtrack') {
+    return movieOst ? 'movie_soundtracks' : 'soundtracks';
+  }
+  if (/\/(?:pel[ií]culas|movies)(\/|$)/.test(folder)) {
+    return /soundtrack|ost|score|music collection|音楽集|bgm/i.test(title) ? 'movie_soundtracks' : 'movies';
+  }
+  if (/\/(?:recopilatories|recopilatorios|compilations?)(\/|$)/.test(folder)) return 'recopilatories';
+  if (/\/singles(?:\s*\(caras b\))?(\/|$)/.test(folder)) return 'singles';
   if (/\/(?:[aá]lbumes|albums?)(\/|$)/.test(folder)) return 'albums';
   const t = (r.type ?? '').toLowerCase();
   if (t === 'single') return 'singles';
-  if (t === 'compilation') return 'compilations';
+  if (t === 'compilation') return 'recopilatories';
   return 'albums';
 }
 
 const RELEASE_BUCKETS: { id: SeriesReleaseCategory; label: string; after?: string }[] = [
   { id: 'singles', label: 'Singles' },
+  { id: 'recopilatories', label: 'Recopilatories' },
   { id: 'albums', label: 'Albums' },
-  { id: 'compilations', label: 'Compilations' },
+  { id: 'soundtracks', label: 'Soundtracks' },
+  { id: 'movie_soundtracks', label: 'Movie soundtracks' },
 ];
 
 export default function SeriesPage() {
