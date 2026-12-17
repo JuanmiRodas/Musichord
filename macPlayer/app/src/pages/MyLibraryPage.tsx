@@ -438,13 +438,22 @@ const GroupBlock = memo(function GroupBlock({
 }) {
   const navigate = useNavigate();
   const ownRow = group.rows.find((r) => r.release ?? r.own);
+  const albumFolder = group.rows.find((r) => r.albumFolder)?.albumFolder ?? null;
+  const albumCover = group.rows.find((r) => r.albumCover)?.albumCover ?? null;
+  const nativeRow = group.rows.find((r) => r.own?.l && norm(r.own.l) === norm(group.title));
   const poster = useSeriesPoster(group.series);
   const cover =
     group.kind === 'series' && group.series
       ? (poster ?? folderCoverUrl(group.series.dir))
-      : ownRow
-        ? coverUrl((ownRow.release ?? ownRow.own)!.p)
-        : null;
+      : albumFolder
+        ? folderCoverUrl(albumFolder)
+        : nativeRow
+          ? coverUrl(nativeRow.own!.p)
+          : albumCover
+            ? albumCover
+            : ownRow
+              ? coverUrl((ownRow.release ?? ownRow.own)!.p)
+              : null;
   const ytId = group.rows.find((r) => r.videoId)?.videoId;
   const src = cover ?? (ytId ? `https://i.ytimg.com/vi/${ytId}/hqdefault.jpg` : null);
   const crop = !cover && !!ytId;
@@ -675,7 +684,13 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
   }
   // Your files of this album that aren't on the release's list.
   for (const s of owned) {
-    if (usedOwn.has(s.p) || lines.some((l) => sameRecording(l.track.title, l.track.durationSec, s.t ?? '', s.s, l.own?.p ?? liveGroup, s.p))) continue;
+    if (
+      usedOwn.has(s.p) ||
+      lines.some((l) => sameRecording(l.track.title, l.track.durationSec, s.t ?? '', s.s, l.own?.p ?? liveGroup, s.p)) ||
+      lines.some((l) => l.disc === (s.dn ?? 1) && s.n != null && l.index === s.n && (!l.track.durationSec || !s.s || Math.abs(l.track.durationSec - s.s) <= 4))
+    ) {
+      continue;
+    }
     const like = likeOf(s.y[0] ?? null, s.t ?? '', s.s, s);
     lines.push({ track: libTrack(s.p, songTags(s)), own: s, liked: !!like, like, artist: s.a ?? group.artist, index: s.n ?? lines.length + 1, disc: s.dn ?? 1, y: s.y[0] ?? null });
   }

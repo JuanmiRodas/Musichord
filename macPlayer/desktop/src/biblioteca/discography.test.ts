@@ -22,6 +22,12 @@ describe('titleKeys', () => {
     expect(titleKeys('Edge (TV edit)').some((k) => titleKeys('Tasogare no Umi (TV-EDIT)').includes(k))).toBe(false);
     expect(titleKeys('Black Bird', 'Aimer/Lives/Black Bird.m4a').some((k) => titleKeys('Black Bird').includes(k))).toBe(false);
   });
+
+  it('matches featured-artist credits (feat., with) without stripping common English phrases', () => {
+    expect(titleKeys('ninelie with chelly (EGOIST)').some((k) => titleKeys('Ninelie (feat. chelly)').includes(k))).toBe(true);
+    expect(titleKeys('for Lonely with Abe Mao').some((k) => titleKeys('for ロンリー - For Lonely (feat. Mao Abe)').includes(k))).toBe(true);
+    expect(titleKeys('Come With Me')).toEqual(['comewithme#']);
+  });
 });
 
 describe('applyDiscography', () => {

@@ -110,13 +110,36 @@ export const norm = (s: string) =>
     .replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】|～.*?～|〜.*?〜/g, '')
     .replace(/[^\p{L}\p{N}]+/gu, '');
 
+const FEAT_TAIL = /\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i;
+const WITH_TAIL = /^(.+?)\s+with\s+([^\s].*)$/i;
+const WITH_COMMON_WORD = /^(?:me|you|us|him|her|them|it|my|your|our|the|a|an|this|that|all|no|nothing|someone|anyone|everyone)\b/i;
+
+function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
+  const featStripped = text.replace(FEAT_TAIL, '').trim();
+  if (featStripped && featStripped !== text) {
+    const k = norm(featStripped);
+    if (k.length >= minLen) keys.add(k);
+  }
+  const withMatch = WITH_TAIL.exec(featStripped || text);
+  if (withMatch) {
+    const prefix = withMatch[1]!.trim();
+    const after = withMatch[2]!.trim();
+    const k = norm(prefix);
+    if (k.length >= Math.max(3, minLen) && !WITH_COMMON_WORD.test(after)) keys.add(k);
+  }
+}
+
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone; with its version. */
 export function titleKeys(title: string, path?: string | null): string[] {
   const { version, qualifiers } = extractVersion(title, path);
   const keys = new Set<string>();
   const withoutParens = title.replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, ' ').trim();
-  const whole = norm(stripVersionSuffix(withoutParens, qualifiers));
-  if (whole) keys.add(whole);
+  const baseWhole = stripVersionSuffix(withoutParens, qualifiers);
+  const whole = norm(baseWhole);
+  if (whole) {
+    keys.add(whole);
+    addFeaturedVariants(baseWhole, keys);
+  }
   for (const m of title.matchAll(/[(（【\[]([^)）】\]]+)[)）】\]]/g)) {
     const inner = m[1]!.trim();
     BASE_VERSION.lastIndex = 0;
@@ -125,7 +148,10 @@ export function titleKeys(title: string, path?: string | null): string[] {
     BASE_VERSION.lastIndex = 0;
     if (!pureAsciiVer && stripped) {
       const k = norm(stripped);
-      if (k) keys.add(k);
+      if (k) {
+        keys.add(k);
+        addFeaturedVariants(stripped, keys);
+      }
     }
   }
   // "春はゆく - haruhayuku": each name alone too (skipping pure version segments).
@@ -136,7 +162,10 @@ export function titleKeys(title: string, path?: string | null): string[] {
     BASE_VERSION.lastIndex = 0;
     if (!pureAsciiVer && stripped) {
       const k = norm(stripped);
-      if (k.length >= 2) keys.add(k);
+      if (k.length >= 2) {
+        keys.add(k);
+        addFeaturedVariants(stripped, keys, 2);
+      }
     }
   }
   return [...keys].map((k) => `${k}#${version}`);

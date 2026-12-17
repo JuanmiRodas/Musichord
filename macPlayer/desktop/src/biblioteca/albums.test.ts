@@ -136,4 +136,36 @@ describe('artistAlbums', () => {
     expect(ft.folders).toEqual([]);
     expect(ft.tracks[0]?.f).toBeNull();
   });
+
+  it('links "with <Artist>" tracks in daydream cleanly to feat. tracks on YouTube Music', () => {
+    const A = 'Aimer';
+    const files = [
+      file(`${A}/2016 - daydream/02 - ninelie with chelly (EGOIST) - Aimer - daydream - 2016.m4a`, 'ninelie with chelly (EGOIST)', 'Aimer', 262, 320, 'daydream', 2),
+      file(`${A}/Singles/2014 - Dareka, Umi wo. EP/03 - for Lonely with Abe Mao.m4a`, 'for Lonely with Abe Mao', 'Aimer', 292, 320, 'Dareka, Umi wo. EP', 3),
+    ];
+    const aliases = [
+      { p: `${A}/2016 - daydream/05 - for Lonely with Abe Mao - Aimer - Dareka, Umi wo. EP - 2014.alias`, target: `${A}/Singles/2014 - Dareka, Umi wo. EP/03 - for Lonely with Abe Mao.m4a` },
+    ];
+    const disco = {
+      artist: 'Aimer',
+      artistId: null,
+      releases: [
+        {
+          id: 'MPREb_daydream',
+          title: 'daydream',
+          subtitle: 'Album • 2016',
+          thumbnail: 'daydream.jpg',
+          tracks: [
+            track('n1', 'Ninelie (feat. chelly)', 262),
+            track('f1', 'for ロンリー - For Lonely (feat. Mao Abe)', 292),
+          ],
+        },
+      ],
+    };
+    const res = artistAlbums('Aimer', files, disco, aliases);
+    const dd = res.albums.find((a) => a.id === 'MPREb_daydream')!;
+    expect(dd.tracks[0]?.f).toBe(`${A}/2016 - daydream/02 - ninelie with chelly (EGOIST) - Aimer - daydream - 2016.m4a`);
+    expect(dd.tracks[1]?.f).toBe(`${A}/Singles/2014 - Dareka, Umi wo. EP/03 - for Lonely with Abe Mao.m4a`);
+    expect(res.issues.filter((i) => i.kind === 'stray')).toEqual([]);
+  });
 });

@@ -32,6 +32,8 @@ export interface Row {
   albumId?: string | null;
   /** Its cover when the row's own file isn't in that album's folder. */
   albumCover?: string | null;
+  /** The mapped album's folder in Biblioteca, when it has one (for its folder cover). */
+  albumFolder?: string | null;
 }
 
 export interface Group {
@@ -124,13 +126,36 @@ function extractVersion(title: string, path?: string | null): { version: string;
   return { version: [...tokens].sort().join('+'), qualifiers };
 }
 
+const FEAT_TAIL = /\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i;
+const WITH_TAIL = /^(.+?)\s+with\s+([^\s].*)$/i;
+const WITH_COMMON_WORD = /^(?:me|you|us|him|her|them|it|my|your|our|the|a|an|this|that|all|no|nothing|someone|anyone|everyone)\b/i;
+
+function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
+  const featStripped = text.replace(FEAT_TAIL, '').trim();
+  if (featStripped && featStripped !== text) {
+    const k = norm(featStripped);
+    if (k.length >= minLen) keys.add(k);
+  }
+  const withMatch = WITH_TAIL.exec(featStripped || text);
+  if (withMatch) {
+    const prefix = withMatch[1]!.trim();
+    const after = withMatch[2]!.trim();
+    const k = norm(prefix);
+    if (k.length >= Math.max(3, minLen) && !WITH_COMMON_WORD.test(after)) keys.add(k);
+  }
+}
+
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone. */
 export function titleKeys(title: string, path?: string | null): string[] {
   const { version, qualifiers } = extractVersion(title, path);
   const keys = new Set<string>();
   const withoutParens = title.replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, ' ').trim();
-  const whole = norm(stripVersionSuffix(withoutParens, qualifiers));
-  if (whole) keys.add(whole);
+  const baseWhole = stripVersionSuffix(withoutParens, qualifiers);
+  const whole = norm(baseWhole);
+  if (whole) {
+    keys.add(whole);
+    addFeaturedVariants(baseWhole, keys);
+  }
   for (const m of title.matchAll(/[(（【\[]([^)）】\]]+)[)）】\]]/g)) {
     const inner = m[1]!.trim();
     BASE_VERSION.lastIndex = 0;
@@ -139,7 +164,10 @@ export function titleKeys(title: string, path?: string | null): string[] {
     BASE_VERSION.lastIndex = 0;
     if (!pureAsciiVer && stripped) {
       const k = norm(stripped);
-      if (k) keys.add(k);
+      if (k) {
+        keys.add(k);
+        addFeaturedVariants(stripped, keys);
+      }
     }
   }
   for (const part of withoutParens.split(/\s+[-–]\s+/)) {
@@ -149,7 +177,10 @@ export function titleKeys(title: string, path?: string | null): string[] {
     BASE_VERSION.lastIndex = 0;
     if (!pureAsciiVer && stripped) {
       const k = norm(stripped);
-      if (k.length >= 2) keys.add(k);
+      if (k.length >= 2) {
+        keys.add(k);
+        addFeaturedVariants(stripped, keys, 2);
+      }
     }
   }
   return [...keys].map((k) => `${k}#${version}`);
@@ -171,9 +202,10 @@ interface Release {
   tracks: Map<string, LibSong | null>;
   /** Track lengths by title key (mapped albums), so another recording of the same title isn't taken for it. */
   lengths?: Map<string, number | null>;
-  /** A mapped album: its id and cover. */
+  /** A mapped album: its id, cover and Biblioteca folder. */
   id?: string;
   cover?: string | null;
+  folder?: string | null;
 }
 
 /** Releases of the collection by main artist, from the files' tags (album, album artist). */
@@ -244,6 +276,7 @@ const moveTo = (r: Row, release: Release, file: LibSong | null, track: number | 
   release: file ?? r.release,
   albumId: release.id ?? null,
   albumCover: release.cover ?? null,
+  albumFolder: release.folder ?? null,
 });
 
 /** BitChord Audio: the same recording: a shared title key (same version: live, remix… never mix) and lengths within 4 s. */
@@ -295,6 +328,7 @@ function mappedReleases(albums: MappedAlbum[], songs: LibSong[]): Map<string, Ma
       lengths,
       id: a.id,
       cover: a.thumbnail,
+      folder: a.folders[0] ?? null,
       numbers,
       discs,
     };

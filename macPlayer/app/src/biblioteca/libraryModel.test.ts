@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { LibSong, Like } from './api';
-import { libraryGroups, libraryRows, groupsOf, primaryArtist, titleKeys } from './libraryModel';
+import { libraryGroups, libraryRows, groupsOf, primaryArtist, sameRecording, titleKeys } from './libraryModel';
 import type { MappedAlbum } from './api';
 
 const song = (p: string, t: string, a: string, l: string, extra: Partial<LibSong> = {}): LibSong => ({
@@ -182,5 +182,12 @@ describe('Library model', () => {
     ]);
     expect(groups[0]!.rows[0]!.own?.p).toBe('Aimer/太陽が昇らない世界 - A World Where the Sun Never Rises.m4a');
     expect(groups[1]!.rows).toHaveLength(4);
+    expect(groups[1]!.rows[0]!.albumFolder).toBe('Aimer/2023 - Open α Door');
+  });
+
+  it('matches feat. and with <artist> in sameRecording', () => {
+    expect(sameRecording('Ninelie (feat. chelly)', 262, 'ninelie with chelly (EGOIST)', 261.8)).toBe(true);
+    expect(sameRecording('for ロンリー - For Lonely (feat. Mao Abe)', 292, 'for Lonely with Abe Mao', 292)).toBe(true);
+    expect(sameRecording('Come With Me', 200, 'Come', 200)).toBe(false);
   });
 });
