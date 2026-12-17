@@ -97,10 +97,82 @@ function trackOf(s: Song): Track | null {
   };
 }
 
+type SeriesReleaseCategory = 'singles' | 'albums' | 'compilations' | 'soundtracks' | 'characters' | 'movies' | 'openings' | 'endings';
+
+/** BitChord Audio: classify a series release into its proper folder category instead of a catch-all "Discografía". */
+export function classifySeriesRelease(r: Pick<Release, 'folder' | 'type'>): SeriesReleaseCategory {
+  const folder = (r.folder ?? '').normalize('NFC').toLowerCase();
+  if (/\/openings(\/|$)/.test(folder)) return 'openings';
+  if (/\/endings(\/|$)/.test(folder)) return 'endings';
+  if (/\/pel[ií]culas(\/|$)/.test(folder)) return 'movies';
+  if (/\/character songs?(\/|$)/.test(folder)) return 'characters';
+  if (/\/(?:soundtracks?|bandas sonoras)(\/|$)/.test(folder)) return 'soundtracks';
+  if (/\/(?:recopilatories|recopilatorios|compilations?)(\/|$)/.test(folder)) return 'compilations';
+  if (/\/singles(\/|$)/.test(folder)) return 'singles';
+  if (/\/(?:[aá]lbumes|albums?)(\/|$)/.test(folder)) return 'albums';
+  const t = (r.type ?? '').toLowerCase();
+  if (t === 'single') return 'singles';
+  if (t === 'compilation') return 'compilations';
+  return 'albums';
+}
+
+const RELEASE_BUCKETS: { id: SeriesReleaseCategory; label: string; after?: string }[] = [
+  { id: 'singles', label: 'Singles' },
+  { id: 'albums', label: 'Albums' },
+  { id: 'compilations', label: 'Compilations' },
+];
+
 export default function SeriesPage() {
   const { type = 'anime', id = '' } = useParams();
-  const page = useQuery({ queryKey: ['biblioteca', 'series', type, id], queryFn: () => fetchJson(`${type}/${id}/page.json`), enabled: !!lib });
-  const sections = (page.data?.sections as { id: string; title?: { en?: string }; count?: number; file?: string; parts?: string[] }[]) ?? [];
+  const base = `${type}/${id}`;
+  const page = useQuery({ queryKey: ['biblioteca', 'series', type, id], queryFn: () => fetchJson(`${base}/page.json`), enabled: !!lib });
+  const rawSections = (page.data?.sections as { id: string; title?: { en?: string }; count?: number; file?: string; parts?: string[] }[]) ?? [];
+  const discoSec = rawSections.find((s) => s.id === 'discography');
+  const discoFiles = discoSec ? (discoSec.parts ?? (discoSec.file ? [discoSec.file] : [])) : [];
+  const discoData = useQuery({
+    queryKey: ['biblioteca', 'series-discography', base],
+    enabled: !!lib && discoFiles.length > 0,
+    queryFn: () => Promise.all(discoFiles.map((f) => fetchJson(`${base}/${f}`).catch(() => null))),
+  });
+
+  const classified = useMemo(() => {
+    const map = new Map<SeriesReleaseCategory, Release[]>();
+    const allReleases: Release[] = [];
+    for (const d of discoData.data ?? []) if (d) collect(d, null, [], allReleases);
+    for (const r of allReleases) {
+      const cat = classifySeriesRelease(r);
+      map.set(cat, [...(map.get(cat) ?? []), r]);
+    }
+    for (const [k, list] of map) {
+      list.sort((a, b) => (b.date ?? '').localeCompare(a.date ?? '') || a.title.localeCompare(b.title));
+      map.set(k, list);
+    }
+    return map;
+  }, [discoData.data]);
+
+  const sections = useMemo(() => {
+    const baseSections = rawSections
+      .filter((s) => s.id !== 'discography')
+      .map((s) => {
+        const extra = classified.get(s.id as SeriesReleaseCategory) ?? [];
+        return { ...s, extraReleases: extra };
+      });
+    const extraTabs = RELEASE_BUCKETS.filter((b) => (classified.get(b.id)?.length ?? 0) > 0).map((b) => ({
+      id: b.id,
+      title: { en: b.label },
+      count: classified.get(b.id)!.length,
+      extraReleases: classified.get(b.id)!,
+    }));
+    if (!extraTabs.length) return baseSections;
+    const anchorIdx = Math.max(
+      baseSections.findIndex((s) => s.id === 'movies'),
+      baseSections.findIndex((s) => s.id === 'endings'),
+      baseSections.findIndex((s) => s.id === 'openings'),
+    );
+    const insertAt = anchorIdx >= 0 ? anchorIdx + 1 : baseSections.length;
+    return [...baseSections.slice(0, insertAt), ...extraTabs, ...baseSections.slice(insertAt)];
+  }, [rawSections, classified]);
+
   const [tab, setTab] = useState<string | null>(null);
   const current = sections.find((s) => s.id === tab) ?? sections[0];
 
@@ -129,15 +201,26 @@ export default function SeriesPage() {
           </Pill>
         ))}
       </div>
-      {current && <Section base={`${type}/${id}`} section={current} title={names?.canonical ?? id} />}
+      {current && <Section base={base} section={current} extraReleases={current.extraReleases} title={names?.canonical ?? id} />}
     </>
   );
 }
 
-function Section({ base, section, title }: { base: string; section: { id: string; file?: string; parts?: string[] }; title: string }) {
+function Section({
+  base,
+  section,
+  extraReleases = [],
+  title,
+}: {
+  base: string;
+  section: { id: string; file?: string; parts?: string[] };
+  extraReleases?: Release[];
+  title: string;
+}) {
   const files = section.parts ?? (section.file ? [section.file] : []);
   const data = useQuery({
     queryKey: ['biblioteca', 'series-section', base, section.id],
+    enabled: files.length > 0,
     queryFn: () => Promise.all(files.map((f) => fetchJson(`${base}/${f}`).catch(() => null))),
   });
   const playingKey = usePlayer((s) => s.nowPlaying?.videoId ?? null);
@@ -145,10 +228,18 @@ function Section({ base, section, title }: { base: string; section: { id: string
     const songs: Found[] = [];
     const releases: Release[] = [];
     for (const d of data.data ?? []) if (d) collect(d, null, songs, releases);
+    const seen = new Set(releases.map((r) => `${r.id}|${r.folder ?? ''}`));
+    for (const r of extraReleases) {
+      const k = `${r.id}|${r.folder ?? ''}`;
+      if (!seen.has(k)) {
+        seen.add(k);
+        releases.push(r);
+      }
+    }
     return { songs, releases };
-  }, [data.data]);
+  }, [data.data, extraReleases]);
 
-  if (data.isLoading) return <p className="mx-(--body-gutter) mt-6 type-body text-secondary">Loading…</p>;
+  if (files.length > 0 && data.isLoading) return <p className="mx-(--body-gutter) mt-6 type-body text-secondary">Loading…</p>;
   const playable = songs.map((f) => trackOf(f.song));
   const queue = playable.filter((t): t is Track => !!t);
   const play = (t: Track) => playList(queue, Math.max(0, queue.indexOf(t)), { source: { title: `${title} · ${section.id}`, type: 'playlist' } });

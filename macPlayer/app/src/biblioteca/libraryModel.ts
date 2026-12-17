@@ -179,6 +179,10 @@ function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
   }
 }
 
+const HAS_CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const NON_TITLE_PAREN =
+  /^(?:\d{4}|.*\b(?:ver\.?|version|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|mix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|demo|maqueta|inst\.?|music\s*box|orgel|edit|remaster(?:ed)?|re-?recording|from\s+the\s+vault|bonus(?:\s+track)?|deluxe|single|album|radio|extended|explicit|clean|original|intro|outro|encore|spanish|english|japanese|korean|french|chinese|feat\.?|ft\.?|featuring|with|con|taylor['’]?s\s+version)\b.*)$/i;
+
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone. */
 export function titleKeys(title: string, path?: string | null): string[] {
   const { version, qualifiers } = extractVersion(title, path);
@@ -194,9 +198,9 @@ export function titleKeys(title: string, path?: string | null): string[] {
     const inner = rawInner.trim();
     BASE_VERSION.lastIndex = 0;
     const stripped = stripVersionSuffix(inner, qualifiers);
-    const pureAsciiVer = /^[\x00-\x7F]+$/.test(inner) && (BASE_VERSION.test(inner) || ANY_VER.test(inner));
+    const skipInner = !HAS_CJK.test(inner) && NON_TITLE_PAREN.test(inner);
     BASE_VERSION.lastIndex = 0;
-    if (!pureAsciiVer && stripped) {
+    if (!skipInner && stripped) {
       const k = norm(stripped);
       if (k) {
         keys.add(k);

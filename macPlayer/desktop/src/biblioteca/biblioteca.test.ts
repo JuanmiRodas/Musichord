@@ -3,6 +3,7 @@ import { aliasTarget } from './alias';
 import { diffEntries, folderMoves, looksLikeOutage, type Entry } from './diff';
 import { webdavId } from './paths';
 import { titleKeys as dTitleKeys } from './discography';
+import { placeFor } from './importer';
 import { sectionFromText, shouldMatchSeriesAlbum } from './ipc';
 import { artistOfPath, sameArtist } from './likes';
 import { barsBox } from './protocol';
@@ -115,5 +116,26 @@ describe('seriesFor album heuristic', () => {
     expect(shouldMatchSeriesAlbum('noir', 'NOIR blanc dans NOIR', 'Other', 'Kirika Yumura (CV:Houko Kuwashima)')).toBe(true);
     expect(shouldMatchSeriesAlbum('glad', 'glad', 'Other', '森川 美穂')).toBe(false);
     expect(shouldMatchSeriesAlbum('noir', 'Noir', 'Other', 'Some Pop Artist')).toBe(false);
+  });
+});
+
+describe('importer placeFor', () => {
+  it('places FictionJunction YUUKA and Kalafina under Yuki Kajiura instead of creating root folders', () => {
+    const fakeLib = {
+      root: '/tmp/nonexistent-bib',
+      index: {
+        entries: new Map([
+          ['Yuki Kajiura/FictionJunction/FictionJunction YUUKA/2005 - Destination/01.mp3', {}],
+          ['Yuki Kajiura/FictionJunction/2009 - Everlasting Songs/01.mp3', {}],
+          ['Yuki Kajiura/Kalafina/2009 - Seventh Heaven/01.mp3', {}],
+        ]),
+      },
+    } as never;
+    expect(placeFor(fakeLib, { videoId: 'v1', title: 'nostalgia', artists: ['FictionJunction YUUKA'], album: 'nostalgia', year: 2013 }).folder).toBe(
+      'Yuki Kajiura/FictionJunction/FictionJunction YUUKA',
+    );
+    expect(placeFor(fakeLib, { videoId: 'v2', title: 'oblivious', artists: ['Kalafina'], album: null, year: 2008 }).folder).toBe(
+      'Yuki Kajiura/Kalafina',
+    );
   });
 });

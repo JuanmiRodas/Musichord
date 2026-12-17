@@ -29,11 +29,22 @@ describe('titleKeys', () => {
     expect(titleKeys('Come With Me')).toEqual(['comewithme#']);
   });
 
-  it('extracts nested parenthetical Japanese titles cleanly', () => {
+  it('extracts nested parenthetical Japanese titles cleanly and ignores shared non-title tags', () => {
     const bibKeys = new Set(titleKeys('Natsu wo Matsu Sail no You ni (夏を待つセイル(帆)のように)'));
     const ytmKeys = titleKeys('夏を待つセイル(帆)のように');
     expect(bibKeys.has('夏を待つセイルのように#')).toBe(true);
     expect(ytmKeys.some((k) => bibKeys.has(k))).toBe(true);
+
+    expect(titleKeys('Rosita (Edit 2012)').some((k) => titleKeys('No sé qué hacer con mi vida (Edit 2012)').includes(k))).toBe(false);
+    expect(titleKeys('Antártida (Acústica)').some((k) => titleKeys('Esperando Un Resplandor (acústica)').includes(k))).toBe(false);
+    expect(
+      titleKeys("Nothing New (Taylor's Version) (From The Vault) (feat. Phoebe Bridgers)").some((k) =>
+        titleKeys("Forever Winter (Taylor's Version) (From The Vault)").includes(k),
+      ),
+    ).toBe(false);
+    expect(titleKeys('SAKURA ドロップス (2024 Mix)').some((k) => titleKeys('Can You Keep A Secret (2024 Mix)').includes(k))).toBe(false);
+    expect(titleKeys('Kagayaku sora no shijima (Spanish)').some((k) => titleKeys('Lacrimosa (Spanish)').includes(k))).toBe(false);
+    expect(titleKeys('Estou Aqui (Estoy Aqui)').some((k) => titleKeys('Estoy Aqui').includes(k))).toBe(true);
   });
 });
 
@@ -101,15 +112,20 @@ describe('applyDiscography', () => {
     expect(recordings['like-kw'].releases[0]).toMatchObject({ id: 'MPREb_best', y: 'best2', n: 2 });
   });
 
-  it('links YTM tracks credited under reversed or Japanese artist aliases', () => {
+  it('links YTM tracks credited under reversed or Japanese artist aliases and writes series pointer', () => {
     const root = mkdtempSync(join(tmpdir(), 'bib-jp-'));
-    mkdirSync(join(root, '.bitchord-library'));
+    mkdirSync(join(root, '.bitchord-library', 'catalog'), { recursive: true });
+    writeFileSync(
+      join(root, '.bitchord-library', 'catalog', 'folders.json'),
+      JSON.stringify({ folders: { 'Sailor Moon': { type: 'anime', id: 'sailor-moon' } } }),
+    );
     const links = {
       version: 1,
       updated: 0,
       songs: [
         { id: 'u1', f: 'Utada Hikaru (宇多田ヒカル)/1999 - First Love/01 - Automatic.m4a', t: 'Automatic', a: 'Utada Hikaru (宇多田ヒカル)', s: 311, y: [] },
         { id: 'a1', f: 'Ayumi Hamasaki (浜崎あゆみ)/2000 - Duty/01 - SEASONS.m4a', t: 'SEASONS', a: 'Ayumi Hamasaki (浜崎あゆみ)', s: 255, y: [] },
+        { id: 'sm1', f: 'Sailor Moon/Singles/2021 - Tsukiiro/03 - Rashiku Ikimasho.m4a', t: 'Rashiku Ikimasho', a: 'ANZA', s: 220, y: [] },
       ],
     };
     writeFileSync(join(root, '.bitchord-library', 'song-links.json'), JSON.stringify(links));
@@ -125,8 +141,17 @@ describe('applyDiscography', () => {
       ytmName: '浜崎あゆみ',
       releases: [{ id: 'MPREb_a', title: 'Duty', subtitle: 'Album • 2000', thumbnail: null, tracks: [{ videoId: 'yt_seasons', title: 'SEASONS', durationSec: 255, artists: ['浜崎あゆみ'] }] }],
     });
+    const rAnza = applyDiscography(root, {
+      artist: 'ANZA',
+      artistId: null,
+      releases: [{ id: 'MPREb_sm', title: 'Rashiku Ikimasho', subtitle: 'Single • 2021', thumbnail: null, tracks: [{ videoId: 'yt_rashiku', title: 'Rashiku Ikimasho', durationSec: 220, artists: ['ANZA'] }] }],
+    });
     expect(rUtada.added).toBe(1);
     expect(rAyumi.added).toBe(1);
+    expect(rAnza.added).toBe(1);
+    const recordings = Object.assign({}, ...readdirSync(join(root, '.bitchord-library', 'releases', 'recordings')).map((f) => JSON.parse(readFileSync(join(root, '.bitchord-library', 'releases', 'recordings', f), 'utf8'))));
+    expect(recordings.sm1.series).toBe('anime/sailor-moon');
+    expect(recordings.u1.series).toBeUndefined();
   });
 });
 

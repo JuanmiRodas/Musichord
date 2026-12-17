@@ -76,47 +76,109 @@ export function markReviewed(paths: string[] | null): ReviewItem[] {
   return list;
 }
 
-/** Artist folders: top-level folders of Biblioteca and `Otros artistas/<category>/<artist>`. */
-function artistFolders(lib: Biblioteca): Map<string, string> {
+const STRUCTURAL_DIRS = new Set([
+  'albumes',
+  'albums',
+  'singles',
+  'lives',
+  'directos',
+  'remixes',
+  'recopilatories',
+  'recopilatorios',
+  'bandas sonoras',
+  'soundtracks',
+  'character songs',
+  'fandubs',
+  'other',
+  'openings',
+  'endings',
+  'peliculas',
+  'colaboraciones',
+  'demos',
+  'instrumentales',
+  'karaoke',
+  'videos',
+  'discografia',
+]);
+
+const stripAccentsLower = (s: string) =>
+  nfc(s)
+    .toLowerCase()
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '');
+
+const isStructuralOrAlbum = (seg: string) => STRUCTURAL_DIRS.has(stripAccentsLower(seg)) || /^(?:19|20)\d\d\s*-/.test(seg);
+
+/** Artist folders: top-level folders, `Otros artistas/<category>/<artist>`, `City pop/<artist>`, and `Yuki Kajiura/` sub-artists. */
+export function artistFolders(lib: Biblioteca): Map<string, string> {
   const out = new Map<string, string>();
   const top = new Set<string>();
-  const others = new Set<string>();
+  const nested = new Set<string>();
   for (const p of lib.index.entries.keys()) {
     const parts = p.split('/');
     if (parts.length > 1) top.add(parts[0]!);
-    if (parts[0] === 'Otros artistas' && parts.length > 3) others.add(`${parts[1]}/${parts[2]}`);
+    if (parts[0] === 'Otros artistas' && parts.length > 3) nested.add(`${parts[0]}/${parts[1]}/${parts[2]}`);
+    if (parts[0] === 'City pop' && parts.length > 2 && !isStructuralOrAlbum(parts[1]!)) nested.add(`${parts[0]}/${parts[1]}`);
+    if (parts[0] === 'Yuki Kajiura' && parts.length > 2 && !isStructuralOrAlbum(parts[1]!)) {
+      nested.add(`${parts[0]}/${parts[1]}`);
+      if (parts[1] === 'FictionJunction' && parts.length > 3 && !isStructuralOrAlbum(parts[2]!)) {
+        nested.add(`${parts[0]}/${parts[1]}/${parts[2]}`);
+      }
+    }
   }
-  for (const name of top) out.set(artistKey(name), name);
-  for (const rel of others) {
-    const key = artistKey(rel.slice(rel.indexOf('/') + 1));
-    if (!out.has(key)) out.set(key, `Otros artistas/${rel}`);
+  for (const name of top) {
+    if (!STRUCTURAL_DIRS.has(stripAccentsLower(name)) && name !== 'Otros artistas' && name !== 'City pop' && name !== 'Gemini outputs') {
+      out.set(artistKey(name), name);
+    }
+  }
+  // Sub-artists (e.g. FictionJunction YUUKA, Kalafina, See-Saw, Anri) take precedence over top-level leftovers.
+  for (const rel of nested) {
+    const name = rel.slice(rel.lastIndexOf('/') + 1);
+    const key = artistKey(name);
+    if (key) out.set(key, rel);
   }
   return out;
 }
 
 /** The series folder the catalog knows this YouTube song from, or null. */
-function seriesFolderOf(lib: Biblioteca, videoId: string): string | null {
+function seriesFolderOf(lib: Biblioteca, videoId: string, album?: string | null): string | null {
   const catalog = join(lib.root, '.bitchord-library', 'catalog');
   try {
-    const videos = JSON.parse(readFileSync(join(catalog, 'videos', `${videoId[0]!.toLowerCase()}.json`), 'utf8')) as Record<string, { series?: string }>;
-    const series = videos[videoId]?.series;
-    if (!series) return null;
     const folders = JSON.parse(readFileSync(join(catalog, 'folders.json'), 'utf8')) as { folders: Record<string, { type: string; id: string }> };
-    const id = series.includes('/') ? series.slice(series.indexOf('/') + 1) : series;
-    const hit = Object.entries(folders.folders).find(([, v]) => v.id === id);
-    return hit?.[0] ?? null;
+    const entries = Object.entries(folders.folders ?? folders);
+    try {
+      const videos = JSON.parse(readFileSync(join(catalog, 'videos', `${videoId[0]!.toLowerCase()}.json`), 'utf8')) as Record<string, { series?: string }>;
+      const series = videos[videoId]?.series;
+      if (series) {
+        const id = series.includes('/') ? series.slice(series.indexOf('/') + 1) : series;
+        const hit = entries.find(([, v]) => v.id === id);
+        if (hit) return hit[0];
+      }
+    } catch {
+      // No video shard hit: check album name against distinctive series folders below.
+    }
+    if (album) {
+      const normAlb = ` ${stripAccentsLower(album).replace(/[^\p{L}\p{N}]+/gu, ' ').trim()} `;
+      const candidates = entries
+        .map(([dir]) => ({ dir, name: stripAccentsLower(dir.slice(dir.lastIndexOf('/') + 1)).replace(/[^\p{L}\p{N}]+/gu, ' ').trim() }))
+        .filter((c) => c.name.length >= 6 || c.name.includes(' '))
+        .sort((a, b) => b.name.length - a.name.length);
+      const hit = candidates.find((c) => normAlb.includes(` ${c.name} `));
+      if (hit) return hit.dir;
+    }
+    return null;
   } catch {
     return null;
   }
 }
 
-export function placeFor(lib: Biblioteca, meta: Pick<ImportMeta, 'videoId' | 'title' | 'artists' | 'year'>): { folder: string; reason: string } {
+export function placeFor(lib: Biblioteca, meta: Pick<ImportMeta, 'videoId' | 'title' | 'artists' | 'album' | 'year'>): { folder: string; reason: string } {
   const folders = artistFolders(lib);
   for (const artist of meta.artists) {
     const hit = folders.get(artistKey(artist));
     if (hit) return { folder: hit, reason: `${artist} already has a folder` };
   }
-  const series = seriesFolderOf(lib, meta.videoId);
+  const series = seriesFolderOf(lib, meta.videoId, meta.album);
   if (series) return { folder: `${series}/Other`, reason: 'the catalog knows it from this series' };
   const main = meta.artists[0] ?? 'Unknown artist';
   return { folder: clean(main), reason: `new folder for ${main}` };

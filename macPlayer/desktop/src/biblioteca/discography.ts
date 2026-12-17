@@ -166,6 +166,10 @@ function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
   }
 }
 
+const HAS_CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
+const NON_TITLE_PAREN =
+  /^(?:\d{4}|.*\b(?:ver\.?|version|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|mix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|demo|maqueta|inst\.?|music\s*box|orgel|edit|remaster(?:ed)?|re-?recording|from\s+the\s+vault|bonus(?:\s+track)?|deluxe|single|album|radio|extended|explicit|clean|original|intro|outro|encore|spanish|english|japanese|korean|french|chinese|feat\.?|ft\.?|featuring|with|con|taylor['’]?s\s+version)\b.*)$/i;
+
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone; with its version. */
 export function titleKeys(title: string, path?: string | null): string[] {
   const { version, qualifiers } = extractVersion(title, path);
@@ -181,9 +185,9 @@ export function titleKeys(title: string, path?: string | null): string[] {
     const inner = rawInner.trim();
     BASE_VERSION.lastIndex = 0;
     const stripped = stripVersionSuffix(inner, qualifiers);
-    const pureAsciiVer = /^[\x00-\x7F]+$/.test(inner) && (BASE_VERSION.test(inner) || ANY_VER.test(inner));
+    const skipInner = !HAS_CJK.test(inner) && NON_TITLE_PAREN.test(inner);
     BASE_VERSION.lastIndex = 0;
-    if (!pureAsciiVer && stripped) {
+    if (!skipInner && stripped) {
       const k = norm(stripped);
       if (k) {
         keys.add(k);
@@ -455,13 +459,65 @@ function backupOnce(root: string, abs: string, name: string) {
 export const shardOfKey = (key: string) => createHash('sha1').update(key).digest('hex')[0]!;
 export const shardOfVideo = (id: string) => id[0]!.toLowerCase().replace(/[^a-z0-9]/, '_');
 
+export interface SeriesCache {
+  folders: [string, string][];
+  recs: Map<string, Record<string, { type?: string; series?: string }>>;
+}
+
+function loadSeriesCache(root: string): SeriesCache {
+  const catalog = join(root, '.bitchord-library', 'catalog');
+  let folders: [string, string][] = [];
+  try {
+    const raw = JSON.parse(readFileSync(join(catalog, 'folders.json'), 'utf8')) as
+      | { folders?: Record<string, { type: string; id: string }> }
+      | Record<string, { type: string; id: string }>;
+    const map = ('folders' in raw && raw.folders ? raw.folders : raw) as Record<string, { type: string; id: string }>;
+    folders = Object.entries(map)
+      .filter(([, ref]) => ref?.type && ref?.id)
+      .map(([dir, ref]): [string, string] => [nfc(dir), `${ref.type}/${ref.id}`])
+      .sort((a, b) => b[0].length - a[0].length);
+  } catch {
+    folders = [];
+  }
+  return { folders, recs: new Map() };
+}
+
+/** Series reference ("anime/sailor-moon", "games/...") for a recording from catalog/recs or folders.json. */
+export function seriesRefForRecording(root: string, key: string, file?: string | null, cache?: SeriesCache): string | null {
+  const c = cache ?? loadSeriesCache(root);
+  const shard = key[0]?.toLowerCase().replace(/[^a-f0-9]/, '');
+  if (shard && key.includes('-')) {
+    if (!c.recs.has(shard)) {
+      try {
+        c.recs.set(
+          shard,
+          JSON.parse(readFileSync(join(root, '.bitchord-library', 'catalog', 'recs', `${shard}.json`), 'utf8')) as Record<
+            string,
+            { type?: string; series?: string }
+          >,
+        );
+      } catch {
+        c.recs.set(shard, {});
+      }
+    }
+    const rec = c.recs.get(shard)![key];
+    if (rec?.series) return `${rec.type ?? 'anime'}/${rec.series}`;
+  }
+  if (file) {
+    const f = nfc(file);
+    const hit = c.folders.find(([dir]) => f.startsWith(`${dir}/`));
+    if (hit) return hit[1];
+  }
+  return null;
+}
+
 /**
  * `.bitchord-library/releases/`:
  *   videos/<1st char of the id, lower case>.json      { "<videoId>": "<recording key>" }
- *   recordings/<1st hex of sha1(key)>.json            { "<recording key>": { t, a, f?, y: [...], releases: [ReleaseRef] } }
+ *   recordings/<1st hex of sha1(key)>.json            { "<recording key>": { t, a, f?, series?, y: [...], releases: [ReleaseRef] } }
  * The recording key is the song-links id for a Biblioteca file, else the BitChord Likes key.
  */
-function writeReleases(root: string, entries: { recording: Recording; refs: ReleaseRef[] }[]): number {
+export function writeReleases(root: string, entries: { recording: Recording; refs: ReleaseRef[] }[]): number {
   if (!entries.length) return 0;
   const base = join(root, '.bitchord-library', 'releases');
   mkdirSync(join(base, 'videos'), { recursive: true });
@@ -473,19 +529,23 @@ function writeReleases(root: string, entries: { recording: Recording; refs: Rele
       return {} as T;
     }
   };
+  const seriesCache = loadSeriesCache(root);
   const recShards = new Map<string, Record<string, unknown>>();
   const vidShards = new Map<string, Record<string, string>>();
   for (const { recording, refs } of entries) {
     const rs = shardOfKey(recording.key);
     if (!recShards.has(rs)) recShards.set(rs, read(join(base, 'recordings', `${rs}.json`)));
-    const previous = (recShards.get(rs)![recording.key] as { releases?: ReleaseRef[] } | undefined)?.releases ?? [];
+    const prevObj = recShards.get(rs)![recording.key] as { releases?: ReleaseRef[]; series?: string } | undefined;
+    const previous = prevObj?.releases ?? [];
     const merged = [...previous.filter((p) => !refs.some((r) => r.id === p.id && r.y === p.y)), ...refs].sort(
       (a, b) => (a.year ?? 9999) - (b.year ?? 9999) || a.title.localeCompare(b.title),
     );
+    const series = seriesRefForRecording(root, recording.key, recording.f, seriesCache) ?? prevObj?.series ?? null;
     recShards.get(rs)![recording.key] = {
       t: recording.t,
       a: recording.a,
       ...(recording.f ? { f: recording.f } : {}),
+      ...(series ? { series } : {}),
       y: [...recording.y],
       releases: merged,
     };
@@ -505,6 +565,7 @@ export interface RecordingReleases {
   t: string;
   a?: string;
   f?: string;
+  series?: string;
   y: string[];
   releases: ReleaseRef[];
 }

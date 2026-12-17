@@ -369,7 +369,7 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
     const files = songs();
     const aliases = folderAliases();
     const runs = discographyArtists(songLinks(), likesStore().list())
-      .filter((a) => a.liked >= LIKED_FOR_ALBUMS)
+      .filter((a) => a.liked >= LIKED_FOR_ALBUMS || a.doneAt > 0)
       .map((a) => ({ artist: a.name, ...artistAlbums(a.name, files, cachedDiscography(a.name), aliases) }));
     const result = writeAlbums(biblioteca().root, runs);
     return { artists: runs.length, ...result };

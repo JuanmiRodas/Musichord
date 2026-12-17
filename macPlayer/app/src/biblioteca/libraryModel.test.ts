@@ -185,10 +185,12 @@ describe('Library model', () => {
     expect(groups[1]!.rows[0]!.albumFolder).toBe('Aimer/2023 - Open α Door');
   });
 
-  it('matches feat. and with <artist> in sameRecording', () => {
+  it('matches feat. and with <artist> in sameRecording and skips shared non-title parens', () => {
     expect(sameRecording('Ninelie (feat. chelly)', 262, 'ninelie with chelly (EGOIST)', 261.8)).toBe(true);
     expect(sameRecording('for ロンリー - For Lonely (feat. Mao Abe)', 292, 'for Lonely with Abe Mao', 292)).toBe(true);
     expect(sameRecording('Come With Me', 200, 'Come', 200)).toBe(false);
     expect(sameRecording('Natsu wo Matsu Sail no You ni (夏を待つセイル(帆)のように)', 273, '夏を待つセイル(帆)のように', 273)).toBe(true);
+    expect(sameRecording('Antártida (Acústica)', 240, 'Esperando Un Resplandor (acústica)', 240)).toBe(false);
+    expect(sameRecording("Nothing New (Taylor's Version) (From The Vault)", 250, "Forever Winter (Taylor's Version) (From The Vault)", 250)).toBe(false);
   });
 });

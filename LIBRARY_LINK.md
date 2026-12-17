@@ -325,7 +325,8 @@ al reproducir una canción, leyendo solo dos trozos pequeños.
   videos/<1.er carácter del videoId en minúscula; no alfanumérico → _>.json
       { "<videoId>": "<clave de grabación>" }
   recordings/<1.er carácter hex de sha1(clave)>.json
-      { "<clave>": { "t": título, "a": artista, "f"?: ruta en Biblioteca, "y": [todos sus videoIds],
+      { "<clave>": { "t": título, "a": artista, "f"?: ruta en Biblioteca, "series"?: "anime/<id>"|"games/<id>",
+                     "y": [todos sus videoIds],
                      "releases": [ { "id": "MPREb_…", "title", "type": "single|ep|album|compilation",
                                      "year": 1993|null, "thumbnail": url|null, "y": videoId en ese lanzamiento,
                                      "n": nº de pista } ] } }   // releases ordenados por año
