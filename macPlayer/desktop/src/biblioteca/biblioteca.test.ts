@@ -3,6 +3,7 @@ import { aliasTarget } from './alias';
 import { diffEntries, folderMoves, looksLikeOutage, type Entry } from './diff';
 import { webdavId } from './paths';
 import { titleKeys as dTitleKeys } from './discography';
+import { sectionFromText, shouldMatchSeriesAlbum } from './ipc';
 import { artistOfPath, sameArtist } from './likes';
 import { barsBox } from './protocol';
 
@@ -98,5 +99,21 @@ describe('Discography matching keys', () => {
     expect(dTitleKeys('Ame ni Nurete (雨に濡れて)')).toContain('雨に濡れて#');
     expect(dTitleKeys('雨に濡れて')).toEqual(['雨に濡れて#']);
     expect(dTitleKeys('雨に濡れて (Live)')[0]).toBe('雨に濡れて#live');
+  });
+});
+
+describe('seriesFor album heuristic', () => {
+  it('matches anime compilations like Sailor Moon and Slayers while guarding short ambiguous names', () => {
+    expect(shouldMatchSeriesAlbum('sailor moon', 'Pretty Guardian Sailor Moon BEST', 'Other', '')).toBe(true);
+    expect(shouldMatchSeriesAlbum('slayers', 'SLAYERS MEGUMIXXX', 'Other', '')).toBe(true);
+    const peliSection = sectionFromText('Sailor Moon Películas');
+    expect(peliSection).toBe('Películas');
+    expect(shouldMatchSeriesAlbum('sailor moon', 'Sailor Moon Películas', peliSection, 'Sailor Guardian')).toBe(true);
+    expect(shouldMatchSeriesAlbum('犬夜叉', '君がいない未来 ～Do As × 犬夜叉 SPECIAL SINGLE～', 'Other', 'Do As Infinity')).toBe(true);
+    expect(shouldMatchSeriesAlbum('k on', 'K-on', 'Other', 'Sakurakou K-ON Bu')).toBe(true);
+    expect(shouldMatchSeriesAlbum('fate', 'Fate/Zero Original Soundtrack', 'Soundtracks', 'Yuki Kajiura')).toBe(true);
+    expect(shouldMatchSeriesAlbum('noir', 'NOIR blanc dans NOIR', 'Other', 'Kirika Yumura (CV:Houko Kuwashima)')).toBe(true);
+    expect(shouldMatchSeriesAlbum('glad', 'glad', 'Other', '森川 美穂')).toBe(false);
+    expect(shouldMatchSeriesAlbum('noir', 'Noir', 'Other', 'Some Pop Artist')).toBe(false);
   });
 });

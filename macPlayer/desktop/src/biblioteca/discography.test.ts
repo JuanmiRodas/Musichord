@@ -7,7 +7,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'disco-'));
 vi.mock('./settings', () => ({ dataDir: () => tmp }));
 vi.mock('./changeLog', () => ({ logLines: () => {} }));
 
-const { applyDiscography, titleKeys } = await import('./discography');
+const { applyDiscography, artistAliases, titleKeys } = await import('./discography');
 
 describe('titleKeys', () => {
   it('separates named versions, without vocal, TV edits, and Lives/ files from studio tracks', () => {
@@ -27,6 +27,29 @@ describe('titleKeys', () => {
     expect(titleKeys('ninelie with chelly (EGOIST)').some((k) => titleKeys('Ninelie (feat. chelly)').includes(k))).toBe(true);
     expect(titleKeys('for Lonely with Abe Mao').some((k) => titleKeys('for ロンリー - For Lonely (feat. Mao Abe)').includes(k))).toBe(true);
     expect(titleKeys('Come With Me')).toEqual(['comewithme#']);
+  });
+
+  it('extracts nested parenthetical Japanese titles cleanly', () => {
+    const bibKeys = new Set(titleKeys('Natsu wo Matsu Sail no You ni (夏を待つセイル(帆)のように)'));
+    const ytmKeys = titleKeys('夏を待つセイル(帆)のように');
+    expect(bibKeys.has('夏を待つセイルのように#')).toBe(true);
+    expect(ytmKeys.some((k) => bibKeys.has(k))).toBe(true);
+  });
+});
+
+describe('artistAliases', () => {
+  it('matches bilingual, Japanese, and reversed-order artist names', () => {
+    const utada = artistAliases('Utada Hikaru (宇多田ヒカル)');
+    expect(utada.has('utadahikaru')).toBe(true);
+    expect(utada.has('hikaruutada')).toBe(true);
+    expect(utada.has('宇多田ヒカル')).toBe(true);
+
+    const ayumi = artistAliases('Ayumi Hamasaki (浜崎あゆみ)');
+    expect(ayumi.has('ayumihamasaki')).toBe(true);
+    expect(ayumi.has('浜崎あゆみ')).toBe(true);
+
+    const suga = artistAliases('Suga Shikao');
+    expect(suga.has('shikaosuga')).toBe(true);
   });
 });
 
@@ -76,6 +99,34 @@ describe('applyDiscography', () => {
     expect(recordings.r1.f).toBe('ZARD/Makenaide.m4a');
     expect(recordings.r1.releases.map((r: { id: string; type: string }) => `${r.id}:${r.type}`)).toEqual(['MPREb_single:single', 'MPREb_best:compilation']);
     expect(recordings['like-kw'].releases[0]).toMatchObject({ id: 'MPREb_best', y: 'best2', n: 2 });
+  });
+
+  it('links YTM tracks credited under reversed or Japanese artist aliases', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bib-jp-'));
+    mkdirSync(join(root, '.bitchord-library'));
+    const links = {
+      version: 1,
+      updated: 0,
+      songs: [
+        { id: 'u1', f: 'Utada Hikaru (宇多田ヒカル)/1999 - First Love/01 - Automatic.m4a', t: 'Automatic', a: 'Utada Hikaru (宇多田ヒカル)', s: 311, y: [] },
+        { id: 'a1', f: 'Ayumi Hamasaki (浜崎あゆみ)/2000 - Duty/01 - SEASONS.m4a', t: 'SEASONS', a: 'Ayumi Hamasaki (浜崎あゆみ)', s: 255, y: [] },
+      ],
+    };
+    writeFileSync(join(root, '.bitchord-library', 'song-links.json'), JSON.stringify(links));
+    const rUtada = applyDiscography(root, {
+      artist: 'Utada Hikaru (宇多田ヒカル)',
+      artistId: 'UC_u',
+      ytmName: 'Hikaru Utada',
+      releases: [{ id: 'MPREb_u', title: 'First Love', subtitle: 'Album • 1999', thumbnail: null, tracks: [{ videoId: 'yt_auto', title: 'Automatic', durationSec: 311, artists: ['Hikaru Utada'] }] }],
+    });
+    const rAyumi = applyDiscography(root, {
+      artist: 'Ayumi Hamasaki (浜崎あゆみ)',
+      artistId: 'UC_a',
+      ytmName: '浜崎あゆみ',
+      releases: [{ id: 'MPREb_a', title: 'Duty', subtitle: 'Album • 2000', thumbnail: null, tracks: [{ videoId: 'yt_seasons', title: 'SEASONS', durationSec: 255, artists: ['浜崎あゆみ'] }] }],
+    });
+    expect(rUtada.added).toBe(1);
+    expect(rAyumi.added).toBe(1);
   });
 });
 

@@ -242,14 +242,30 @@ function seriesNames(): { name: string; type: string; id: string }[] {
 }
 
 const SECTION_OF_VIDEO: Record<string, string> = { openings: 'Openings', endings: 'Endings', movies: 'Películas', singles: 'Singles' };
-function sectionFromText(text: string): string {
+export function sectionFromText(text: string): string {
   const t = text.toLowerCase();
   if (/\bopening|オープニング/.test(t)) return 'Openings';
   if (/\bending|エンディング/.test(t)) return 'Endings';
-  if (/\bmovie|劇場版|\bfilm|the movie/.test(t)) return 'Películas';
+  if (/\bmovie|劇場版|\bfilm|the movie|\bpel[ií]culas?\b/.test(t)) return 'Películas';
   if (/character song|キャラクターソング|キャラソン/.test(t)) return 'Character songs';
   if (/soundtrack|\bost\b|サウンドトラック/.test(t)) return 'Soundtracks';
   return 'Other';
+}
+
+const ANIME_CONTEXT = /\b(?:best|collection|complete|vocal|theme|megumix|songs?|original\s+sound|inspi['’]|cv\s*[:.])|サウンドトラック|テーマソング|ベスト/i;
+
+/**
+ * BitChord Audio: whether a YTM-only liked album whose normalized title contains [hitName]
+ * really belongs to that series. Distinctive/multi-word series names (Sailor Moon, Slayers,
+ * Cardcaptor Sakura, K-on…) match compilation albums directly; short single-word ASCII names
+ * (Noir, Fate, Nana, Glad…) require a section keyword or anime compilation/CV context.
+ */
+export function shouldMatchSeriesAlbum(hitName: string, album: string, section: string, artist?: string): boolean {
+  if (section !== 'Other') return true;
+  const hasCjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u.test(hitName);
+  const isShortSingleWord = !hasCjk && !hitName.includes(' ') && hitName.length <= 5;
+  if (!isShortSingleWord) return true;
+  return ANIME_CONTEXT.test(`${album} ${artist ?? ''}`);
 }
 
 /**
@@ -257,7 +273,7 @@ function sectionFromText(text: string): string {
  * Music likes, files elsewhere): the catalog's videos/ list by YouTube id, else a
  * series name (any of its names) inside the album's name.
  */
-function seriesFor(items: { key: string; y?: string[]; album?: string; own?: boolean }[]) {
+function seriesFor(items: { key: string; y?: string[]; album?: string; artist?: string; own?: boolean }[]) {
   const folders = seriesFolders();
   const dirOf = new Map<string, string>();
   for (const [dir, ref] of Object.entries(folders).sort(([a], [b]) => a.length - b.length)) {
@@ -297,7 +313,7 @@ function seriesFor(items: { key: string; y?: string[]; album?: string; own?: boo
     const dir = hit && (dirOf.get(`${hit.type}/${hit.id}`) ?? dirOf.get(hit.id));
     if (!hit || !dir) continue;
     const section = sectionFromText(item.album);
-    if (section === 'Other' && normAlbum !== hit.name) continue;
+    if (!shouldMatchSeriesAlbum(hit.name, item.album, section, item.artist)) continue;
     const ref = folders[dir]!;
     out[item.key] = { type: ref.type, id: ref.id, name: nameOf(dir), dir, section };
   }
@@ -361,7 +377,7 @@ export function serveBibliotecaIpc(fromPage: (event: IpcMainInvokeEvent) => bool
   // BitChord Audio: asked when an album is opened, never at start.
   on('biblioteca:artist-albums', (names) => albumsOfArtists(biblioteca().root, Array.isArray(names) ? names.map(String) : []));
   on('biblioteca:album-of', (id) => albumOf(biblioteca().root, nfc(str(id))));
-  on('biblioteca:series-for', (items) => seriesFor(Array.isArray(items) ? (items as { key: string; y?: string[]; album?: string; own?: boolean }[]) : []));
+  on('biblioteca:series-for', (items) => seriesFor(Array.isArray(items) ? (items as { key: string; y?: string[]; album?: string; artist?: string; own?: boolean }[]) : []));
   on('biblioteca:changes', (limit) => recentLines(typeof limit === 'number' ? limit : 500));
   on('biblioteca:rescan', (dir) => (str(dir) ? biblioteca().rescan(nfc(str(dir))) : biblioteca().fullScan('manual')));
   on('biblioteca:reveal', (rel) => {

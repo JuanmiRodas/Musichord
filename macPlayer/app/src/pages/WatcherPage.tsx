@@ -1,7 +1,7 @@
-import { auditAlbums, discographyRunning, readDiscographies, stopDiscographies } from '@/biblioteca/discography';
+import { auditAlbums, discographyRunning, discographyStatus, readDiscographies, stopDiscographies, subscribeDiscography } from '@/biblioteca/discography';
 import { useQueryClient } from '@tanstack/react-query';
 import { ArrowRight, FilePlus2, FileX2, FolderInput, Map as MapIcon, PauseCircle, Pencil, Info } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { Link } from 'react-router';
 import { PageHeader } from '@/components/PageHeader';
 import { EmptyState } from '@/components/music/States';
@@ -188,7 +188,17 @@ function AlbumAuditButton() {
 
 function DiscographyButton() {
   const [state, setState] = useState<string | null>(null);
+  const [liveStatus, setLiveStatus] = useState<string | null>(() => discographyStatus());
+  const [isRunning, setIsRunning] = useState<boolean>(() => discographyRunning());
   const [artist, setArtist] = useState('');
+  useEffect(
+    () =>
+      subscribeDiscography(() => {
+        setLiveStatus(discographyStatus());
+        setIsRunning(discographyRunning());
+      }),
+    [],
+  );
   return (
     <span className="inline-flex items-center gap-1.5">
       <input
@@ -199,7 +209,7 @@ function DiscographyButton() {
         className="h-7 w-44 rounded-full bg-quaternary px-3 type-body-reduced text-primary placeholder:text-tertiary"
       />
       <Pill
-        active={discographyRunning()}
+        active={isRunning}
         onClick={() => {
           if (discographyRunning()) {
             stopDiscographies();
@@ -213,7 +223,7 @@ function DiscographyButton() {
           );
         }}
       >
-        {state ?? 'Read YouTube Music releases now'}
+        {(isRunning ? liveStatus : state) ?? 'Read YouTube Music releases now'}
       </Pill>
     </span>
   );

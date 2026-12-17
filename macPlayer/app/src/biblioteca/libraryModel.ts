@@ -51,12 +51,46 @@ export interface Group {
 
 export type SortBy = 'artist' | 'album' | 'year' | 'added';
 
+const OPEN_PAREN = /[(\[（【]/;
+const CLOSE_PAREN = /[)\]）】]/;
+
+function extractParenGroups(s: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (OPEN_PAREN.test(ch)) {
+      if (depth === 0) start = i + 1;
+      depth++;
+    } else if (CLOSE_PAREN.test(ch) && depth > 0) {
+      depth--;
+      if (depth === 0) out.push(s.slice(start, i));
+    }
+  }
+  return out;
+}
+
+function stripParenGroups(s: string): string {
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (OPEN_PAREN.test(ch)) {
+      depth++;
+    } else if (CLOSE_PAREN.test(ch) && depth > 0) {
+      depth--;
+      if (depth === 0) out += ' ';
+    } else if (depth === 0) {
+      out += ch;
+    }
+  }
+  if (depth !== 0) return s.replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, ' ');
+  return out;
+}
+
 export const norm = (s: string) =>
-  s
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, '')
-    .replace(/[^\p{L}\p{N}]+/gu, '');
+  stripParenGroups(s.normalize('NFKC').toLowerCase()).replace(/[^\p{L}\p{N}]+/gu, '');
 export const cmp = (a: string, b: string) => a.localeCompare(b, undefined, { sensitivity: 'base', numeric: true });
 
 /** The first credited artist: "Aitana, Fangoria" → "Aitana"; "Allie X feat. Empress Of" → "Allie X". */
@@ -149,15 +183,15 @@ function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
 export function titleKeys(title: string, path?: string | null): string[] {
   const { version, qualifiers } = extractVersion(title, path);
   const keys = new Set<string>();
-  const withoutParens = title.replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, ' ').trim();
+  const withoutParens = stripParenGroups(title).replace(/\s+/g, ' ').trim();
   const baseWhole = stripVersionSuffix(withoutParens, qualifiers);
   const whole = norm(baseWhole);
   if (whole) {
     keys.add(whole);
     addFeaturedVariants(baseWhole, keys);
   }
-  for (const m of title.matchAll(/[(（【\[]([^)）】\]]+)[)）】\]]/g)) {
-    const inner = m[1]!.trim();
+  for (const rawInner of extractParenGroups(title)) {
+    const inner = rawInner.trim();
     BASE_VERSION.lastIndex = 0;
     const stripped = stripVersionSuffix(inner, qualifiers);
     const pureAsciiVer = /^[\x00-\x7F]+$/.test(inner) && (BASE_VERSION.test(inner) || ANY_VER.test(inner));

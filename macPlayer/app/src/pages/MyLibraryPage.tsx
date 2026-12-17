@@ -126,7 +126,7 @@ export default function MyLibraryPage() {
     staleTime: Infinity,
     queryFn: () => {
       const rows = libraryRows(likes.data!, songs.data!, {}).filter((r) => !r.series);
-      return lib!.seriesFor(rows.map((r) => ({ key: r.key, y: r.own?.y.length ? r.own.y : (r.like.y ?? []), album: r.album, own: !!r.own })));
+      return lib!.seriesFor(rows.map((r) => ({ key: r.key, y: r.own?.y.length ? r.own.y : (r.like.y ?? []), album: r.album, artist: r.artist, own: !!r.own })));
     },
   });
 

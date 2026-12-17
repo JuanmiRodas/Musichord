@@ -189,5 +189,6 @@ describe('Library model', () => {
     expect(sameRecording('Ninelie (feat. chelly)', 262, 'ninelie with chelly (EGOIST)', 261.8)).toBe(true);
     expect(sameRecording('for ロンリー - For Lonely (feat. Mao Abe)', 292, 'for Lonely with Abe Mao', 292)).toBe(true);
     expect(sameRecording('Come With Me', 200, 'Come', 200)).toBe(false);
+    expect(sameRecording('Natsu wo Matsu Sail no You ni (夏を待つセイル(帆)のように)', 273, '夏を待つセイル(帆)のように', 273)).toBe(true);
   });
 });

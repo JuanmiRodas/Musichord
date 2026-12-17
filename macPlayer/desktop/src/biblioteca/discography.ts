@@ -38,6 +38,7 @@ export interface YtRelease {
 export interface ArtistDiscography {
   artist: string;
   artistId: string | null;
+  ytmName?: string | null;
   releases: YtRelease[];
 }
 
@@ -103,11 +104,47 @@ function extractVersion(title: string, path?: string | null): { version: string;
 
 export const versionOf = (title: string, path?: string | null) => extractVersion(title, path).version;
 
+const OPEN_PAREN = /[(\[（【]/;
+const CLOSE_PAREN = /[)\]）】]/;
+
+function extractParenGroups(s: string): string[] {
+  const out: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (OPEN_PAREN.test(ch)) {
+      if (depth === 0) start = i + 1;
+      depth++;
+    } else if (CLOSE_PAREN.test(ch) && depth > 0) {
+      depth--;
+      if (depth === 0) out.push(s.slice(start, i));
+    }
+  }
+  return out;
+}
+
+function stripParenGroups(s: string): string {
+  let out = '';
+  let depth = 0;
+  for (let i = 0; i < s.length; i++) {
+    const ch = s[i]!;
+    if (OPEN_PAREN.test(ch)) {
+      depth++;
+    } else if (CLOSE_PAREN.test(ch) && depth > 0) {
+      depth--;
+      if (depth === 0) out += ' ';
+    } else if (depth === 0) {
+      out += ch;
+    }
+  }
+  if (depth !== 0) return s.replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, ' ');
+  return out;
+}
+
 export const norm = (s: string) =>
-  nfc(s)
-    .normalize('NFKC')
-    .toLowerCase()
-    .replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】|～.*?～|〜.*?〜/g, '')
+  stripParenGroups(nfc(s).normalize('NFKC').toLowerCase())
+    .replace(/～.*?～|〜.*?〜/g, '')
     .replace(/[^\p{L}\p{N}]+/gu, '');
 
 const FEAT_TAIL = /\s+(?:feat\.?|ft\.?|featuring)\s+.+$/i;
@@ -133,15 +170,15 @@ function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
 export function titleKeys(title: string, path?: string | null): string[] {
   const { version, qualifiers } = extractVersion(title, path);
   const keys = new Set<string>();
-  const withoutParens = title.replace(/\(.*?\)|\[.*?\]|（.*?）|【.*?】/g, ' ').trim();
+  const withoutParens = stripParenGroups(title).replace(/\s+/g, ' ').trim();
   const baseWhole = stripVersionSuffix(withoutParens, qualifiers);
   const whole = norm(baseWhole);
   if (whole) {
     keys.add(whole);
     addFeaturedVariants(baseWhole, keys);
   }
-  for (const m of title.matchAll(/[(（【\[]([^)）】\]]+)[)）】\]]/g)) {
-    const inner = m[1]!.trim();
+  for (const rawInner of extractParenGroups(title)) {
+    const inner = rawInner.trim();
     BASE_VERSION.lastIndex = 0;
     const stripped = stripVersionSuffix(inner, qualifiers);
     const pureAsciiVer = /^[\x00-\x7F]+$/.test(inner) && (BASE_VERSION.test(inner) || ANY_VER.test(inner));
@@ -187,6 +224,28 @@ function readIndex(): Record<string, { at: number; releases: number; added: numb
   }
 }
 
+/** Normalized keys an artist is known by (e.g. "Utada Hikaru (宇多田ヒカル)" → utadahikaru, 宇多田ヒカル, hikaruutada). */
+export function artistAliases(name: string): Set<string> {
+  const out = new Set<string>();
+  const outer = stripParenGroups(firstCredit(name)).replace(/\s+/g, ' ').trim();
+  const kOuter = mainArtist(outer);
+  if (kOuter) out.add(kOuter);
+  const kMain = mainArtist(firstCredit(name));
+  if (kMain) out.add(kMain);
+  for (const m of name.matchAll(/[(（]([^)）]+)[)）]/g)) {
+    const k = mainArtist(m[1]!);
+    if (k) out.add(k);
+  }
+  if (/^[A-Za-zÀ-ÿ'-]+\s+[A-Za-zÀ-ÿ'-]+$/.test(outer)) {
+    const [w1, w2] = outer.split(/\s+/);
+    if (w1 && w2) {
+      const rev = mainArtist(`${w2} ${w1}`);
+      if (rev) out.add(rev);
+    }
+  }
+  return out;
+}
+
 /** The main credit of a name: "Aitana, Fangoria" → "Aitana". */
 export const firstCredit = (name: string) => name.split(/\s*(?:,|、|&|＆|\bfeat\.?|\bft\.?|×|\sx\s|\swith\s)\s*/)[0]!.trim();
 
@@ -222,7 +281,7 @@ export function discographyArtists(links: SongLink[], likes: LikedSong[]) {
   for (const like of likes) if (!linkIds.has(like.key)) add(like.a, true, false);
   const index = readIndex();
   return [...byArtist.entries()]
-    .map(([key, v]) => ({ ...v, doneAt: index[key]?.at ?? 0 }))
+    .map(([key, v]) => ({ ...v, doneAt: index[key]?.at ?? 0, releases: index[key]?.releases ?? 0 }))
     .sort((a, b) => b.liked - a.liked || b.records - a.records);
 }
 
@@ -285,6 +344,8 @@ export function applyDiscography(root: string, disco: ArtistDiscography, likes: 
   const file = join(root, '.bitchord-library', 'song-links.json');
   const data = readSongLinks(file);
   const artistKey = mainArtist(disco.artist);
+  const artistKeys = artistAliases(disco.artist);
+  if (disco.ytmName) for (const k of artistAliases(disco.ytmName)) artistKeys.add(k);
   const owner = new Map<string, string>();
   for (const s of data?.songs ?? []) for (const y of s.y ?? []) owner.set(y, s.id);
 
@@ -317,7 +378,7 @@ export function applyDiscography(root: string, disco: ArtistDiscography, likes: 
     const liveRelease = /\b(live|en directo|en vivo|tour|concert|unplugged)\b/i.test(release.title);
     release.tracks.forEach((track, i) => {
       if (!track.videoId) return;
-      if (track.artists.length && !track.artists.some((a) => mainArtist(firstCredit(a)) === artistKey)) return;
+      if (track.artists.length && !track.artists.some((a) => [...artistAliases(firstCredit(a))].some((k) => artistKeys.has(k)))) return;
       let recording = byVideo.get(track.videoId);
       if (!recording) {
         const candidates = new Map<string, Recording>();
