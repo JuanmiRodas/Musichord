@@ -501,7 +501,12 @@ export async function fetchAudioVersion(videoId: string): Promise<Track | null> 
 export async function findArtistPageId(name: string): Promise<string | null> {
   if (!normalizedArtistName(name)) return null;
   const results = await fetchSearch(name);
-  return [...results.top, ...results.artists].find((item) => item.kind === 'artist' && isExactArtistMatch(item.title, name))?.id ?? null;
+  const direct = [...results.top, ...results.artists].find((item) => item.kind === 'artist' && isExactArtistMatch(item.title, name))?.id;
+  if (direct) return direct;
+  const yt = await getMusicClient();
+  const filtered = await yt.music.search(name, { type: 'artist' });
+  const list = (filtered.artists?.contents ?? []) as { name?: string; id?: string }[];
+  return list.find((a) => isExactArtistMatch(a.name ?? '', name))?.id ?? null;
 }
 
 /**
