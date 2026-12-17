@@ -137,6 +137,15 @@ export function artistFolders(lib: Biblioteca): Map<string, string> {
     const key = artistKey(name);
     if (key) out.set(key, rel);
   }
+  // Reversed two-word Latin names ("Suga Shikao" <-> "Shikao Suga") resolve when unambiguous.
+  for (const [, rel] of [...out.entries()]) {
+    const cleanName = nfc(rel.slice(rel.lastIndexOf('/') + 1)).replace(/\s*\(.*?\)\s*/g, ' ').replace(/\s+/g, ' ').trim();
+    if (/^[A-Za-zÀ-ÿ'-]+\s+[A-Za-zÀ-ÿ'-]+$/.test(cleanName)) {
+      const [w1, w2] = cleanName.split(/\s+/);
+      const rev = artistKey(`${w2} ${w1}`);
+      if (rev && !out.has(rev)) out.set(rev, rel);
+    }
+  }
   return out;
 }
 
@@ -175,7 +184,7 @@ function seriesFolderOf(lib: Biblioteca, videoId: string, album?: string | null)
 export function placeFor(lib: Biblioteca, meta: Pick<ImportMeta, 'videoId' | 'title' | 'artists' | 'album' | 'year'>): { folder: string; reason: string } {
   const folders = artistFolders(lib);
   for (const artist of meta.artists) {
-    const hit = folders.get(artistKey(artist));
+    const hit = folders.get(artistKey(artist)) ?? (artist.includes(':') ? folders.get(artistKey(artist.slice(0, artist.indexOf(':')))) : undefined);
     if (hit) return { folder: hit, reason: `${artist} already has a folder` };
   }
   const series = seriesFolderOf(lib, meta.videoId, meta.album);

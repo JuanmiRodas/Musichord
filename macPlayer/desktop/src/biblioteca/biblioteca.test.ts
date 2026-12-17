@@ -138,4 +138,26 @@ describe('importer placeFor', () => {
       'Yuki Kajiura/Kalafina',
     );
   });
+
+  it('resolves reversed two-word artist names and colon collab credits into existing folders', () => {
+    const fakeLib = {
+      root: '/tmp/nonexistent-bib',
+      index: {
+        entries: new Map([
+          ['Suga Shikao/2008 - Funkaholic/01.mp3', {}],
+          ['SawanoHiroyuki[nZk]/2017 - 2V-ALK/01.mp3', {}],
+          ['Otros artistas/JPOP/FLOW/Okuru Kotoba.m4a', {}],
+        ]),
+      },
+    } as never;
+    expect(placeFor(fakeLib, { videoId: 'v3', title: 'Fonoscope', artists: ['Shikao Suga'], album: 'Funkaholic', year: 2008 }).folder).toBe(
+      'Suga Shikao',
+    );
+    expect(placeFor(fakeLib, { videoId: 'v4', title: 'Binary Star', artists: ['SawanoHiroyuki[nZk]:Uru'], album: null, year: 2019 }).folder).toBe(
+      'SawanoHiroyuki[nZk]',
+    );
+    expect(placeFor(fakeLib, { videoId: 'v5', title: 'Sign', artists: ['FLOW'], album: null, year: 2009 }).folder).toBe(
+      'Otros artistas/JPOP/FLOW',
+    );
+  });
 });
