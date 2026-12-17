@@ -17,6 +17,7 @@ import {
   libKey,
   libKeys,
   libTrack,
+  parentOf,
   songTags,
   useLibSettings,
   useLibSongs,
@@ -628,7 +629,7 @@ function Extended({ group, songs, template }: { group: Group; songs: LibSong[]; 
   // The artist's files anywhere in Biblioteca, and this album's own folder.
   const artistSongs = useMemo(() => songs.filter((s) => norm(primaryArtist(s.aa && !/^varios/i.test(s.aa) ? s.aa : (s.a ?? ''))) === artist), [songs, artist]);
   const owned = useMemo(
-    () => artistSongs.filter((s) => (s.l && norm(s.l) === norm(group.title)) || (mappedAlbum.data?.folders ?? []).some((d) => s.p.startsWith(`${d}/`))),
+    () => artistSongs.filter((s) => (s.l && norm(s.l) === norm(group.title)) || (mappedAlbum.data?.folders ?? []).some((d) => parentOf(s.p) === d)),
     [artistSongs, group.title, mappedAlbum.data],
   );
   const byP = useMemo(() => new Map(songs.map((s) => [s.p, s])), [songs]);

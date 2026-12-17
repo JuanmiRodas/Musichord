@@ -168,4 +168,23 @@ describe('artistAlbums', () => {
     expect(dd.tracks[1]?.f).toBe(`${A}/Singles/2014 - Dareka, Umi wo. EP/03 - for Lonely with Abe Mao.m4a`);
     expect(res.issues.filter((i) => i.kind === 'stray')).toEqual([]);
   });
+
+  it('never turns a flat artist root without subfolders into a dir: mega-album', () => {
+    const B = 'Otros artistas/Español/FlatArtist';
+    const files = [
+      file(`${B}/Aralar - FlatArtist - Aralar.m4a`, 'Aralar', 'FlatArtist', 132, 320, 'Aralar', null),
+      file(`${B}/Dilo Sin Hablar - FlatArtist - Cuando No Se.m4a`, 'Dilo Sin Hablar', 'FlatArtist', 180, 320, 'Cuando No Se', null),
+      file(`${B}/Quiero Que Vengas - FlatArtist - Pero No Pasa Nada.m4a`, 'Quiero Que Vengas', 'FlatArtist', 198, 320, 'Pero No Pasa Nada', null),
+    ];
+    const disco = {
+      artist: 'FlatArtist',
+      artistId: null,
+      releases: [
+        { id: 'MPREb_c', title: 'Cuando No Se', subtitle: 'Album • 2022', thumbnail: null, tracks: [track('c1', 'Dilo Sin Hablar', 180)] },
+      ],
+    };
+    const res = artistAlbums('FlatArtist', files, disco);
+    expect(res.albums.some((a) => a.id.startsWith('dir:'))).toBe(false);
+    expect(res.albums.find((a) => a.id === 'MPREb_c')?.tracks[0]?.f).toBe(`${B}/Dilo Sin Hablar - FlatArtist - Cuando No Se.m4a`);
+  });
 });

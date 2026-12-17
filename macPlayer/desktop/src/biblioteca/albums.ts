@@ -224,10 +224,9 @@ export function artistAlbums(
   // Every file of the artist, wherever it is (a series folder too), one group per song.
   const allSongs = songsOf([...mine, ...files.filter((f) => !inArtistDir(f.p) && mainArtist(firstCredit(f.a ?? f.aa ?? '')) === key)]);
 
-  // BitChord Audio: an artist root folder (e.g. Aimer/) that holds subfolders (Singles/, 2023 - Open α Door/)
-  // is a container, not an album folder; stray files sitting directly inside it still join allSongs above.
-  const isContainerRoot = (dir: string) =>
-    artistDirs.has(dir) && [...byFolder.keys()].some((other) => other.startsWith(`${dir}/`));
+  // BitChord Audio: an artist root folder (e.g. Amaia/, Aimer/, Otros artistas/JPOP/Hitomi/)
+  // holds loose files from different releases, never one album; its files still join allSongs above.
+  const isContainerRoot = (dir: string) => artistDirs.has(dir);
 
   // Each folder → the release it is.
   const releases = disco?.releases ?? [];
