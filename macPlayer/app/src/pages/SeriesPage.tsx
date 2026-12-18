@@ -106,14 +106,17 @@ type SeriesReleaseCategory =
   | 'characters'
   | 'movies'
   | 'openings'
-  | 'endings';
+  | 'endings'
+  | 'dubs';
 
 const MOVIE_OST_RE = /(?:\b(?:movie|pel[ií]cula|gekijouban|eiga|the\s+movie|film)\b|劇場版)/i;
+const DUB_DIR_RE = /(?:^|\/)(?:canciones en [^/]+|fandubs?|doblajes?)(\/|$)/i;
 
 /** BitChord Audio: classify a series release into its proper folder category instead of a catch-all "Discografía". */
 export function classifySeriesRelease(r: Pick<Release, 'folder' | 'type'> & { title?: string }): SeriesReleaseCategory {
   const folder = (r.folder ?? '').normalize('NFC').toLowerCase();
   const title = (r.title ?? '').normalize('NFC');
+  if (DUB_DIR_RE.test(folder)) return 'dubs';
   const movieOst = /\/pel[ií]culas(\/|$)|\/movies(\/|$)/.test(folder) || MOVIE_OST_RE.test(folder) || MOVIE_OST_RE.test(title);
   if (/\/openings(\/|$)/.test(folder)) return 'openings';
   if (/\/endings(\/|$)/.test(folder)) return 'endings';

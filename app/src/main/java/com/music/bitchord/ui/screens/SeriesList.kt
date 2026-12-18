@@ -454,6 +454,19 @@ internal object SeriesStrings {
 /** The page searched: the songs (each once) and releases of every tab whose names match. */
 private fun searchRows(view: SeriesView, query: String): List<SRow> {
     val q = fold(query)
+    val qKey = com.music.bitchord.data.catalog.CatalogSearch.key(query)
+    val qLoose = com.music.bitchord.data.catalog.CatalogSearch.loose(qKey)
+    fun matches(text: String): Boolean {
+        if (q.isNotEmpty() && q in fold(text)) return true
+        if (qKey.isEmpty()) return false
+        val k = com.music.bitchord.data.catalog.CatalogSearch.key(text)
+        if (qKey in k) return true
+        if (qLoose != null) {
+            val l = com.music.bitchord.data.catalog.CatalogSearch.loose(k)
+            if (l != null && qLoose in l) return true
+        }
+        return false
+    }
     val seen = HashSet<String>()
     val songs = ArrayList<SRow>()
     val cards = ArrayList<SRow>()
@@ -461,10 +474,10 @@ private fun searchRows(view: SeriesView, query: String): List<SRow> {
         val items = (view.content[section.id] as? UiState.Success)?.data ?: continue
         items.forEachIndexed { i, item ->
             when (item) {
-                is Item.Track -> if (listOfNotNull(item.title, item.titleJp, item.subtitle, item.release?.title, item.slot).any { q in fold(it) } && seen.add(item.key)) {
+                is Item.Track -> if (listOfNotNull(item.title, item.titleJp, item.subtitle, item.release?.title, item.slot).any(::matches) && seen.add(item.key)) {
                     songs += SRow.Song(item, null, "q-${section.id}-$i")
                 }
-                is Item.Album -> if (listOfNotNull(item.title, item.titleJp).any { q in fold(it) } && seen.add(item.id)) {
+                is Item.Album -> if (listOfNotNull(item.title, item.titleJp).any(::matches) && seen.add(item.id)) {
                     cards += card(item, "q-${section.id}-$i", item.subtitle)
                 }
                 else -> Unit
