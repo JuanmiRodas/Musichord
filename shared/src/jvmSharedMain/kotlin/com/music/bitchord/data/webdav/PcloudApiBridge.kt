@@ -361,7 +361,31 @@ object PcloudApiBridge {
 
     // ---- GET / HEAD -----------------------------------------------------------------------
 
+    private class CachedLink(val url: String, val expiresAt: Long)
+
+    private const val FILE_LINK_TTL_MS = 20 * 60_000L
+    private const val MAX_FILE_LINKS = 500
+    private val fileLinks = java.util.concurrent.ConcurrentHashMap<String, CachedLink>()
+
+    private fun fetchDirect(chain: Interceptor.Chain, request: Request, directUrl: String): Response {
+        val direct = Request.Builder().url(directUrl).method(request.method, null).apply {
+            request.header("Range")?.let { header("Range", it) }
+            request.header("If-Range")?.let { header("If-Range", it) }
+        }.build()
+        return chain.proceed(direct)
+    }
+
     private fun download(chain: Interceptor.Chain, request: Request, api: String, auth: String, path: String, bearer: String? = null): Response? {
+        val cacheKey = "$api|$path"
+        val now = System.currentTimeMillis()
+        fileLinks[cacheKey]?.takeIf { now < it.expiresAt }?.let { cached ->
+            val real = runCatching { fetchDirect(chain, request, cached.url) }.getOrNull()
+            if (real != null && real.code != 401 && real.code != 403 && real.code != 404 && real.code != 410) {
+                return real.newBuilder().request(request).build()
+            }
+            real?.close()
+            fileLinks.remove(cacheKey, cached)
+        }
         for (p in forms(path)) {
             val result = call(chain, "https://$api/getfilelink?" + authParam(auth, bearer) + "&forcedownload=1&path=" + enc(p)) ?: continue
             checkToken(result)
@@ -372,11 +396,10 @@ object PcloudApiBridge {
             val hosts = result["hosts"]?.jsonArray?.mapNotNull { it.jsonPrimitive.content } ?: continue
             val filePath = result["path"]?.jsonPrimitive?.content ?: continue
             val host = hosts.firstOrNull() ?: continue
-            val direct = Request.Builder().url("https://$host$filePath").method(request.method, null).apply {
-                request.header("Range")?.let { header("Range", it) }
-                request.header("If-Range")?.let { header("If-Range", it) }
-            }.build()
-            val real = chain.proceed(direct)
+            val directUrl = "https://$host$filePath"
+            if (fileLinks.size >= MAX_FILE_LINKS) fileLinks.clear()
+            fileLinks[cacheKey] = CachedLink(directUrl, System.currentTimeMillis() + FILE_LINK_TTL_MS)
+            val real = fetchDirect(chain, request, directUrl)
             // Handed back as the answer to the original address, so caches and the player
             // keep keying it by the WebDAV URL they asked for.
             return real.newBuilder().request(request).build()

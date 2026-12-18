@@ -78,12 +78,13 @@ object DnaPeople {
     /** A song of your library the person is credited on, with their roles there. */
     data class LibrarySong(val dna: SongDna.Dna, val roles: List<String>)
 
-    // BitChord Audio: kept compressed (see PackedMap): a few hundred KB each as objects.
+    // BitChord Audio: kept compressed in SQLite (see PackedMap): zero per-entry RAM for 130 MB file.
     private val cache = PackedMap<Person, Unit>(
         encode = { toJson(it) },
         decode = { fromJson(it) },
         slim = { },
         freshUntil = { p -> p.fetchedAt + if (p.failed.isNotEmpty()) retryAfter(p.tries) else FRESH_MS },
+        keepMetaInMemory = false,
     )
     private val inFlight = ConcurrentHashMap<String, Deferred<Person>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -95,6 +96,7 @@ object DnaPeople {
 
     fun init(context: Context) {
         file = File(context.filesDir, FILE)
+        cache.attachDisk(context, "song_dna_people.db")
     }
 
     // BitChord Audio: read from disk the first time something asks (the song's DNA page, the
@@ -107,24 +109,29 @@ object DnaPeople {
     private val loaded: Boolean get() = loading?.isCompleted == true
 
     fun load() {
-        // BitChord Audio: read person by person, never the whole file as one text.
-        val f = file?.takeIf { it.isFile } ?: return
+        val f = file
         val before = com.music.bitchord.data.StreamJson.usedMb()
-        if (!com.music.bitchord.data.StreamJson.readEntries(f, "people", { k, o -> cache.putJson(k, o) })) return
+        val ok = cache.importIfNeeded(f) { onEntry ->
+            val src = f?.takeIf { it.isFile } ?: return@importIfNeeded false
+            com.music.bitchord.data.StreamJson.readEntries(src, "people", onEntry)
+        }
+        if (!ok) return
         _changes.value++
-        com.music.bitchord.data.TrackLog.d("DnaPeople", "song dna: ${cache.size} people known · file ${f.length() / 1024} KB · memory ${before} → ${com.music.bitchord.data.StreamJson.usedMb()} MB")
+        val kb = f?.takeIf { it.isFile }?.length()?.div(1024) ?: 0L
+        com.music.bitchord.data.TrackLog.d("DnaPeople", "song dna: ${cache.size} people known · file $kb KB · memory $before → ${com.music.bitchord.data.StreamJson.usedMb()} MB")
     }
 
     private fun scheduleSave() {
         if (saveJob?.isActive == true || !loaded) return
         saveJob = scope.launch {
-            delay(15_000)
+            delay(60_000)
             runCatching {
                 val f = file ?: return@runCatching
                 com.music.bitchord.data.StreamJson.writeEntries(
                     f, JSONObject(), "people",
                     cache.jsonEntries(),
                 )
+                cache.recordFileStamp(f)
             }
         }
     }

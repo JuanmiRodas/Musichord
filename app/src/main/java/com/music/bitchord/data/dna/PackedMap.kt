@@ -1,19 +1,26 @@
 package com.music.bitchord.data.dna
 
+import android.content.Context
+import android.database.sqlite.SQLiteDatabase
+import android.database.sqlite.SQLiteOpenHelper
 import org.json.JSONObject
 import java.io.ByteArrayOutputStream
+import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 
 /**
- * BitChord Audio: entries kept in memory as their JSON, compressed, and read back one at a
- * time when asked for, the last few kept whole. Song DNA held every song and every person
- * as objects — about 300 of the 512 MB Android gives the app — and the rest of the app ran
- * out (pages lagging, then a crash). Compressed, the same knowledge takes a few tens of MB.
+ * BitChord Audio: entries kept compressed in a WAL-mode SQLite database (when [attachDisk] is
+ * called) and decoded one at a time on demand, with a small in-memory LRU of recently opened
+ * values. Previously all compressed blobs lived in Java heap (~220 MB across Song DNA, People,
+ * Song Family and Remote Tags), pushing the app against its 512 MB limit and causing OOM crashes.
  *
- * Each entry also keeps a small [slim] form for scans over everything (who worked on
- * what), and the time it stops being fresh, so the night's fill needn't open each one.
+ * When [keepMetaInMemory] is true, only the small [slim] summary and [freshUntil] timestamp are
+ * kept in RAM (never the compressed JSON blobs). When false (e.g. [DnaPeople], which never scans
+ * slims), zero per-entry metadata is kept in RAM at all.
+ *
+ * Without [attachDisk] (e.g. JVM unit tests), falls back transparently to in-memory storage.
  */
 internal class PackedMap<T : Any, S : Any>(
     private val encode: (T) -> JSONObject,
@@ -21,53 +28,310 @@ internal class PackedMap<T : Any, S : Any>(
     private val slim: (T) -> S,
     private val freshUntil: (T) -> Long,
     private val recent: Int = 48,
+    private val keepMetaInMemory: Boolean = true,
+    private val slimEncode: ((S) -> String)? = null,
+    private val slimDecode: ((String) -> S)? = null,
 ) {
-    private class Entry<S>(val blob: ByteArray, val slim: S, val until: Long)
+    private class RamEntry<S>(val blob: ByteArray, val slim: S, val until: Long)
+    private class Meta<S>(val slim: S, val until: Long)
 
-    private val map = ConcurrentHashMap<String, Entry<S>>()
+    private val ramMap = ConcurrentHashMap<String, RamEntry<S>>()
+    private val metaMap = ConcurrentHashMap<String, Meta<S>>()
     private val lru = object : LinkedHashMap<String, T>(recent * 2, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, T>?): Boolean = size > recent
     }
 
-    val size: Int get() = map.size
+    @Volatile private var helper: Helper? = null
+    @Volatile private var cachedDbCount: Int = -1
+
+    private class Helper(context: Context, dbName: String) : SQLiteOpenHelper(context, dbName, null, 1) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.enableWriteAheadLogging()
+        }
+
+        override fun onCreate(db: SQLiteDatabase) {
+            db.execSQL("CREATE TABLE entries (k TEXT PRIMARY KEY, blob BLOB NOT NULL, until INTEGER NOT NULL, slim TEXT) WITHOUT ROWID")
+            db.execSQL("CREATE TABLE meta (k TEXT PRIMARY KEY, v TEXT NOT NULL) WITHOUT ROWID")
+        }
+
+        override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            db.execSQL("DROP TABLE IF EXISTS entries")
+            db.execSQL("DROP TABLE IF EXISTS meta")
+            onCreate(db)
+        }
+    }
+
+    private fun db(): SQLiteDatabase? = runCatching { helper?.writableDatabase }.getOrNull()
+
+    /** Attaches a WAL-mode SQLite file so blobs live on disk rather than Java heap. */
+    fun attachDisk(context: Context, dbName: String) {
+        if (helper == null) helper = Helper(context.applicationContext, dbName)
+    }
+
+    fun getMeta(key: String): String? = runCatching {
+        db()?.rawQuery("SELECT v FROM meta WHERE k = ? LIMIT 1", arrayOf(key))?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    fun putMeta(key: String, value: String) {
+        runCatching {
+            val db = db() ?: return@runCatching
+            db.compileStatement("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)").use { st ->
+                st.bindString(1, key)
+                st.bindString(2, value)
+                st.executeInsert()
+            }
+        }
+    }
+
+    private fun fileStamp(file: File): String = "${file.length()}|${file.lastModified()}"
+
+    /** Records [file]'s current stamp after saving JSON so the next launch skips re-importing it. */
+    fun recordFileStamp(file: File) {
+        if (helper == null || !file.isFile) return
+        putMeta("stamp", fileStamp(file))
+    }
+
+    /**
+     * Ensures the SQLite store is up to date with [file].
+     * - If SQLite already holds this exact version of [file], skips parsing the JSON altogether
+     *   (loading only lightweight [slim] metadata if [keepMetaInMemory] is true).
+     * - Otherwise streams [file] into SQLite in one transaction without retaining blobs in RAM.
+     */
+    fun importIfNeeded(
+        file: File?,
+        reader: (onEntry: (String, JSONObject) -> Unit) -> Boolean,
+    ): Boolean {
+        val db = db()
+        if (db == null) {
+            if (file == null || !file.isFile) return false
+            return reader { k, o -> putJson(k, o) }
+        }
+        val stamp = file?.takeIf { it.isFile }?.let(::fileStamp)
+        val savedStamp = getMeta("stamp")
+        val existingCount = dbCount(db)
+        if ((stamp == null && existingCount > 0) || (stamp != null && stamp == savedStamp && existingCount > 0)) {
+            if (keepMetaInMemory && metaMap.isEmpty() && slimDecode != null) {
+                loadMetaFromDb(db)
+            }
+            return true
+        }
+        if (file == null || !file.isFile) return existingCount > 0
+        var n = 0
+        var ok = false
+        db.beginTransaction()
+        try {
+            val st = db.compileStatement("INSERT OR REPLACE INTO entries (k, blob, until, slim) VALUES (?, ?, ?, ?)")
+            try {
+                ok = reader { k, o ->
+                    val value = decode(o)
+                    val s = slim(value)
+                    val until = freshUntil(value)
+                    val blob = deflate(o.toString())
+                    st.bindString(1, k)
+                    st.bindBlob(2, blob)
+                    st.bindLong(3, until)
+                    val encodedSlim = slimEncode?.invoke(s)
+                    if (encodedSlim != null) st.bindString(4, encodedSlim) else st.bindNull(4)
+                    st.executeInsert()
+                    st.clearBindings()
+                    if (keepMetaInMemory) metaMap[k] = Meta(s, until)
+                    n++
+                }
+            } finally {
+                st.close()
+            }
+            if (ok) {
+                db.compileStatement("INSERT OR REPLACE INTO meta (k, v) VALUES (?, ?)").use { m ->
+                    m.bindString(1, "stamp")
+                    m.bindString(2, stamp!!)
+                    m.executeInsert()
+                }
+                db.setTransactionSuccessful()
+            }
+        } finally {
+            runCatching { db.endTransaction() }
+        }
+        if (ok) {
+            synchronized(lru) { lru.clear() }
+            cachedDbCount = dbCount(db)
+        }
+        return ok
+    }
+
+    private fun loadMetaFromDb(db: SQLiteDatabase) {
+        val dec = slimDecode ?: return
+        runCatching {
+            db.rawQuery("SELECT k, until, slim FROM entries", null).use { c ->
+                while (c.moveToNext()) {
+                    val k = c.getString(0)
+                    val until = c.getLong(1)
+                    val slimStr = if (c.isNull(2)) null else c.getString(2)
+                    if (slimStr != null) {
+                        runCatching { dec(slimStr) }.getOrNull()?.let { s ->
+                            metaMap[k] = Meta(s, until)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun dbCount(db: SQLiteDatabase): Int = runCatching {
+        db.rawQuery("SELECT COUNT(*) FROM entries", null).use { c ->
+            if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }.getOrDefault(0).also { cachedDbCount = it }
+
+    val size: Int
+        get() {
+            if (helper == null) return ramMap.size
+            if (keepMetaInMemory) return metaMap.size
+            val c = cachedDbCount
+            if (c >= 0) return c
+            return db()?.let(::dbCount) ?: 0
+        }
 
     operator fun get(key: String): T? {
         synchronized(lru) { lru[key]?.let { return it } }
-        val e = map[key] ?: return null
-        val v = runCatching { decode(JSONObject(inflate(e.blob))) }.getOrNull() ?: return null
+        val blob = if (helper != null) {
+            runCatching {
+                db()?.rawQuery("SELECT blob FROM entries WHERE k = ? LIMIT 1", arrayOf(key))?.use { c ->
+                    if (c.moveToFirst()) c.getBlob(0) else null
+                }
+            }.getOrNull()
+        } else {
+            ramMap[key]?.blob
+        } ?: return null
+        val v = runCatching { decode(JSONObject(inflate(blob))) }.getOrNull() ?: return null
         synchronized(lru) { lru[key] = v }
         return v
     }
 
     operator fun set(key: String, value: T) {
-        map[key] = Entry(deflate(encode(value).toString()), slim(value), freshUntil(value))
+        val s = slim(value)
+        val until = freshUntil(value)
+        val blob = deflate(encode(value).toString())
+        val db = db()
+        if (db != null) {
+            runCatching {
+                db.compileStatement("INSERT OR REPLACE INTO entries (k, blob, until, slim) VALUES (?, ?, ?, ?)").use { st ->
+                    st.bindString(1, key)
+                    st.bindBlob(2, blob)
+                    st.bindLong(3, until)
+                    val encodedSlim = slimEncode?.invoke(s)
+                    if (encodedSlim != null) st.bindString(4, encodedSlim) else st.bindNull(4)
+                    st.executeInsert()
+                }
+            }
+            if (keepMetaInMemory) {
+                metaMap[key] = Meta(s, until)
+            } else {
+                cachedDbCount = -1
+            }
+        } else {
+            ramMap[key] = RamEntry(blob, s, until)
+        }
         synchronized(lru) { lru[key] = value }
     }
 
-    /** Read from the file: kept compressed, not as an object. */
+    /** Read from a JSON entry: written to SQLite when attached, else kept compressed in RAM. */
     fun putJson(key: String, json: JSONObject) {
         val value = decode(json)
-        map[key] = Entry(deflate(json.toString()), slim(value), freshUntil(value))
+        val s = slim(value)
+        val until = freshUntil(value)
+        val blob = deflate(json.toString())
+        val db = db()
+        if (db != null) {
+            runCatching {
+                db.compileStatement("INSERT OR REPLACE INTO entries (k, blob, until, slim) VALUES (?, ?, ?, ?)").use { st ->
+                    st.bindString(1, key)
+                    st.bindBlob(2, blob)
+                    st.bindLong(3, until)
+                    val encodedSlim = slimEncode?.invoke(s)
+                    if (encodedSlim != null) st.bindString(4, encodedSlim) else st.bindNull(4)
+                    st.executeInsert()
+                }
+            }
+            if (keepMetaInMemory) metaMap[key] = Meta(s, until) else cachedDbCount = -1
+        } else {
+            ramMap[key] = RamEntry(blob, s, until)
+        }
         synchronized(lru) { lru.remove(key) }
     }
 
     /** When [key]'s entry stops being fresh (0: unknown). */
-    fun freshUntil(key: String): Long = map[key]?.until ?: 0L
+    fun freshUntil(key: String): Long {
+        if (helper == null) return ramMap[key]?.until ?: 0L
+        if (keepMetaInMemory) return metaMap[key]?.until ?: 0L
+        return runCatching {
+            db()?.rawQuery("SELECT until FROM entries WHERE k = ? LIMIT 1", arrayOf(key))?.use { c ->
+                if (c.moveToFirst()) c.getLong(0) else 0L
+            } ?: 0L
+        }.getOrDefault(0L)
+    }
 
     /** [key]'s slim form, without opening the entry. */
-    fun slimOf(key: String): S? = map[key]?.slim
+    fun slimOf(key: String): S? {
+        if (helper == null) return ramMap[key]?.slim
+        if (keepMetaInMemory) return metaMap[key]?.slim
+        val dec = slimDecode ?: return null
+        return runCatching {
+            db()?.rawQuery("SELECT slim FROM entries WHERE k = ? LIMIT 1", arrayOf(key))?.use { c ->
+                if (c.moveToFirst() && !c.isNull(0)) dec(c.getString(0)) else null
+            }
+        }.getOrNull()
+    }
 
-    fun containsKey(key: String): Boolean = map.containsKey(key)
+    fun containsKey(key: String): Boolean {
+        if (helper == null) return ramMap.containsKey(key)
+        if (keepMetaInMemory) return metaMap.containsKey(key)
+        return runCatching {
+            db()?.rawQuery("SELECT 1 FROM entries WHERE k = ? LIMIT 1", arrayOf(key))?.use { it.moveToFirst() } == true
+        }.getOrDefault(false)
+    }
 
     /** Every entry's key and slim form (a copy). */
-    fun slimEntries(): List<Pair<String, S>> = map.entries.map { (k, e) -> k to e.slim }
+    fun slimEntries(): List<Pair<String, S>> =
+        if (helper == null) ramMap.entries.map { (k, e) -> k to e.slim }
+        else metaMap.entries.map { (k, m) -> k to m.slim }
 
     /** The slim form of every entry (a copy). */
-    fun slims(): List<S> = map.values.map { it.slim }
+    fun slims(): List<S> =
+        if (helper == null) ramMap.values.map { it.slim }
+        else metaMap.values.map { it.slim }
 
-    /** Every entry as JSON, one at a time (for writing the file). */
-    fun jsonEntries(): Sequence<Pair<String, JSONObject>> =
-        map.entries.asSequence().mapNotNull { (k, e) -> runCatching { k to JSONObject(inflate(e.blob)) }.getOrNull() }
+    /** Every entry as JSON, streamed page by page from SQLite (for writing backup JSON). */
+    fun jsonEntries(): Sequence<Pair<String, JSONObject>> {
+        val db = db() ?: return ramMap.entries.asSequence()
+            .mapNotNull { (k, e) -> runCatching { k to JSONObject(inflate(e.blob)) }.getOrNull() }
+        return sequence {
+            var lastKey: String? = null
+            while (true) {
+                val page = ArrayList<Pair<String, ByteArray>>(200)
+                val sql = if (lastKey == null) {
+                    "SELECT k, blob FROM entries ORDER BY k LIMIT 200"
+                } else {
+                    "SELECT k, blob FROM entries WHERE k > ? ORDER BY k LIMIT 200"
+                }
+                val args = if (lastKey == null) null else arrayOf(lastKey)
+                runCatching {
+                    db.rawQuery(sql, args).use { c ->
+                        while (c.moveToNext()) page += c.getString(0) to c.getBlob(1)
+                    }
+                }
+                if (page.isEmpty()) break
+                for ((k, blob) in page) {
+                    lastKey = k
+                    val obj = runCatching { JSONObject(inflate(blob)) }.getOrNull() ?: continue
+                    yield(k to obj)
+                }
+                if (page.size < 200) break
+            }
+        }
+    }
 
     private fun deflate(s: String): ByteArray {
         val input = s.toByteArray(Charsets.UTF_8)

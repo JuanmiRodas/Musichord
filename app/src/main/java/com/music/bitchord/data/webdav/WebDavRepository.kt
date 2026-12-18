@@ -145,7 +145,8 @@ object WebDavRepository {
             // saved listing it waits for the night hours, with the app left alone; only a first
             // listing runs straight away.
             val last = startPrefs?.getLong("listed_at", 0L) ?: 0L
-            if (last == 0L) runCatching { getSongs() } else com.music.bitchord.data.sources.SourceMap.fill()
+            if (last == 0L) runCatching { getSongs() }
+            else if (com.music.bitchord.data.BackgroundHours.now()) com.music.bitchord.data.sources.SourceMap.fill()
             while (true) {
                 com.music.bitchord.data.BackgroundHours.await()
                 val listed = startPrefs?.getLong("listed_at", 0L) ?: 0L

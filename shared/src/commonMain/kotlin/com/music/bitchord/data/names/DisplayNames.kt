@@ -53,12 +53,14 @@ object DisplayNames {
             val inner = n.trim('(', ')', '[', ']', '（', '）', '【', '】', ' ', '-')
             latinCore = latinCore.replace(Regex("\\s*[(\\[（【]?\\s*" + Regex.escape(inner) + "\\s*[)\\]）】]?", RegexOption.IGNORE_CASE), " ")
         }
-        core = core.replace(Regex("\\s+"), " ").trim()
-        latinCore = latinCore.replace(Regex("\\s+"), " ").trim().ifBlank { l.text }
+        core = core.replace(WS, " ").trim()
+        latinCore = latinCore.replace(WS, " ").trim().ifBlank { l.text }
         if (core.isBlank()) core = original
         val suffix = if (notes.isEmpty()) "" else " " + notes.joinToString(" ")
         return "$latinCore ($core)$suffix"
     }
+
+    private val WS = Regex("\\s+")
 
     /** A version note in brackets, or after a dash: "(LIVE)", "[TV size]", "- Live". */
     private val NOTE = Regex(

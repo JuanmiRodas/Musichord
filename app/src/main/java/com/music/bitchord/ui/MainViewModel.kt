@@ -1104,17 +1104,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             com.music.bitchord.data.LikedMusicCache.likedIds,
         ) { library, overrides, links, localLiked, cachedLiked ->
             // BitChord Audio: the whole saved Liked Music, not only its first page.
-            val liked = cachedLiked.associateWith { LikeStatus.LIKE } +
-                (library as? UiState.Success)?.data?.likedSongs
-                ?.associate { it.videoId to LikeStatus.LIKE }
-                .orEmpty()
-            val known = liked + overrides
+            val libLiked = (library as? UiState.Success)?.data?.likedSongs
+            val known = HashMap<String, LikeStatus>((cachedLiked.size + (libLiked?.size ?: 0) + overrides.size) * 2)
+            for (id in cachedLiked) known[id] = LikeStatus.LIKE
+            if (libLiked != null) {
+                for (s in libLiked) known[s.videoId] = LikeStatus.LIKE
+            }
+            known.putAll(overrides)
             // BitChord Audio: your file shows the heart of the YouTube song it
             // plays for, and songs only you have show their own.
             // (BitChord Audio: or the song liked only here it is linked to.)
-            val viaLinks = links.mapNotNull { (file, yt) -> (known[yt] ?: LikeStatus.LIKE.takeIf { yt in localLiked })?.let { file to it } }.toMap()
-            viaLinks + localLiked.keys.associateWith { LikeStatus.LIKE } + known
-        }.stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
+            val out = HashMap<String, LikeStatus>((known.size + links.size + localLiked.size) * 2)
+            for ((file, yt) in links) {
+                val status = known[yt] ?: if (yt in localLiked) LikeStatus.LIKE else null
+                if (status != null) out[file] = status
+            }
+            for (id in localLiked.keys) out[id] = LikeStatus.LIKE
+            out.putAll(known)
+            out as Map<String, LikeStatus>
+        }.flowOn(Dispatchers.Default)
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyMap())
 
     fun likeStatusOf(videoId: String): LikeStatus =
         likeStatuses.value[videoId] ?: LikeStatus.INDIFFERENT
@@ -2512,12 +2521,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         else -> null
                     }
                 }
+                if (songs.isEmpty()) return@collectLatest
                 val statuses = likeStatuses.value
-                for (song in songs) {
+                val batch = HashMap<String, String>()
+                for ((i, song) in songs.withIndex()) {
+                    if (i % 10 == 9) kotlinx.coroutines.yield()
                     if (statuses[song.videoId] != null) continue
                     val liked = runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull() ?: continue
-                    if (liked.videoId != song.videoId) com.music.bitchord.data.LocalLikes.alias(song.videoId, liked.videoId)
+                    if (liked.videoId != song.videoId) batch[song.videoId] = liked.videoId
                 }
+                if (batch.isNotEmpty()) com.music.bitchord.data.LocalLikes.aliasAll(batch)
             }
         }
         // BitChord Audio: an album or playlist page's songs that are a liked song — the same
@@ -2527,19 +2540,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val done = HashSet<String>()
             _detailStack.collectLatest { stack ->
                 val page = stack.lastOrNull() ?: return@collectLatest
+                if (page.browseId in com.music.bitchord.data.LikedMusicCache.IDS) return@collectLatest
                 val songs = (page.songs as? UiState.Success)?.data.orEmpty()
                 if (songs.isEmpty() || !done.add(page.browseId + "#" + songs.size)) return@collectLatest
                 val statuses = likeStatuses.value
-                var linked = 0
-                for (song in songs) {
+                val batch = HashMap<String, String>()
+                for ((i, song) in songs.withIndex()) {
+                    if (i % 10 == 9) kotlinx.coroutines.yield()
                     if (statuses[song.videoId] != null) continue
                     val liked = runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull() ?: continue
-                    if (liked.videoId != song.videoId) {
-                        com.music.bitchord.data.LocalLikes.alias(song.videoId, liked.videoId)
-                        linked++
-                    }
+                    if (liked.videoId != song.videoId) batch[song.videoId] = liked.videoId
                 }
-                if (linked > 0) com.music.bitchord.data.TrackLog.d("BitChord", "hearts: $linked song(s) of '${page.title}' are liked songs from another release")
+                if (batch.isNotEmpty()) {
+                    com.music.bitchord.data.LocalLikes.aliasAll(batch)
+                    com.music.bitchord.data.TrackLog.d("BitChord", "hearts: ${batch.size} song(s) of '${page.title}' are liked songs from another release")
+                }
             }
         }
         // BitChord Audio: the library's songs, for "the rest of the album from this source".

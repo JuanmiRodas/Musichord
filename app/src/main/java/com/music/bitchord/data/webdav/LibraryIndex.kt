@@ -60,6 +60,11 @@ object LibraryIndex {
     }
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, VERSION) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.enableWriteAheadLogging()
+        }
+
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE songs (id TEXT PRIMARY KEY, pos INTEGER, title TEXT, artist TEXT, album TEXT, " +

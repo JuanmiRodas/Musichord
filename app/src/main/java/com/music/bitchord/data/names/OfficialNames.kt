@@ -116,8 +116,10 @@ object OfficialNames {
 
     // ---- keys ------------------------------------------------------------------------
 
+    private val WS = Regex("\\s+")
+
     fun norm(s: String): String =
-        Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace(Regex("\\s+"), " ").trim()
+        Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT).replace(WS, " ").trim()
 
     private fun key(kind: Kind, original: String, artist: String?): String = when (kind) {
         Kind.ARTIST -> "a|" + norm(original)
@@ -228,6 +230,7 @@ object OfficialNames {
         if (worker?.isActive != true) {
             worker = scope.launch {
                 for (song in queue) {
+                    com.music.bitchord.data.BackgroundHours.await()
                     runCatching { fill(song) }.onFailure { TrackLog.w(TAG, "names: '${song.title}' failed: ${it.message}") }
                 }
             }

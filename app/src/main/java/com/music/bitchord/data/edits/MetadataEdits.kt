@@ -106,9 +106,13 @@ object MetadataEdits {
                     .getOrNull()?.let { read(it, replace = false) }
             }
             _version.value++
-            com.music.bitchord.ui.components.ShownSongs.bump()
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                com.music.bitchord.ui.components.ShownSongs.bump()
+            }
         }
     }
+
+    private val ARTIST_SPLIT = Regex("""\s*(?:,|&|/|;|\bfeat\.?|\bft\.?|、)\s*""", RegexOption.IGNORE_CASE)
 
     private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
@@ -116,7 +120,7 @@ object MetadataEdits {
     private fun keyOf(title: String, artist: String): String? {
         val t = norm(title)
         if (t.isEmpty()) return null
-        val a = norm(artist.split(Regex("""\s*(?:,|&|/|;|\bfeat\.?|\bft\.?|、)\s*""", RegexOption.IGNORE_CASE)).firstOrNull().orEmpty())
+        val a = norm(artist.split(ARTIST_SPLIT).firstOrNull().orEmpty())
         return "k:$t|$a"
     }
 

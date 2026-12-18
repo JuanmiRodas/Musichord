@@ -179,7 +179,7 @@ object SongDna {
 
     fun keyOf(song: Song): String = OwnFileMatcher.key(bareTitle(song.title)) + "|" + OwnFileMatcher.key(firstArtist(song.artist))
 
-    // BitChord Audio: kept compressed (see PackedMap); all() gives each song's credits only.
+    // BitChord Audio: kept compressed in SQLite (see PackedMap); all() gives each song's credits only.
     private val cache = PackedMap<Dna, Dna>(
         encode = { toJson(it) },
         decode = { fromJson(it) },
@@ -196,6 +196,8 @@ object SongDna {
                 else -> FRESH_MS
             }
         },
+        slimEncode = { toJson(it).toString() },
+        slimDecode = { fromJson(JSONObject(it)) },
     )
     private val inFlight = ConcurrentHashMap<String, Deferred<Dna>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -215,6 +217,7 @@ object SongDna {
     fun init(context: Context) {
         appContext = context.applicationContext
         file = File(context.filesDir, FILE)
+        cache.attachDisk(context, "song_dna.db")
         DnaKeys.init(context)
         DnaPeople.init(context)
         DnaJapan.init(context)
@@ -231,19 +234,22 @@ object SongDna {
 
     /** Read again (after a restore from pCloud). */
     fun load() {
-        // BitChord Audio: read song by song, never the whole file as one text.
-        val f = file?.takeIf { it.isFile } ?: return
+        val f = file
         val before = com.music.bitchord.data.StreamJson.usedMb()
-        val ok = com.music.bitchord.data.StreamJson.readEntries(f, "songs", { k, o -> cache.putJson(k, o) })
+        val ok = cache.importIfNeeded(f) { onEntry ->
+            val src = f?.takeIf { it.isFile } ?: return@importIfNeeded false
+            com.music.bitchord.data.StreamJson.readEntries(src, "songs", onEntry)
+        }
         if (!ok) return
         _changes.value++
-        TrackLog.d(TAG, "song dna: ${cache.size} songs known · file ${f.length() / 1024} KB · memory ${before} → ${com.music.bitchord.data.StreamJson.usedMb()} MB")
+        val kb = f?.takeIf { it.isFile }?.length()?.div(1024) ?: 0L
+        TrackLog.d(TAG, "song dna: ${cache.size} songs known · file $kb KB · memory $before → ${com.music.bitchord.data.StreamJson.usedMb()} MB")
     }
 
     private fun scheduleSave() {
         if (saveJob?.isActive == true || !loaded) return
         saveJob = scope.launch {
-            delay(15_000)
+            delay(45_000)
             // Song by song: never all of them as one text in memory.
             runCatching {
                 val f = file ?: return@runCatching
@@ -251,6 +257,7 @@ object SongDna {
                     f, JSONObject().put("version", VERSION), "songs",
                     cache.jsonEntries(),
                 )
+                cache.recordFileStamp(f)
             }.onFailure { TrackLog.w(TAG, "song dna: could not save: ${it.message}") }
         }
     }

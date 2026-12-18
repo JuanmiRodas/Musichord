@@ -35,12 +35,14 @@ object AlbumAppearances {
             }
     }.getOrNull() ?: song.albumId
 
+    private val ARTIST_SPLIT = Regex("""\s*(?:,|&|/|;|\bfeat\.?|\bft\.?|、)\s*""", RegexOption.IGNORE_CASE)
+
     private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
     fun keyOf(title: String, artist: String): String? {
         val t = norm(title)
         if (t.isEmpty()) return null
-        val a = norm(artist.split(Regex("""\s*(?:,|&|/|;|\bfeat\.?|\bft\.?|、)\s*""", RegexOption.IGNORE_CASE)).firstOrNull().orEmpty())
+        val a = norm(artist.split(ARTIST_SPLIT).firstOrNull().orEmpty())
         return "$t|$a"
     }
 
@@ -54,6 +56,8 @@ object AlbumAppearances {
         val likedById: Map<String, Song>,
         val whole: Boolean,
     )
+
+    private val EMPTY_INDEX = Index(emptyList(), "", emptyMap(), emptyMap(), emptyMap(), false)
 
     private fun seconds(s: Song): Int? = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
         ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
@@ -82,17 +86,17 @@ object AlbumAppearances {
         val library = WebDavRepository.version()
         index?.takeIf { it.liked === liked && it.library == library && it.whole }?.let { return it }
         // BitChord Audio: on the main thread (every star on screen asks) the index is never
-        // built there: the last one (or one of your likes alone) answers while the whole one
+        // built there: the last one (or empty while starting) answers while the whole one
         // is built aside.
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             if (!building) {
                 building = true
-                Thread {
+                Thread({
                     try { build(LikedMusicCache.likedSongs.value, WebDavRepository.version(), whole = true) } finally { building = false }
                     version.value++
-                }.start()
+                }, "album-appearances-index").start()
             }
-            return index ?: build(liked, library, whole = false)
+            return index ?: EMPTY_INDEX
         }
         return build(liked, library, whole = true)
     }

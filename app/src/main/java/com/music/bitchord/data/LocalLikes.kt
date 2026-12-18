@@ -266,6 +266,7 @@ object LocalLikes {
         if (filling) return
         filling = true
         try {
+            BackgroundHours.await()
             // Twice-liked songs first: one like each.
             runCatching { dedupe() }
             // The cover search knows more places now: the "not found" marks of before are forgotten once.
@@ -306,6 +307,7 @@ object LocalLikes {
                     .firstOrNull { it.videoId.removePrefix("webdav:").substringBeforeLast('/') == folder.removePrefix("webdav:") && !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
             }.getOrNull()
             for ((id, s) in _liked.value) {
+                if (!BackgroundHours.now()) BackgroundHours.await()
                 if (!s.thumbnailUrl.isNullOrBlank() && !s.durationText.isNullOrBlank()) continue
                 // BitChord Audio: a cover already there is kept as it is — nothing is searched;
                 // only a missing length is taken from your own file.
@@ -417,10 +419,28 @@ object LocalLikes {
      */
     fun dedupe() {
         val all = (LikedMusicCache.likedSongs.value + _liked.value.values).distinctBy { it.videoId }
+        val byKey = HashMap<String, MutableList<Song>>(all.size * 2)
+        for (song in all) {
+            for (k in runCatching { OwnFileMatcher.allKeys(song.title) }.getOrDefault(emptySet())) {
+                if (k.removePrefix("~").length >= 3) byKey.getOrPut(k) { ArrayList(2) }.add(song)
+            }
+        }
         val gone = HashSet<String>()
         for (s in all) {
             if (s.videoId in gone || isYouTubeId(s.videoId) || s.videoId !in _liked.value) continue
-            val twin = all.firstOrNull { it.videoId != s.videoId && it.videoId !in gone && sameSong(s, it) } ?: continue
+            val ka = runCatching { OwnFileMatcher.allKeys(s.title.replace(NOTE, "")) }.getOrDefault(emptySet())
+                .filter { it.removePrefix("~").length >= 3 }
+            var twin: Song? = null
+            outer@ for (k in ka) {
+                val bucket = byKey[k] ?: continue
+                for (cand in bucket) {
+                    if (cand.videoId != s.videoId && cand.videoId !in gone && sameSong(s, cand)) {
+                        twin = cand
+                        break@outer
+                    }
+                }
+            }
+            if (twin == null) continue
             val loser = if (rank(twin) >= rank(s)) s else twin
             if (isYouTubeId(loser.videoId) || loser.videoId !in _liked.value) continue
             gone += loser.videoId

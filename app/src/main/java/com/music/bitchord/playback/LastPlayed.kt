@@ -146,7 +146,7 @@ object LastPlayed {
     /** What was playing and where, kept apart from the queue snapshots — see [resume]. */
     class Resume(val song: Song, val entryId: String?, val positionMs: Long)
 
-    /** The song now playing: written once per track (a few hundred bytes), synchronously. */
+    /** The song now playing: written once per track (a few hundred bytes) asynchronously. */
     fun saveResumeSong(song: Song, entryId: String?) {
         if (!this::prefs.isInitialized) return
         noteHeard(song.videoId)
@@ -154,7 +154,7 @@ object LastPlayed {
             .putString(KEY_RESUME_SONG, songToJson(song))
             .putString(KEY_RESUME_ENTRY, entryId)
             .putLong(KEY_RESUME_POSITION, 0L)
-            .commit()
+            .apply()
     }
 
     /** Where in it: every progress tick, a single long. */

@@ -63,6 +63,11 @@ object Releases {
     private val cache = object : android.util.LruCache<String, Info>(500) {}
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, DB_VERSION) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.enableWriteAheadLogging()
+        }
+
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE videos (v TEXT PRIMARY KEY, k TEXT NOT NULL, s TEXT NOT NULL) WITHOUT ROWID")
             db.execSQL("CREATE INDEX videos_s ON videos(s)")

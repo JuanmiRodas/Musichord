@@ -67,6 +67,8 @@ object DownloadUpgrader {
 
     private suspend fun pass(context: Context) {
         delay(60_000) // after start-up has settled
+        com.music.bitchord.data.BackgroundHours.await()
+        if (!scope.isActive || AppSettings.meteredConnection.value != false || !AppSettings.upgradeDownloads.value) return
         val now = System.currentTimeMillis()
         val songs = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
             .filter { LocalLikes.isYouTubeId(it.videoId) }
@@ -75,6 +77,7 @@ object DownloadUpgrader {
         if (songs.isEmpty()) return
         TrackLog.d(TAG, "download upgrade: checking ${songs.size} downloads for a better copy")
         for (song in songs) {
+            if (!com.music.bitchord.data.BackgroundHours.now()) com.music.bitchord.data.BackgroundHours.await()
             if (!scope.isActive || AppSettings.meteredConnection.value != false || !AppSettings.upgradeDownloads.value) return
             if (song.videoId in upgradingNow) continue
             prefs?.edit()?.putLong(song.videoId, now)?.apply()

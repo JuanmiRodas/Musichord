@@ -113,7 +113,7 @@ class ChunkedDataSource(
             .setPosition(position)
             .setLength(length)
             .build()
-        try {
+        val opened = try {
             upstream.open(spec)
         } catch (e: Exception) {
             // Which client minted the URL is the first thing worth knowing when
@@ -133,7 +133,7 @@ class ChunkedDataSource(
             }
             throw e
         }
-        chunkRemaining = length
+        chunkRemaining = if (opened != C.LENGTH_UNSET.toLong() && opened > 0L) minOf(length, opened) else length
         chunkOpen = true
     }
 
@@ -172,7 +172,10 @@ class ChunkedDataSource(
             }
             chunkRemaining = 0L
         }
-        return C.RESULT_END_OF_INPUT
+        // Returning RESULT_END_OF_INPUT with bytesRemaining > 0 makes ExoPlayer treat a stalled
+        // or dropped range as normal end-of-track, cropping the song mid-playback. Throw instead
+        // so normal stream recovery can retry cleanly.
+        throw java.io.IOException("Truncated chunked stream at $position ($bytesRemaining bytes remaining)")
     }
 
     private fun closeChunk() {

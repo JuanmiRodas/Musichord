@@ -272,11 +272,12 @@ object LyricsKeeper {
     }
 
     private val UNSAFE = Regex("""[\\/:*?"<>|\u0000-\u001f]""")
+    private val WS = Regex("\\s+")
 
     private suspend fun writeToFolder(song: Song, lines: List<LyricLine>) {
         val dir = folder() ?: return
         val artist = song.artist.split(',').first().trim()
-        val name = "$artist - ${song.title}".replace(UNSAFE, " ").replace(Regex("\\s+"), " ").trim().take(150) + ".lrc"
+        val name = "$artist - ${song.title}".replace(UNSAFE, " ").replace(WS, " ").trim().take(150) + ".lrc"
         val text = SidecarLyrics.toLrc(lines, song.title, song.artist, 0).toByteArray(Charsets.UTF_8)
         val url = dir + java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
         WebDavClient.putFile(url, text.inputStream(), text.size.toLong(), "text/plain",
@@ -314,7 +315,7 @@ object LyricsKeeper {
             TrackLog.d(TAG, "lyrics: looking up ${todo.size} liked songs in the background")
             var found = 0
             for (s in todo) {
-                if (AppSettings.meteredConnection.value != false) break
+                if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) break
                 val lines = withTimeoutOrNull(45_000) { runCatching { lookUp(s) }.getOrNull() }
                 if (lines != null) {
                     keep(s, lines)
@@ -353,7 +354,7 @@ object LyricsKeeper {
         var replaced = 0
         var dropped = 0
         for (s in suspects) {
-            if (AppSettings.meteredConnection.value != false) return false
+            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) return false
             val kept = EditedLyrics.get(s.videoId) ?: continue
             val auto = isAutoKept(s.videoId)
             val now = withTimeoutOrNull(45_000) { runCatching { lookUp(s) }.getOrNull() }
@@ -383,7 +384,7 @@ object LyricsKeeper {
         runCatching {
             val dir = folder() ?: return@runCatching
             val artist = song.artist.split(',').first().trim()
-            val name = "$artist - ${song.title}".replace(UNSAFE, " ").replace(Regex("\\s+"), " ").trim().take(150) + ".lrc"
+            val name = "$artist - ${song.title}".replace(UNSAFE, " ").replace(WS, " ").trim().take(150) + ".lrc"
             val url = dir + java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
             // Emptied rather than deleted: an empty file reads as none.
             WebDavClient.putFile(url, ByteArray(0).inputStream(), 0L, "text/plain",
@@ -464,7 +465,7 @@ object LyricsKeeper {
         var upgraded = 0
         var found = 0
         for (s in todo) {
-            if (AppSettings.meteredConnection.value != false) return false
+            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) return false
             val kept = EditedLyrics.get(s.videoId)
             val now = withTimeoutOrNull(60_000) { runCatching { lookUp(s) }.getOrNull() }
             if (now != null) {

@@ -30,6 +30,8 @@ import kotlinx.coroutines.withContext
 object RemoteArtworkStore {
 
     private const val MAX_DIR_BYTES = 100L * 1024 * 1024
+    private const val NONE = ""
+    private val EXTENSIONS = arrayOf("jpg", "png", "webp", "gif", "bmp", "bin")
 
     private val memory = ConcurrentHashMap<String, String>()
     private val inFlight = ConcurrentHashMap<String, CompletableDeferred<String?>>()
@@ -46,9 +48,9 @@ object RemoteArtworkStore {
         // (often the single's or the first album's, not this album's).
         com.music.bitchord.data.library.LibraryCovers.coverFor(song.videoId)?.let { return it }
         val key = song.videoId
-        memory[key]?.let { return it }
+        memory[key]?.let { return it.takeIf { uri -> uri !== NONE && uri.isNotEmpty() } }
         val appContext = context.applicationContext
-        diskHit(appContext, key)?.let {
+        withContext(Dispatchers.IO) { diskHit(appContext, key) }?.let {
             memory[key] = it
             return it
         }
@@ -68,7 +70,10 @@ object RemoteArtworkStore {
                 }
             }
         }
-        return runCatching { job.await() }.getOrNull()?.also { memory[key] = it }
+        val result = runCatching { job.await() }.getOrNull()
+        if (memory.size > 10_000) memory.clear()
+        memory[key] = result ?: NONE
+        return result
     }
 
     private suspend fun extractAndStore(context: Context, song: Song, key: String): String? =
@@ -92,8 +97,9 @@ object RemoteArtworkStore {
     /** BitChord Audio: [videoId]'s cached picture replaced (a new cover was written into the file). */
     fun replace(context: Context, videoId: String, bytes: ByteArray, mime: String) {
         val dir = File(context.applicationContext.cacheDir, "remote_art").apply { mkdirs() }
-        dir.listFiles { _, name -> name.startsWith("${cacheKey(videoId)}.") }?.forEach { it.delete() }
-        val file = File(dir, "${cacheKey(videoId)}.${extensionFor(mime)}")
+        val hash = cacheKey(videoId)
+        for (ext in EXTENSIONS) File(dir, "$hash.$ext").takeIf { it.isFile }?.delete()
+        val file = File(dir, "$hash.${extensionFor(mime)}")
         runCatching { file.outputStream().use { it.write(bytes) } }
         memory[videoId] = Uri.fromFile(file).toString()
     }
@@ -101,11 +107,15 @@ object RemoteArtworkStore {
     private fun diskHit(context: Context, key: String): String? {
         val dir = File(context.cacheDir, "remote_art")
         if (!dir.isDirectory) return null
-        // The extension depends on the sniffed mime, so match by stem.
-        val match = dir.listFiles { _, name -> name.startsWith("${cacheKey(key)}.") }
-            ?.filter { it.isFile && it.length() > 0 }
-            ?.maxByOrNull { it.lastModified() }
-        return match?.let { Uri.fromFile(it).toString() }
+        val hash = cacheKey(key)
+        var best: File? = null
+        for (ext in EXTENSIONS) {
+            val f = File(dir, "$hash.$ext")
+            if (f.isFile && f.length() > 0 && (best == null || f.lastModified() > best.lastModified())) {
+                best = f
+            }
+        }
+        return best?.let { Uri.fromFile(it).toString() }
     }
 
     private fun extensionFor(mime: String): String = when (mime.lowercase()) {
