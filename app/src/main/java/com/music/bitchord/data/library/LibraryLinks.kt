@@ -103,6 +103,11 @@ object LibraryLinks {
     @Volatile private var prefs: android.content.SharedPreferences? = null
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, DB_VERSION) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.enableWriteAheadLogging()
+        }
+
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE recs (n INTEGER PRIMARY KEY, json TEXT NOT NULL)")
             db.execSQL("CREATE TABLE keys (k TEXT PRIMARY KEY, n INTEGER NOT NULL) WITHOUT ROWID")
@@ -124,7 +129,7 @@ object LibraryLinks {
 
     /** Records looked up lately (and ids known to have none), so a row asked for twice costs nothing. */
     private val NONE = Rec("", "", 0.0, 0, "", "", null, emptyList(), emptyList(), emptyList())
-    private val cache = object : android.util.LruCache<String, Rec>(3000) {}
+    private val cache = object : android.util.LruCache<String, Rec>(6000) {}
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun init(context: Context) {

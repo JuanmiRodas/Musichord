@@ -228,8 +228,10 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     override fun albumPageOf(song: com.music.bitchord.data.model.Song): String? =
         com.music.bitchord.data.webdav.PcloudAlbums.knownYouTubeAlbum(song) ?: com.music.bitchord.data.AlbumAppearances.pageOf(song)
     override suspend fun albumPageResolved(song: com.music.bitchord.data.model.Song): String? =
-        runCatching { com.music.bitchord.data.webdav.PcloudAlbums.resolveYouTubeAlbum(song) }.getOrNull()
-            ?: com.music.bitchord.data.AlbumAppearances.pageOf(song)
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            runCatching { com.music.bitchord.data.webdav.PcloudAlbums.resolveYouTubeAlbum(song) }.getOrNull()
+                ?: com.music.bitchord.data.AlbumAppearances.pageOf(song)
+        }
     override val videoModeLyricsScale: StateFlow<Float> get() = com.music.bitchord.data.video.VideoMode.lyricsScale
     override val songLyricsScale: StateFlow<Float> get() = com.music.bitchord.data.video.VideoMode.songLyricsScale
     override fun setSongLyricsScale(value: Float) = com.music.bitchord.data.video.VideoMode.setSongLyricsScale(value)

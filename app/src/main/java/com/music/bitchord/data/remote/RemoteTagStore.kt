@@ -23,8 +23,8 @@ object RemoteTagStore {
     /** BitChord Audio: what get() checks before opening an entry. */
     private data class Slim(val stamp: Stamp, val bitchordId: String?, val lossyWithoutRate: Boolean)
 
-    // BitChord Audio: kept compressed (see PackedMap): tens of thousands of files' tags held as
-    // objects took tens of MB, with the app near its 512 MB.
+    // BitChord Audio: kept compressed in SQLite (see PackedMap): tens of thousands of files' tags
+    // live on disk instead of holding ~20 MB of blobs in Java heap.
     private val entries = com.music.bitchord.data.dna.PackedMap<Entry, Slim>(
         encode = { e ->
             JSONObject().apply {
@@ -39,6 +39,22 @@ object RemoteTagStore {
         slim = { e -> Slim(e.stamp, e.tags.bitchordId, !e.tags.lossless && e.tags.codec != null && e.tags.kbps == null) },
         freshUntil = { 0L },
         recent = 256,
+        slimEncode = { s ->
+            JSONObject().apply {
+                s.stamp.size?.let { put("s", it) }
+                s.stamp.modified?.let { put("m", it) }
+                s.bitchordId?.let { put("b", it) }
+                if (s.lossyWithoutRate) put("l", 1)
+            }.toString()
+        },
+        slimDecode = { raw ->
+            val o = JSONObject(raw)
+            Slim(
+                stamp = Stamp(o.optLong("s", -1).takeIf { it >= 0 }, o.optString("m").ifBlank { null }),
+                bitchordId = o.optString("b").ifBlank { null },
+                lossyWithoutRate = o.optInt("l", 0) != 0,
+            )
+        },
     )
 
     @Volatile
@@ -49,6 +65,7 @@ object RemoteTagStore {
 
     fun init(context: Context) {
         file = File(context.filesDir, "remote_tags.json")
+        entries.attachDisk(context, "remote_tags.db")
     }
 
     private fun ensureLoaded() {
@@ -56,9 +73,11 @@ object RemoteTagStore {
         synchronized(this) {
             if (loaded) return
             runCatching {
-                val f = file?.takeIf { it.isFile } ?: return@runCatching
-                // One entry at a time: read whole, an 18 MB file held three copies of itself.
-                com.music.bitchord.data.StreamJson.readRootEntries(f) { url, o -> entries.putJson(url, o) }
+                val f = file
+                entries.importIfNeeded(f) { onEntry ->
+                    val src = f?.takeIf { it.isFile } ?: return@importIfNeeded false
+                    com.music.bitchord.data.StreamJson.readRootEntries(src, onEntry)
+                }
             }
             loaded = true
         }
@@ -110,7 +129,10 @@ object RemoteTagStore {
     @Synchronized
     fun flush() {
         val f = file ?: return
-        runCatching { com.music.bitchord.data.StreamJson.writeRootEntries(f, entries.jsonEntries()) }
+        runCatching {
+            com.music.bitchord.data.StreamJson.writeRootEntries(f, entries.jsonEntries())
+            entries.recordFileStamp(f)
+        }
     }
 
     private fun json(t: RemoteTags.Tags) = JSONObject().apply {

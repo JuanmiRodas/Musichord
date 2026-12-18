@@ -50,10 +50,12 @@ object OfflineCovers {
         scope.launch { d.list()?.forEach { have += it.removeSuffix(".jpg") } }
     }
 
+    private val YT_IMG_REGEX = Regex("""ytimg\.com/vi(?:_webp)?/([A-Za-z0-9_-]{6,})/""")
+
     /** The picture behind [url], whatever size it was asked at. */
     fun key(url: String): String {
         val u = url.trim()
-        Regex("""ytimg\.com/vi(?:_webp)?/([A-Za-z0-9_-]{6,})/""").find(u)?.let { return "yt:" + it.groupValues[1] }
+        YT_IMG_REGEX.find(u)?.let { return "yt:" + it.groupValues[1] }
         if ("googleusercontent.com" in u || "ggpht.com" in u) return u.substringBefore('=').substringBefore('?')
         return u
     }

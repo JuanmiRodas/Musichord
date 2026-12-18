@@ -158,13 +158,19 @@ object LikedMusicCache {
     }
 
     private fun dropFromSaved(ids: Set<String>) {
-        val files = dir?.listFiles { f -> f.name.startsWith("liked_") && f.name.endsWith(".json") } ?: return
-        for (f in files) {
-            val saved = runCatching { SongListStore.load(f) }.getOrNull() ?: continue
-            val left = saved.songs.filterNot { it.videoId in ids }
-            if (left.size == saved.songs.size) continue
-            runCatching { SongListStore.save(f, left) }
-            if (_likedIds.value.any { it in ids }) publish(_likedSongs.value.filterNot { it.videoId in ids })
+        if (ids.isEmpty()) return
+        val cur = _likedSongs.value
+        if (cur.any { it.videoId in ids }) {
+            publish(cur.filterNot { it.videoId in ids })
+        }
+        scope.launch {
+            val files = dir?.listFiles { f -> f.name.startsWith("liked_") && f.name.endsWith(".json") } ?: return@launch
+            for (f in files) {
+                val saved = runCatching { SongListStore.load(f) }.getOrNull() ?: continue
+                val left = saved.songs.filterNot { it.videoId in ids }
+                if (left.size == saved.songs.size) continue
+                runCatching { SongListStore.save(f, left) }
+            }
         }
     }
 
@@ -259,14 +265,26 @@ object LikedMusicCache {
         return File(base, "liked_$key.json")
     }
 
+    @Volatile private var cachedProfileKey: String? = null
+    @Volatile private var cachedSavedAt: Long = 0L
+
     fun load(profile: String?): Saved? {
+        val profileKey = profile ?: "default"
+        val inMemory = _likedSongs.value
+        if (inMemory.isNotEmpty() && cachedProfileKey == profileKey) {
+            return Saved(inMemory, cachedSavedAt)
+        }
         val f = file(profile) ?: return null
         val saved = SongListStore.load(f) ?: return null
         return Saved(starred(saved.songs.distinctBy { it.videoId }), saved.savedAt).takeIf { it.songs.isNotEmpty() }
             ?.also {
                 // The first list read this run is the account's, until one is saved.
                 if (lastProfile == null) lastProfile = profile
-                if (profile == lastProfile || _likedIds.value.isEmpty()) publish(it.songs)
+                if (profile == lastProfile || _likedIds.value.isEmpty()) {
+                    cachedProfileKey = profileKey
+                    cachedSavedAt = it.savedAt
+                    publish(it.songs)
+                }
             }
     }
 
@@ -280,8 +298,9 @@ object LikedMusicCache {
     val likedIds: kotlinx.coroutines.flow.StateFlow<Set<String>> = _likedIds
 
     private fun publish(songs: List<Song>) {
-        _likedIds.value = songs.mapTo(HashSet()) { it.videoId }
-        _likedSongs.value = songs
+        val nextIds = songs.mapTo(HashSet(songs.size * 2)) { it.videoId }
+        if (_likedIds.value != nextIds) _likedIds.value = nextIds
+        if (_likedSongs.value != songs) _likedSongs.value = songs
     }
 
     private val _likedSongs = kotlinx.coroutines.flow.MutableStateFlow<List<Song>>(emptyList())
@@ -305,6 +324,8 @@ object LikedMusicCache {
         val songs = placed(starred(songs0.distinctBy { it.videoId }.filterNot { it.videoId in localOnly }))
         if (songs.isEmpty()) return
         lastProfile = profile
+        cachedProfileKey = profile ?: "default"
+        cachedSavedAt = System.currentTimeMillis()
         publish(songs)
         val f = file(profile) ?: return
         SongListStore.save(f, songs)
@@ -312,9 +333,23 @@ object LikedMusicCache {
 
     /** Takes [videoId] out of the saved list — an un-like made inside the app. */
     fun remove(profile: String?, videoId: String) {
-        val saved = load(profile) ?: return
-        val left = saved.songs.filterNot { it.videoId == videoId }
-        if (left.size != saved.songs.size) save(profile, left)
+        val profileKey = profile ?: "default"
+        val current = _likedSongs.value
+        if (current.isNotEmpty() && cachedProfileKey == profileKey) {
+            val left = current.filterNot { it.videoId == videoId }
+            if (left.size != current.size) {
+                cachedSavedAt = System.currentTimeMillis()
+                publish(left)
+                val f = file(profile) ?: return
+                scope.launch { runCatching { SongListStore.save(f, left) } }
+            }
+            return
+        }
+        scope.launch {
+            val saved = load(profile) ?: return@launch
+            val left = saved.songs.filterNot { it.videoId == videoId }
+            if (left.size != saved.songs.size) save(profile, left)
+        }
     }
 
     /**

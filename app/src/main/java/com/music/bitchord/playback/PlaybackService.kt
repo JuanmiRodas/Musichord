@@ -792,7 +792,7 @@ class PlaybackService : MediaLibraryService() {
             if (crossfade?.isTransitioning() == true || player == null) {
                 false
             } else {
-                smoothSwapCurrentTrackVersion(target)
+                smoothSwapCurrentTrackVersion(target, automatic = true)
                 true
             }
         },
@@ -805,7 +805,7 @@ class PlaybackService : MediaLibraryService() {
             if (crossfade?.isTransitioning() == true || player == null) {
                 false
             } else {
-                smoothSwapCurrentTrackVersion(target)
+                smoothSwapCurrentTrackVersion(target, automatic = true)
                 true
             }
         },
@@ -2626,6 +2626,7 @@ class PlaybackService : MediaLibraryService() {
     private fun smoothSwapCurrentTrackVersion(
         targetMediaItem: MediaItem,
         onSwapCommitted: (() -> Unit)? = null,
+        automatic: Boolean = false,
     ) {
         val activePlayer = player ?: return
         val currentIndex = activePlayer.currentMediaItemIndex
@@ -2714,6 +2715,11 @@ class PlaybackService : MediaLibraryService() {
                     swappingMediaId = null
                     return@launch
                 }
+                if (automatic && activePlayer.currentPosition > QualityUpgrade.LATE_SWAP_LIMIT_MS) {
+                    TrackLog.d("BitChord", "version swap skipped: song is already ${activePlayer.currentPosition / 1000}s in after alignment", about = mediaId)
+                    swappingMediaId = null
+                    return@launch
+                }
 
                 val standbyPlayer = spare
                 // Crossfade is unconditional: the setting that used to gate it
@@ -2784,11 +2790,15 @@ class PlaybackService : MediaLibraryService() {
             }
 
             if (!isReady) {
-                TrackLog.w("BitChord", "version swap standby player failed to prepare, applying directly", about = mediaId)
                 standbyPlayer.stop()
                 standbyPlayer.clearMediaItems()
                 standbyPlayer.volume = 1f
                 swappingMediaId = null
+                if (automatic) {
+                    TrackLog.w("BitChord", "version swap standby player failed to prepare; keeping playing stream", about = mediaId)
+                    return@launch
+                }
+                TrackLog.w("BitChord", "version swap standby player failed to prepare, applying directly", about = mediaId)
                 val pos = alignedPosition(activePlayer.currentPosition)
                 activePlayer.replaceInQueue(currentIndex, targetMediaItem)
                 activePlayer.seekTo(currentIndex, pos)
@@ -2801,6 +2811,14 @@ class PlaybackService : MediaLibraryService() {
                     alreadyAudible = true,
                 )
                 refreshCustomLayouts()
+                return@launch
+            }
+            if (automatic && activePlayer.currentPosition > QualityUpgrade.LATE_SWAP_LIMIT_MS) {
+                standbyPlayer.stop()
+                standbyPlayer.clearMediaItems()
+                standbyPlayer.volume = 1f
+                swappingMediaId = null
+                TrackLog.d("BitChord", "version swap skipped: song is already ${activePlayer.currentPosition / 1000}s in after prepare", about = mediaId)
                 return@launch
             }
 
@@ -2832,6 +2850,14 @@ class PlaybackService : MediaLibraryService() {
                         delay(10)
                     }
                 }
+                if (automatic && standbyPlayer.playbackState != Player.STATE_READY) {
+                    standbyPlayer.stop()
+                    standbyPlayer.clearMediaItems()
+                    standbyPlayer.volume = 1f
+                    swappingMediaId = null
+                    TrackLog.w("BitChord", "version swap aborted: standby still buffering after resync", about = mediaId)
+                    return@launch
+                }
             } else {
                 // Paused swap: nothing is running on either side, so the first
                 // seek is already exact — it only has to finish before the
@@ -2849,17 +2875,13 @@ class PlaybackService : MediaLibraryService() {
                 AppSettings.smartMixInProgress.value = true
             }
 
+            var adopted = false
             try {
                 while (isActive) {
                     val elapsed = SystemClock.elapsedRealtime() - fadeStart
                     val progress = (elapsed.toFloat() / swapCrossfadeMs).coerceIn(0f, 1f)
 
                     if (player !== activePlayer || activePlayer.currentMediaItemIndex != currentIndex) {
-                        standbyPlayer.stop()
-                        standbyPlayer.clearMediaItems()
-                        standbyPlayer.volume = 1f
-                        activePlayer.volume = 1f
-                        swappingMediaId = null
                         return@launch
                     }
 
@@ -2884,8 +2906,18 @@ class PlaybackService : MediaLibraryService() {
 
                 // Adopt incoming player cleanly
                 adoptPlayerForVersionSwap(outgoing = activePlayer, incoming = standbyPlayer)
+                adopted = true
                 onSwapCommitted?.invoke()
             } finally {
+                if (!adopted) {
+                    runCatching {
+                        standbyPlayer.stop()
+                        standbyPlayer.clearMediaItems()
+                        standbyPlayer.volume = 1f
+                        activePlayer.volume = 1f
+                    }
+                    swappingMediaId = null
+                }
                 loudnessA.setBlendTrim(1f)
                 loudnessB.setBlendTrim(1f)
                 if (!holdsSwitchBar) {
@@ -8147,6 +8179,7 @@ class PlaybackService : MediaLibraryService() {
             /* bufferForPlaybackAfterRebufferMs = */ RESUME_PLAYBACK_MS,
         )
         .setTargetBufferBytes(FAR_BUFFER_BYTES)
+        .setPrioritizeTimeOverSizeThresholds(true)
         .setBackBuffer(/* backBufferDurationMs = */ BACK_BUFFER_MS, /* retainBackBufferFromKeyframe = */ true)
         .build()
 
@@ -11241,8 +11274,8 @@ class PlaybackService : MediaLibraryService() {
         /** Past any song, so the byte ceiling is what stops loading. */
         const val FAR_BUFFER_MS = 15 * 60 * 1000
 
-        /** ~6 minutes at 160kbps: a whole track, for all but the longest. */
-        const val FAR_BUFFER_BYTES = 8 * 1024 * 1024
+        /** Covers 30s back-buffer plus generous forward cushion even on 24-bit/96kHz FLAC. */
+        const val FAR_BUFFER_BYTES = 32 * 1024 * 1024
 
         /**
          * A short nudge backwards, and no more: this shares the byte ceiling
@@ -11250,8 +11283,8 @@ class PlaybackService : MediaLibraryService() {
          */
         const val BACK_BUFFER_MS = 30 * 1000
 
-        /** Enough to cover the decoder's own latency, not seconds of dead air. */
-        const val START_PLAYBACK_MS = 500
+        /** Enough to absorb initial pCloud/network jitter without sluggish starts. */
+        const val START_PLAYBACK_MS = 1_000
 
         /** More room after a stall than at the start — see the load control. */
         const val RESUME_PLAYBACK_MS = 2_000

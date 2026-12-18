@@ -43,14 +43,18 @@ object MemoryWatch {
         TrackLog.d("BitChord", line() + " · large heap: " + ((app.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).largeMemoryClass) + " MB")
         app.registerComponentCallbacks(object : ComponentCallbacks2 {
             override fun onTrimMemory(level: Int) {
-                TrackLog.w("BitChord", "Android asks to free memory (level $level); ${line()}")
-                if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) freeCaches(app)
+                scope.launch {
+                    TrackLog.w("BitChord", "Android asks to free memory (level $level); ${line()}")
+                    if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) freeCaches(app)
+                }
             }
             override fun onConfigurationChanged(newConfig: Configuration) = Unit
             @Deprecated("Deprecated in Java")
             override fun onLowMemory() {
-                TrackLog.w("BitChord", "low memory; ${line()}")
-                freeCaches(app)
+                scope.launch {
+                    TrackLog.w("BitChord", "low memory; ${line()}")
+                    freeCaches(app)
+                }
             }
         })
         scope.launch {
@@ -81,6 +85,7 @@ object MemoryWatch {
 
     private var lastTicks = HashMap<String, Long>()
     private var lastAt = 0L
+    private var lastStackSampleAt = 0L
 
     /** Ticks (1/100 s) each thread has run, by "tid name". */
     private fun ticks(): Map<String, Long> {
@@ -98,7 +103,12 @@ object MemoryWatch {
         return out
     }
 
-    /** Once a minute: if the app used more than a tenth of a core, the busiest threads and what they run. */
+    /**
+     * Once a minute: if the app used more than a quarter of a core, log the busiest threads
+     * from `/proc/self/task` (zero thread pauses). Only take a single stack snapshot when CPU
+     * stays above 50% and at most once every 5 minutes — repeated `Thread.getAllStackTraces()`
+     * suspends every ART thread (UI + audio) and caused periodic playback hiccups.
+     */
     private fun cpu() {
         val now = System.currentTimeMillis()
         val cur = ticks()
@@ -108,9 +118,15 @@ object MemoryWatch {
         val delta = cur.mapNotNull { (k, v) -> prev[k]?.let { k to (v - it) } ?: (k to v) }.filter { it.second > 0 }
         val total = delta.sumOf { it.second } * 10 // ms
         val pct = total * 100 / since
-        if (pct < 10) return
+        if (pct < 25) return
         val top = delta.sortedByDescending { it.second }.take(5)
-        val stacks = runCatching { Thread.getAllStackTraces() }.getOrDefault(emptyMap())
+        val takeStacks = pct >= 50 && now - lastStackSampleAt >= 5 * 60_000L
+        val stacks = if (takeStacks) {
+            lastStackSampleAt = now
+            runCatching { Thread.getAllStackTraces() }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
         val lines = top.joinToString(" · ") { (k, v) ->
             val name = k.substringAfter(' ')
             val st = stacks.entries.firstOrNull { it.key.name.take(15) == name }?.value
@@ -121,33 +137,26 @@ object MemoryWatch {
             (lastApp?.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive
         }.getOrNull()
         TrackLog.w("BitChord", "cpu: $pct% of a core in the last ${since / 1000}s (screen ${if (screen == true) "on" else "off"}) — $lines")
-        // What the busy app threads are running right now (sampled a few times).
-        val seen = HashMap<String, Int>()
-        repeat(5) {
-            runCatching { Thread.getAllStackTraces() }.getOrDefault(emptyMap()).forEach { (t, st) ->
+        if (takeStacks && stacks.isNotEmpty()) {
+            stacks.forEach { (t, st) ->
                 if (t == Thread.currentThread() || t.state != Thread.State.RUNNABLE) return@forEach
                 val app = st.filter { it.className.startsWith("com.music.") }.take(6)
                 if (app.isEmpty()) return@forEach
                 val k = app.joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" }
-                seen[k] = (seen[k] ?: 0) + 1
+                TrackLog.w("BitChord", "cpu busy (${t.name}): $k")
             }
-            Thread.sleep(150)
         }
-        seen.entries.sortedByDescending { it.value }.take(4).forEach { (k, n) -> TrackLog.w("BitChord", "cpu busy ($n/5): $k") }
     }
 
     @Volatile private var lastApp: Context? = null
 
     /**
-     * BitChord Audio: where the memory goes — the heap before and after a collection (what is
-     * kept, not garbage waiting), Android's own split (Java, native, pictures, code), and the
-     * big lists the app keeps, each with a size estimated from a sample of its songs.
+     * BitChord Audio: where the memory goes — Android's own split (Java, native, pictures, code),
+     * and the big lists the app keeps, each with a size estimated from a sample of its songs.
      * Five minutes after start, then every hour.
      */
     private fun census(context: Context) {
-        val before = usedMb()
-        System.gc(); System.runFinalization(); System.gc()
-        val after = usedMb()
+        val used = usedMb()
         val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
         fun stat(k: String) = (mi.getMemoryStat(k)?.toLongOrNull() ?: 0L) / 1024
         val pictures = runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.size ?: 0L }.getOrDefault(0L) / (1024 * 1024)
@@ -173,7 +182,7 @@ object MemoryWatch {
         )
         TrackLog.d(
             "BitChord",
-            "memory census: heap $before MB, $after MB kept after a collection · Android: java ${stat("summary.java-heap")} MB, " +
+            "memory census: heap $used MB · Android: java ${stat("summary.java-heap")} MB, " +
                 "native ${stat("summary.native-heap")} MB, pictures ${stat("summary.graphics")} MB, code ${stat("summary.code")} MB, " +
                 "other ${stat("summary.private-other")} MB, total ${stat("summary.total-pss")} MB · picture cache $pictures MB · " +
                 parts.joinToString(" · "),
@@ -182,7 +191,6 @@ object MemoryWatch {
 
     private fun freeCaches(context: Context) {
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
-        System.gc()
         TrackLog.d("BitChord", "picture caches let go of; ${line()}")
     }
 }

@@ -302,6 +302,7 @@ object SourceMap {
     fun fill() {
         if (job?.isActive == true) return
         job = scope.launch {
+            com.music.bitchord.data.BackgroundHours.await()
             val songs = LikedMusicCache.load(LikedMusicCache.lastProfile)?.songs.orEmpty()
             if (songs.isEmpty()) return@launch
             // No pCloud library (yet): JioSaavn's copies are still worth knowing.
@@ -318,10 +319,15 @@ object SourceMap {
             JapaneseReading.tokenizerNow()
             TrackLog.d(TAG, "source map: matching ${todo.size} of ${songs.size} liked songs")
             todo.forEachIndexed { i, s ->
+                if (!com.music.bitchord.data.BackgroundHours.now()) {
+                    save()
+                    com.music.bitchord.data.BackgroundHours.await()
+                }
                 val sec = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
                     ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
                 val best = runCatching { OwnFileMatcher.matches(s.title, s.artist, sec, s.albumName).firstOrNull() }.getOrNull()
                 record(s.videoId, best)
+                if (i % 10 == 9) kotlinx.coroutines.yield()
                 if (i % 250 == 249) save()
             }
             save()
@@ -350,7 +356,7 @@ object SourceMap {
         TrackLog.d(TAG, "source map: looking up ${todo.size} liked songs on JioSaavn")
         var found = 0
         todo.forEachIndexed { i, s ->
-            if (AppSettings.meteredConnection.value != false) {
+            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) {
                 save(); upload(); return
             }
             val hit = saavnCopyOf(s, saavn) ?: run {
@@ -519,7 +525,7 @@ object SourceMap {
         var found = 0
         val groups = missing.groupBy { OwnFileMatcher.key(it.albumName.orEmpty()) + "|" + OwnFileMatcher.key(it.artist.substringBefore(',')) }
         for ((_, group) in groups) {
-            if (AppSettings.meteredConnection.value != false) break
+            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) break
             val sample = group.first()
             val album = sample.albumName.orEmpty()
             val hits = runCatching {

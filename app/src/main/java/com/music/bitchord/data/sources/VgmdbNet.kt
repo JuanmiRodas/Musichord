@@ -23,12 +23,47 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object VgmdbNet {
     private const val AGENT = "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Mobile Safari/537.36"
+    private const val BLOCK_AFTER = 3
+    private const val BLOCK_COOLDOWN_MS = 30 * 60_000L
+
+    private val DIRECT_REGEX = Regex("""vgmdb\.net/(album|artist)/(\d+)""")
+    private val COVER_URL_REGEX = Regex("""url\(['"]?([^'")]+)""")
+    private val DATE_REGEX = Regex("""([A-Za-z]{3})[a-z]*\.?\s+(?:(\d{1,2}),\s*)?(\d{4})""")
+
     private val cache = ConcurrentHashMap<String, String>()
+    private val consecutiveBlocks = java.util.concurrent.atomic.AtomicInteger(0)
+    @Volatile private var blockedUntil = 0L
+    @Volatile private var loggedBlock = false
+    @Volatile internal var clock: () -> Long = { System.currentTimeMillis() }
+
+    internal fun isBlocked(): Boolean = clock() < blockedUntil
+
+    internal fun recordBlock(code: Int) {
+        if (consecutiveBlocks.incrementAndGet() >= BLOCK_AFTER) {
+            blockedUntil = clock() + BLOCK_COOLDOWN_MS
+            if (!loggedBlock) {
+                loggedBlock = true
+                TrackLog.w("BitChord", "vgmdb.net: HTTP $code repeated — pausing requests for 30 min")
+            }
+        }
+    }
+
+    internal fun recordSuccess() {
+        consecutiveBlocks.set(0)
+        blockedUntil = 0L
+        loggedBlock = false
+    }
+
+    internal fun resetCircuitBreaker() {
+        recordSuccess()
+        clock = { System.currentTimeMillis() }
+    }
 
     /** A vgmdb.info address, answered from vgmdb.net; null when it can't be. */
     fun text(infoUrl: String): String? {
         val path = infoUrl.substringAfter("vgmdb.info/").substringBefore('?').trim('/')
         cache[path]?.let { return it }
+        if (isBlocked()) return null
         val out = runCatching {
             when {
                 path.startsWith("search/albums/") -> search(decode(path.removePrefix("search/albums/")))?.let { only(it, "albums") }
@@ -37,7 +72,7 @@ object VgmdbNet {
                 path.startsWith("album/") -> album(path)
                 else -> null
             }
-        }.onFailure { TrackLog.d("BitChord", "vgmdb.net: $path failed: ${it.message}") }.getOrNull()?.toString()
+        }.onFailure { if (!isBlocked()) TrackLog.d("BitChord", "vgmdb.net: $path failed: ${it.message}") }.getOrNull()?.toString()
         if (out != null) cache[path] = out
         return out
     }
@@ -48,13 +83,19 @@ object VgmdbNet {
         JSONObject().put("results", JSONObject().put(section, o.optJSONObject("results")?.optJSONArray(section) ?: JSONArray()))
 
     private fun fetch(url: String): Pair<String, String>? {
+        if (isBlocked()) return null
         val req = Request.Builder().url(url)
             .header("User-Agent", AGENT)
             .header("Accept", "text/html,application/xhtml+xml")
             .header("Accept-Language", "en-US,en;q=0.9,ja;q=0.8")
             .build()
         return com.music.bitchord.data.Http.client.newCall(req).execute().use { r ->
+            if (r.code == 403 || r.code == 429) {
+                recordBlock(r.code)
+                throw java.io.IOException("HTTP ${r.code}")
+            }
             if (!r.isSuccessful) throw java.io.IOException("HTTP ${r.code}")
+            recordSuccess()
             r.request.url.toString() to (r.body?.string() ?: return@use null)
         }
     }
@@ -65,7 +106,7 @@ object VgmdbNet {
         val url = "https://vgmdb.net/search?q=" + URLEncoder.encode(query, "UTF-8").replace("+", "%20")
         val (landed, html) = fetch(url) ?: return null
         // One exact hit: VGMdb goes straight to its page (vgmdb.info's "masquerade").
-        val direct = Regex("""vgmdb\.net/(album|artist)/(\d+)""").find(landed)
+        val direct = DIRECT_REGEX.find(landed)
         if (direct != null && !landed.contains("/search")) {
             val (kind, id) = direct.destructured
             val doc = Jsoup.parse(html, landed)
@@ -121,7 +162,7 @@ object VgmdbNet {
         val title = names(main.selectFirst("h1") ?: return null)
         o.put("names", title).put("name", title.optString("en").ifBlank { title.optString("ja") })
         main.getElementById("coverart")?.attr("style")?.let { style ->
-            Regex("""url\(['"]?([^'")]+)""").find(style)?.groupValues?.get(1)?.let { medium ->
+            COVER_URL_REGEX.find(style)?.groupValues?.get(1)?.let { medium ->
                 val abs = if (medium.startsWith("http")) medium else "https://vgmdb.net/" + medium.trimStart('/')
                 o.put("picture_small", abs).put("picture_full", abs.replace("/medium-media/", "/full-media/"))
                     .put("picture_thumb", abs.replace("/medium-media/", "/thumb-media/"))
@@ -270,7 +311,7 @@ object VgmdbNet {
     private fun date(s: String): String? {
         val t = s.trim()
         if (t.length == 4 && t.all { it.isDigit() }) return t
-        val m = Regex("""([A-Za-z]{3})[a-z]*\.?\s+(?:(\d{1,2}),\s*)?(\d{4})""").find(t) ?: return null
+        val m = DATE_REGEX.find(t) ?: return null
         val month = MONTHS.indexOf(m.groupValues[1]).takeIf { it >= 0 }?.plus(1) ?: return null
         val day = m.groupValues[2].toIntOrNull()
         return if (day != null) "%s-%02d-%02d".format(m.groupValues[3], month, day) else "%s-%02d".format(m.groupValues[3], month)

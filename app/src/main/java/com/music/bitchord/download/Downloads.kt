@@ -178,8 +178,11 @@ object Downloads {
             // BitChord Audio: Music/BitChord follows Biblioteca — each time the song links are
             // read anew, downloads of the library's songs go where the library has them now.
             com.music.bitchord.data.library.LibraryLinks.version.collect { v ->
-                if (v > 0) runCatching { DownloadLayout.followLibrary(context.applicationContext) }
-                    .onFailure { Log.w(TAG, "download mirror failed: ${it.message}") }
+                if (v > 0) {
+                    com.music.bitchord.data.BackgroundHours.await()
+                    runCatching { DownloadLayout.followLibrary(context.applicationContext) }
+                        .onFailure { Log.w(TAG, "download mirror failed: ${it.message}") }
+                }
             }
         }
     }
