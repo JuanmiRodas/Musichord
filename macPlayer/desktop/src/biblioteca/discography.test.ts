@@ -165,4 +165,41 @@ describe('releasesOf', () => {
     await expect(releasesOf(root, 'v2')).resolves.toMatchObject({ key: 'r9', f: 'A/x.m4a', releases: [{ id: 'MPREb_x', type: 'compilation', year: 2001 }] });
     await expect(releasesOf(root, 'nope')).resolves.toBeNull();
   });
+
+  it('writes and preserves seriesRoles across writeReleases calls', async () => {
+    const { writeReleases, releasesOf } = await import('./discography');
+    const root = mkdtempSync(join(tmpdir(), 'bib-roles-'));
+    mkdirSync(join(root, '.bitchord-library'));
+    writeReleases(root, [
+      {
+        recording: {
+          key: 'sm-op1',
+          t: 'Moonlight Densetsu',
+          a: 'DALI',
+          f: 'Sailor Moon/Openings/01 - Moonlight Densetsu.m4a',
+          y: new Set(['yt_md1']),
+          seriesRoles: [{ series: 'anime/sailor-moon', section: 'openings', slot: 'OP1' }],
+        },
+        refs: [],
+      },
+    ]);
+    // Subsequent release write without seriesRoles must preserve existing seriesRoles
+    writeReleases(root, [
+      {
+        recording: {
+          key: 'sm-op1',
+          t: 'Moonlight Densetsu',
+          a: 'DALI',
+          f: 'Sailor Moon/Openings/01 - Moonlight Densetsu.m4a',
+          y: new Set(['yt_md1']),
+        },
+        refs: [{ id: 'MPREb_sm1', title: 'Sailor Moon Best', type: 'compilation', year: 1996, thumbnail: null, y: 'yt_md1', n: 1 }],
+      },
+    ]);
+    await expect(releasesOf(root, 'yt_md1')).resolves.toMatchObject({
+      key: 'sm-op1',
+      seriesRoles: [{ series: 'anime/sailor-moon', section: 'openings', slot: 'OP1' }],
+      releases: [{ id: 'MPREb_sm1' }],
+    });
+  });
 });

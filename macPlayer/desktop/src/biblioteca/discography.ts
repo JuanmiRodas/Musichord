@@ -331,7 +331,22 @@ function readSongLinks(file: string): SongLinksFile | null {
   }
 }
 
-type Recording = { key: string; t: string; a?: string; s?: number; f?: string; y: Set<string>; record?: SongLink & { y?: string[] } };
+export interface SeriesRole {
+  series: string;
+  section: string;
+  slot?: string;
+}
+
+type Recording = {
+  key: string;
+  t: string;
+  a?: string;
+  s?: number;
+  f?: string;
+  y: Set<string>;
+  seriesRoles?: SeriesRole[];
+  record?: SongLink & { y?: string[] };
+};
 
 /**
  * Maps [disco]'s releases onto the recordings of Biblioteca and of your likes:
@@ -535,17 +550,26 @@ export function writeReleases(root: string, entries: { recording: Recording; ref
   for (const { recording, refs } of entries) {
     const rs = shardOfKey(recording.key);
     if (!recShards.has(rs)) recShards.set(rs, read(join(base, 'recordings', `${rs}.json`)));
-    const prevObj = recShards.get(rs)![recording.key] as { releases?: ReleaseRef[]; series?: string } | undefined;
+    const prevObj = recShards.get(rs)![recording.key] as { releases?: ReleaseRef[]; series?: string; seriesRoles?: SeriesRole[] } | undefined;
     const previous = prevObj?.releases ?? [];
     const merged = [...previous.filter((p) => !refs.some((r) => r.id === p.id && r.y === p.y)), ...refs].sort(
       (a, b) => (a.year ?? 9999) - (b.year ?? 9999) || a.title.localeCompare(b.title),
     );
     const series = seriesRefForRecording(root, recording.key, recording.f, seriesCache) ?? prevObj?.series ?? null;
+    const prevRoles = prevObj?.seriesRoles ?? [];
+    const incomingRoles = recording.seriesRoles ?? [];
+    const roleMap = new Map<string, SeriesRole>();
+    for (const sr of [...prevRoles, ...incomingRoles]) {
+      const k = `${sr.series}|${sr.section}|${sr.slot ?? ''}`;
+      if (!roleMap.has(k)) roleMap.set(k, sr);
+    }
+    const seriesRoles = [...roleMap.values()];
     recShards.get(rs)![recording.key] = {
       t: recording.t,
       a: recording.a,
       ...(recording.f ? { f: recording.f } : {}),
       ...(series ? { series } : {}),
+      ...(seriesRoles.length ? { seriesRoles } : {}),
       y: [...recording.y],
       releases: merged,
     };
@@ -566,6 +590,7 @@ export interface RecordingReleases {
   a?: string;
   f?: string;
   series?: string;
+  seriesRoles?: SeriesRole[];
   y: string[];
   releases: ReleaseRef[];
 }
