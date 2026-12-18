@@ -47,7 +47,7 @@ object PreferredSource {
         return "$t|$a"
     }
 
-    fun get(title: String, artist: String, album: String? = null): Choice? {
+    fun get(title: String, artist: String, album: String? = null, durationSec: Int? = null): Choice? {
         val key = keyOf(title, artist) ?: return null
         val v = prefs?.getString(key, null) ?: return null
         val choice = when {
@@ -55,8 +55,8 @@ object PreferredSource {
             v.startsWith(SONG) -> songFrom(v.removePrefix(SONG))?.let(::Chosen)
             else -> File(v)
         }
-        // BitChord Audio: a pick is filed by title and artist, which a live take shares with the
-        // studio cut ("(Live)" is dropped from the key) — it only holds for the same kind of recording.
+        // BitChord Audio: a pick is filed by title and artist, which a live take or new version
+        // shares with the studio cut — it only holds for the same recording kind and length.
         val kinds = OwnFileMatcher.kindsOf(title, album)
         val picked: Song? = when (choice) {
             is Chosen -> choice.song
@@ -64,10 +64,14 @@ object PreferredSource {
             else -> null
         }
         if (picked != null && OwnFileMatcher.kindsOf(picked.title, picked.albumName.takeIf { album != null }) != kinds) return null
+        if (picked != null && durationSec != null && durationSec > 0) {
+            val pickedSec = picked.durationText?.let(::secondsOf)
+            if (pickedSec != null && kotlin.math.abs(durationSec - pickedSec) > 4) return null
+        }
         return choice
     }
 
-    fun get(song: Song): Choice? = get(song.title, song.artist, song.albumName)
+    fun get(song: Song): Choice? = get(song.title, song.artist, song.albumName, song.durationText?.let(::secondsOf))
 
 
     fun prefersYouTube(title: String, artist: String): Boolean = get(title, artist) == YouTube

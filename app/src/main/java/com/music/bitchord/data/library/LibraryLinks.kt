@@ -146,6 +146,13 @@ object LibraryLinks {
                 // BitChord Audio: once Liked Music has settled (it loads in steps), not at each step.
                 LikedMusicCache.likedIds.map { it.size }.distinctUntilChanged().debounce(3_000).collect { runCatching { apply() } }
             }
+            // BitChord Audio: re-apply aliases whenever the user unlinks a pair or cloud backup restores NotSame.
+            launch {
+                var first = true
+                NotSame.version.collect {
+                    if (first) first = false else runCatching { apply() }
+                }
+            }
             while (true) {
                 if (AppSettings.meteredConnection.value != null) runCatching { sync() }
                 delay(10 * 60_000L)
@@ -298,27 +305,27 @@ object LibraryLinks {
      * recording, else the song liked here — worked out for this one song from its record
      * (see [apply], which does it ahead for liked songs). Null when it is [id] itself.
      */
-    fun canonicalOf(id: String?): String? {
+    fun canonicalOf(id: String?, song: Song? = null): String? {
         if (id == null) return null
         val rec = recFor(id) ?: return null
         val likedSongs = likedById()
-        // A cover by another artist tied into song-links never borrows the original's heart.
-        if (otherArtist(rec, id, likedSongs)) return null
+        // A cover or another version/re-recording tied into song-links never borrows the original's heart.
+        if (otherRecording(rec, id, likedSongs, song)) return null
         val c = canonical(rec, LikedMusicCache.likedIds.value, LocalLikes.liked.value.keys, likedSongs) ?: return null
         return c.takeIf { it != id && !NotSame.blocked(id, it) }
     }
 
     /** Every id of the recording of [id] (its files, old addresses, YouTube songs), or none. */
-    fun membersOf(id: String?): Set<String> {
+    fun membersOf(id: String?, song: Song? = null): Set<String> {
         if (id == null) return emptySet()
         val rec = recFor(id) ?: return emptySet()
         val liked = likedById()
-        if (otherArtist(rec, id, liked)) return emptySet()
+        if (otherRecording(rec, id, liked, song)) return emptySet()
         val out = LinkedHashSet<String>()
         fileIdOf(rec.file)?.let(out::add)
         rec.also.forEach { p -> fileIdOf(p)?.let(out::add) }
         out.addAll(rec.old)
-        rec.ytm.filterNot { otherArtist(rec, it, liked) }.forEach(out::add)
+        rec.ytm.filterNot { otherRecording(rec, it, liked) }.forEach(out::add)
         return out.filterTo(LinkedHashSet()) { it == id || !NotSame.blocked(id, it) }
     }
 
@@ -337,11 +344,11 @@ object LibraryLinks {
     fun referenceOf(videoId: String?): String? = recFor(videoId)?.id
 
     /** Biblioteca's file for the song [videoId] is — unless you said they are two songs. */
-    fun libraryFileFor(videoId: String?): String? {
+    fun libraryFileFor(videoId: String?, song: Song? = null): String? {
         // BitChord Audio: else the Mac's release mapping (a compilation's copy, any release).
-        val rec = recFor(videoId) ?: return Releases.fileIdFor(videoId)
+        val rec = recFor(videoId) ?: return Releases.fileIdFor(videoId, song)
             ?.takeIf { videoId == it || !NotSame.blocked(videoId, it) }
-        if (videoId != null && otherArtist(rec, videoId, likedById())) return null
+        if (videoId != null && otherRecording(rec, videoId, likedById(), song)) return null
         val file = fileIdOf(rec.file) ?: return null
         if (videoId == file || NotSame.blocked(videoId, file)) return file.takeIf { videoId == it }
         return file
@@ -369,9 +376,10 @@ object LibraryLinks {
         val rec = recFor(id) ?: return emptyList()
         val liked = LikedMusicCache.likedIds.value
         val likedSongs = likedById()
-        if (otherArtist(rec, id, likedSongs)) return emptyList()
-        // BitChord Audio: never a cover by another artist the links tied to the file.
-        return rec.ytm.filterNot { otherArtist(rec, it, likedSongs) }.sortedBy { if (it in liked) 0 else 1 }
+        if (otherRecording(rec, id, likedSongs)) return emptyList()
+        // BitChord Audio: never a cover or another version the links tied to the file.
+        return rec.ytm.filterNot { otherRecording(rec, it, likedSongs) || NotSame.blocked(id, it) }
+            .sortedBy { if (it in liked) 0 else 1 }
     }
 
     private fun formatSeconds(s: Double): String {
@@ -385,6 +393,12 @@ object LibraryLinks {
      * here of old files that are gone move onto the library's file.
      */
     @Volatile private var appliedFor: String? = null
+
+    /** Re-runs [apply] after a manual unlink so stale aliases vanish from [LocalLikes]. */
+    fun reapply() {
+        appliedFor = null
+        scope.launch { runCatching { apply() } }
+    }
 
     private fun letters(s: String): String {
         val n = Normalizer.normalize(s, Normalizer.Form.NFD)
@@ -414,18 +428,48 @@ object LibraryLinks {
             !artistInPath(songArtist, recArtist) && !artistInPath(recArtist, songArtist)
     }
 
-    /** BitChord Audio: a liked or seen YouTube song of [rec] credited to another artist (a cover). */
-    private fun otherArtist(rec: Rec, id: String, likedSongs: Map<String, Song>): Boolean {
-        val song = likedSongs[id] ?: LocalLikes.seenSong(id) ?: return false
-        return isOtherArtist(rec.artist, song.artist)
+    private fun secondsOf(text: String?): Int? = text?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
+        ?.takeIf { it.isNotEmpty() }?.fold(0) { acc, n -> acc * 60 + n }?.takeIf { it > 0 }
+
+    /**
+     * Whether [song] is clearly another recording than [rec]: another artist (cover), another
+     * version kind (e.g. anniversary re-recording, live, acoustic, remix), or a non-video track
+     * whose length differs by more than 4.5 seconds.
+     */
+    internal fun isOtherRecording(rec: Rec, song: Song?): Boolean {
+        if (song == null) return false
+        if (isOtherArtist(rec.artist, song.artist)) return true
+        if (rec.title.isNotBlank() && song.title.isNotBlank()) {
+            val recKinds = com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(
+                rec.title,
+                rec.album.takeIf { !song.albumName.isNullOrBlank() },
+            )
+            val songKinds = com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(song.title, song.albumName)
+            if (recKinds != songKinds) return true
+        }
+        val isVideo = song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)
+        val songSec = secondsOf(song.durationText)
+        if (!isVideo && rec.seconds > 0 && songSec != null && kotlin.math.abs(rec.seconds - songSec) > 4.5) {
+            return true
+        }
+        return false
+    }
+
+    internal fun isOtherRecordingId(rec: Rec, id: String): Boolean =
+        otherRecording(rec, id, likedById())
+
+    /** BitChord Audio: a liked, seen, or supplied song of [rec] that is actually another recording. */
+    private fun otherRecording(rec: Rec, id: String, likedSongs: Map<String, Song>, hint: Song? = null): Boolean {
+        val song = hint?.takeIf { it.videoId == id } ?: likedSongs[id] ?: LocalLikes.seenSong(id) ?: return false
+        return isOtherRecording(rec, song)
     }
 
     /** BitChord Audio: the id a heart on [rec] goes to (see [canonicalOf]), or null. */
     private fun canonical(rec: Rec, liked: Set<String>, local: Set<String>, likedSongs: Map<String, Song>): String? {
         val file = fileIdOf(rec.file) ?: return null
-        // BitChord Audio: a liked YouTube song by another artist (a cover tied to the file by
-        // the links) is not this recording: it keeps its own heart.
-        val ytm = rec.ytm.filterNot { otherArtist(rec, it, likedSongs) }
+        // BitChord Audio: a liked YouTube song by another artist or another version tied to the
+        // file by the links is not this recording: it keeps its own heart.
+        val ytm = rec.ytm.filterNot { otherRecording(rec, it, likedSongs) }
         return ytm.firstOrNull { it in liked }
             ?: file.takeIf { it in local }
             ?: rec.old.firstOrNull { it in local }
@@ -441,7 +485,7 @@ object LibraryLinks {
     private fun apply() {
         if (helper == null || count() == 0) return
         val liked = LikedMusicCache.likedIds.value
-        val signature = "${_version.value}|${liked.size}|${LocalLikes.liked.value.size}"
+        val signature = "${_version.value}|${liked.size}|${LocalLikes.liked.value.size}|${NotSame.version.value}"
         if (signature == appliedFor) return
         appliedFor = signature
         val pairs = HashMap<String, String>()
@@ -453,7 +497,7 @@ object LibraryLinks {
         ids.addAll(LocalLikes.liked.value.keys)
         for (likedId in ids) {
             val rec = recFor(likedId) ?: continue
-            if (otherArtist(rec, likedId, likedSongs)) continue
+            if (otherRecording(rec, likedId, likedSongs)) continue
             if (!done.add(rec.id)) continue
             val file = fileIdOf(rec.file) ?: continue
             // A like kept here (the song isn't on YouTube) of an old file: onto the library's file.
@@ -471,7 +515,7 @@ object LibraryLinks {
             link(file)
             rec.also.forEach { p -> fileIdOf(p)?.let(::link) }
             rec.old.forEach(::link)
-            rec.ytm.filterNot { otherArtist(rec, it, likedSongs) }.forEach(::link)
+            rec.ytm.filterNot { otherRecording(rec, it, likedSongs) }.forEach(::link)
         }
         LocalLikes.aliasAll(pairs)
         TrackLog.d(TAG, "song links: ${done.size} liked recordings looked up, ${pairs.size} ids share a heart with their liked song${if (moved > 0) "; $moved like(s) moved onto the library's file" else ""}")

@@ -88,10 +88,12 @@ object LikeLinker {
                 }
             }.filterNot { it.isVideo }
             rows.firstOrNull { r ->
+                if (com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId)) return@firstOrNull false
                 val rKeys = OwnFileMatcher.titleKeys(r.title) + runCatching { OwnFileMatcher.soundKeys(r.title) }.getOrDefault(emptySet())
                 val rSec = TrackMatcher.secondsOf(r.durationText)
                 rKeys.any { it in keys } &&
                     (seconds == null || rSec == null || kotlin.math.abs(seconds - rSec) <= 3) &&
+                    OwnFileMatcher.sameRecording(song.title, song.albumName, seconds, r.title, r.albumName, rSec, lengthsChecked = true) &&
                     (OwnFileMatcher.sameArtist(song.artist, r.artist) || names.artists.any { OwnFileMatcher.sameArtist(it, r.artist) })
             }?.let { return it }
             delay(500)

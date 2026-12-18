@@ -436,6 +436,7 @@ object Downloads {
         runCatching { com.music.bitchord.data.sources.SourceMap.entry(videoId)?.file?.let { ids += it } }
         runCatching { ids += com.music.bitchord.data.sources.SourceMap.idsForFile(videoId) }
         ids.remove(videoId)
+        ids.removeAll { com.music.bitchord.data.sources.NotSame.blocked(videoId, it) }
         return ids.firstOrNull { it in saved }?.let(::verifiedSavedUri)
     }
 
