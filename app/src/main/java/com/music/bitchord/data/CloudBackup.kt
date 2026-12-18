@@ -38,6 +38,7 @@ object CloudBackup {
         "bitchord_bad_lyrics",
         "bitchord_lyric_offsets",
         "bitchord_local_likes",
+        "bitchord_not_same",
         "bitchord_artist_links",
         "bitchord_youtube_twins",
         "bitchord_youtube_refused",
@@ -125,6 +126,23 @@ object CloudBackup {
     /** Whatever this phone has nothing of, taken back from pCloud. */
     private suspend fun restoreMissing(context: Context, dir: String) {
         var restored = 0
+        // Merge manual unlinks ("not the same song") first so restored likes/links respect them.
+        run {
+            val name = "bitchord_not_same"
+            val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
+            val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull()
+            val remote = text?.let { runCatching { JSONObject(it) }.getOrNull() }
+            val remotePairs = remote?.optJSONObject("pairs")?.optJSONArray("v")?.let { a ->
+                (0 until a.length()).mapTo(HashSet()) { a.getString(it) }
+            }.orEmpty()
+            val localPairs = prefs.getStringSet("pairs", emptySet()).orEmpty()
+            if (remotePairs.any { it !in localPairs }) {
+                prefs.edit().putStringSet("pairs", localPairs + remotePairs).apply()
+                com.music.bitchord.data.sources.NotSame.reload(context)
+                restored++
+            }
+            if (localPairs.any { it !in remotePairs }) soon(name)
+        }
         for (name in MERGED) {
             // Added from pCloud: what another phone (or an old install) liked;
             // a "gone:" mark here keeps an un-like from coming back.
@@ -135,7 +153,11 @@ object CloudBackup {
             val add = JSONObject()
             remote.keys().forEach { k ->
                 val id = k.substringAfter(':')
-                if (k !in local && "gone:$id" !in local && !k.startsWith("gone:")) add.put(k, remote.getJSONObject(k))
+                val blockedLink = k.startsWith("link:") &&
+                    com.music.bitchord.data.sources.NotSame.blocked(id, remote.optJSONObject(k)?.optString("v"))
+                if (k !in local && "gone:$id" !in local && !k.startsWith("gone:") && !blockedLink) {
+                    add.put(k, remote.getJSONObject(k))
+                }
             }
             if (add.length() > 0) {
                 runCatching { decodeInto(add, prefs) }.onSuccess {
@@ -148,7 +170,7 @@ object CloudBackup {
             if (local.keys.any { !remote.has(it) }) soon(name)
         }
         for (name in PREFS) {
-            if (name in MERGED) continue
+            if (name in MERGED || name == "bitchord_not_same") continue
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             if (prefs.all.isNotEmpty()) continue
             val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull() ?: continue

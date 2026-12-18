@@ -192,5 +192,9 @@ describe('Library model', () => {
     expect(sameRecording('Natsu wo Matsu Sail no You ni (夏を待つセイル(帆)のように)', 273, '夏を待つセイル(帆)のように', 273)).toBe(true);
     expect(sameRecording('Antártida (Acústica)', 240, 'Esperando Un Resplandor (acústica)', 240)).toBe(false);
     expect(sameRecording("Nothing New (Taylor's Version) (From The Vault)", 250, "Forever Winter (Taylor's Version) (From The Vault)", 250)).toBe(false);
+    expect(sameRecording('Tenía Tanto Que Darte (Edición 20 aniversario)', 206, 'Tenía tanto que darte', 208)).toBe(false);
+    expect(sameRecording('Idiota (Edición 20 aniversario)', 198, 'Idiota', 198)).toBe(false);
+    expect(sameRecording('En qué estrella estará', 138, 'En qué estrella estará', 210)).toBe(false);
+    expect(sameRecording('Song (2020 Remaster)', 210, 'Song', 210)).toBe(true);
   });
 });

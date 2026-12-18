@@ -93,7 +93,10 @@ internal class OwnFirst(
                 }
             com.music.bitchord.data.sources.PreferredSource.YouTube ->
                 if (!YouTubeRefusals.has(song.videoId)) return null else return if (enabled) fileFor(song) else null
-            is com.music.bitchord.data.sources.PreferredSource.File -> return if (enabled) fileFor(song) else null
+            is com.music.bitchord.data.sources.PreferredSource.File ->
+                if (!com.music.bitchord.data.sources.NotSame.blocked(song.videoId, choice.id)) {
+                    return if (enabled) fileFor(song) else null
+                }
             null -> Unit
         }
         if (enabled) fileFor(song)?.let { return it }
@@ -104,7 +107,7 @@ internal class OwnFirst(
 
     /** [copy] in [song]'s place in the queue, sharing its heart. */
     private fun asStandIn(copy: Song, song: Song): Song? {
-        if (copy.videoId == song.videoId) return null
+        if (copy.videoId == song.videoId || com.music.bitchord.data.sources.NotSame.blocked(copy.videoId, song.videoId)) return null
         com.music.bitchord.data.LocalLikes.link(copy, song)
         com.music.bitchord.data.sources.SongOrigins.record(copy, song)
         return copy.copy(

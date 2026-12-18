@@ -60,13 +60,20 @@ object AlbumAppearances {
 
     /** BitChord Audio: the same recording — not just the same title (see OwnFileMatcher.sameRecording). */
     private fun same(a: Song, b: Song): Boolean = a.videoId == b.videoId ||
-        com.music.bitchord.data.sources.OwnFileMatcher.sameRecording(a.title, a.albumName, seconds(a), b.title, b.albumName, seconds(b))
+        (!com.music.bitchord.data.sources.NotSame.blocked(a.videoId, b.videoId) &&
+            com.music.bitchord.data.sources.OwnFileMatcher.sameRecording(a.title, a.albumName, seconds(a), b.title, b.albumName, seconds(b)))
 
     @Volatile
     private var index: Index? = null
 
     /** BitChord Audio: bumped when a fresh [index] is ready — what the stars redraw on. */
     val version = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /** Forces stars and album appearance lookups to re-evaluate (e.g. after unlinking). */
+    fun invalidate() {
+        index = null
+        version.value++
+    }
 
     @Volatile private var building = false
 
@@ -112,10 +119,25 @@ object AlbumAppearances {
      * off another album (or another upload) — null when it isn't liked anywhere.
      */
     fun likedCopy(song: Song): Song? {
-        if (LikeLookup.isLiked(song.videoId)) return song
+        // If a stale song-links entry falsely tied this track to a downloaded/linked recording of
+        // a different version or length, record its metadata so DownloadedCopies drops the false badge.
+        if (LocalLikes.seenSong(song.videoId) == null &&
+            (song.videoId in LocalLikes.links.value || song.videoId in com.music.bitchord.download.DownloadedCopies.ids.value)
+        ) {
+            LocalLikes.saw(song)
+            val rec = runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId) }.getOrNull()
+            if (rec != null && com.music.bitchord.data.library.LibraryLinks.isOtherRecording(rec, song)) {
+                com.music.bitchord.download.DownloadedCopies.invalidate()
+            }
+        }
+        if (LikeLookup.isLiked(song)) return song
         val key = keyOf(song.title, song.artist) ?: return null
         return index().likedByKey[key].orEmpty()
-            .firstOrNull { same(song, it) && LikeLookup.status(it.videoId) != com.music.bitchord.data.model.LikeStatus.INDIFFERENT }
+            .firstOrNull {
+                !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, it.videoId) &&
+                    same(song, it) &&
+                    LikeLookup.status(it.videoId) != com.music.bitchord.data.model.LikeStatus.INDIFFERENT
+            }
     }
 
     private fun albumOf(s: Song, source: String): Album? {

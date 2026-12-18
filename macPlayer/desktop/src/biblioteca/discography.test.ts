@@ -46,6 +46,27 @@ describe('titleKeys', () => {
     expect(titleKeys('Kagayaku sora no shijima (Spanish)').some((k) => titleKeys('Lacrimosa (Spanish)').includes(k))).toBe(false);
     expect(titleKeys('Estou Aqui (Estoy Aqui)').some((k) => titleKeys('Estoy Aqui').includes(k))).toBe(true);
   });
+
+  it('separates anniversary editions and re-recordings while keeping remasters and compilations matched', () => {
+    expect(
+      titleKeys('Tenía Tanto Que Darte (Edición 20 aniversario)').some((k) => titleKeys('Tenía tanto que darte').includes(k)),
+    ).toBe(false);
+    expect(
+      titleKeys('Idiota (Edición 20 aniversario)').some((k) => titleKeys('Idiota').includes(k)),
+    ).toBe(false);
+    expect(
+      titleKeys('Tenía Tanto Que Darte (Edición 20 aniversario)').some((k) =>
+        titleKeys('Idiota (Edición 20 aniversario)').includes(k),
+      ),
+    ).toBe(false);
+    expect(titleKeys('Song (Re-recorded)').some((k) => titleKeys('Song').includes(k))).toBe(false);
+    expect(titleKeys("Love Story (Taylor's Version)").some((k) => titleKeys('Love Story').includes(k))).toBe(false);
+    expect(titleKeys('SAKURA ドロップス (2024 Mix)').some((k) => titleKeys('SAKURA ドロップス').includes(k))).toBe(false);
+    // Genuine remasters and original mixes still match the studio recording.
+    expect(titleKeys('Song (2020 Remaster)').some((k) => titleKeys('Song').includes(k))).toBe(true);
+    expect(titleKeys('Song (20th Anniversary Remaster)').some((k) => titleKeys('Song').includes(k))).toBe(true);
+    expect(titleKeys('Song (Original Version)').some((k) => titleKeys('Song').includes(k))).toBe(true);
+  });
 });
 
 describe('artistAliases', () => {
@@ -86,7 +107,7 @@ describe('applyDiscography', () => {
           { id: 'MPREb_single', title: 'Makenaide', subtitle: 'Single • 1993', thumbnail: null, tracks: [{ videoId: 'single1', title: '負けないで', durationSec: 211, artists: ['ZARD'] }] },
           {
             id: 'MPREb_best',
-            title: 'ZARD Best Request',
+            title: 'ZARD Best Request ~35th Anniversary~',
             subtitle: 'Album • 2026',
             thumbnail: 't.jpg',
             tracks: [
@@ -110,6 +131,59 @@ describe('applyDiscography', () => {
     expect(recordings.r1.f).toBe('ZARD/Makenaide.m4a');
     expect(recordings.r1.releases.map((r: { id: string; type: string }) => `${r.id}:${r.type}`)).toEqual(['MPREb_single:single', 'MPREb_best:compilation']);
     expect(recordings['like-kw'].releases[0]).toMatchObject({ id: 'MPREb_best', y: 'best2', n: 2 });
+  });
+
+  it('does not link anniversary/re-recorded EP tracks and prunes stale mis-linked ids from song-links and releases', async () => {
+    const { releasesOf } = await import('./discography');
+    const root = mkdtempSync(join(tmpdir(), 'bib-nena-'));
+    mkdirSync(join(root, '.bitchord-library'));
+    const links = {
+      version: 1,
+      updated: 0,
+      songs: [
+        { id: 'nd1', f: 'Nena Daconte/He perdido los zapatos/01 - En qué estrella estará.m4a', t: 'En qué estrella estará', a: 'Nena Daconte', s: 210, y: ['yt_est_2006', 'yt_est_2026'] },
+        { id: 'nd2', f: 'Nena Daconte/Retales de carnaval/01 - Tenía tanto que darte.m4a', t: 'Tenía tanto que darte', a: 'Nena Daconte', s: 208, y: ['yt_ten_2008', 'yt_ten_2026'] },
+        { id: 'nd3', f: 'Nena Daconte/He perdido los zapatos/02 - Idiota.m4a', t: 'Idiota', a: 'Nena Daconte', s: 198, y: ['yt_idi_2006'] },
+      ],
+    };
+    writeFileSync(join(root, '.bitchord-library', 'song-links.json'), JSON.stringify(links));
+    const result = applyDiscography(root, {
+      artist: 'Nena Daconte',
+      artistId: null,
+      releases: [
+        {
+          id: 'MPREb_2006',
+          title: 'He perdido los zapatos',
+          subtitle: 'Album • 2006',
+          thumbnail: null,
+          tracks: [
+            { videoId: 'yt_est_2006', title: 'En qué estrella estará', durationSec: 210, artists: ['Nena Daconte'] },
+            { videoId: 'yt_idi_2006', title: 'Idiota', durationSec: 198, artists: ['Nena Daconte'] },
+          ],
+        },
+        {
+          id: 'MPREb_2026',
+          title: '20 años buscando los zapatos',
+          subtitle: 'EP • 2026',
+          thumbnail: null,
+          tracks: [
+            { videoId: 'yt_est_2026', title: 'En qué estrella estará', durationSec: 138, artists: ['Nena Daconte'] },
+            { videoId: 'yt_ten_2026', title: 'Tenía Tanto Que Darte (Edición 20 aniversario)', durationSec: 206, artists: ['Nena Daconte'] },
+            { videoId: 'yt_idi_2026', title: 'Idiota (Edición 20 aniversario)', durationSec: 198, artists: ['Nena Daconte'] },
+          ],
+        },
+      ],
+    });
+    expect(result.pruned).toBe(2);
+    expect(result.added).toBe(0);
+    const saved = JSON.parse(readFileSync(join(root, '.bitchord-library', 'song-links.json'), 'utf8'));
+    expect(saved.songs[0].y).toEqual(['yt_est_2006']);
+    expect(saved.songs[1].y).toEqual(['yt_ten_2008']);
+    expect(saved.songs[2].y).toEqual(['yt_idi_2006']);
+    await expect(releasesOf(root, 'yt_est_2026')).resolves.toBeNull();
+    await expect(releasesOf(root, 'yt_ten_2026')).resolves.toBeNull();
+    await expect(releasesOf(root, 'yt_idi_2026')).resolves.toBeNull();
+    await expect(releasesOf(root, 'yt_est_2006')).resolves.toMatchObject({ key: 'nd1', y: ['yt_est_2006'] });
   });
 
   it('links YTM tracks credited under reversed or Japanese artist aliases and writes series pointer', () => {

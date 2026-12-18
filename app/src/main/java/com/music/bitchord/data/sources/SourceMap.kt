@@ -62,7 +62,9 @@ object SourceMap {
     // BitChord Audio: a file link made by an older matcher is not trusted (it may be another
     // recording — a live take for the studio cut): only JioSaavn's part is kept until re-matched.
     fun entry(videoId: String): Entry? = libraryEntry(videoId)
-        ?: entries[videoId]?.let { e -> if (e.gen % 100 != MATCHER_VERSION) e.copy(file = null) else e }
+        ?: entries[videoId]?.let { e ->
+            if (e.gen % 100 != MATCHER_VERSION || (e.file != null && NotSame.blocked(videoId, e.file))) e.copy(file = null) else e
+        }
 
     /**
      * BitChord Audio: the song's file in the Mac's clean library (Biblioteca), from the song
@@ -70,9 +72,9 @@ object SourceMap {
      * library: the same recording, by its reference, whatever its file is called now.
      * What JioSaavn said is kept.
      */
-    private fun libraryEntry(videoId: String): Entry? {
+    private fun libraryEntry(videoId: String, song: Song? = null): Entry? {
         val links = com.music.bitchord.data.library.LibraryLinks
-        val file = links.libraryFileFor(videoId)?.takeIf { it != videoId } ?: return null
+        val file = links.libraryFileFor(videoId, song)?.takeIf { it != videoId && !NotSame.blocked(videoId, it) } ?: return null
         val kbps = links.recFor(videoId)?.kbps ?: 0
         val e = entries[videoId]
         return Entry(
@@ -89,7 +91,9 @@ object SourceMap {
     /** BitChord Audio: the YouTube ids matched to your file [fileId] (cheap; no library matching). */
     fun idsForFile(fileId: String): List<String> =
         (entries.filterValues { it.file == fileId && it.gen % 100 == MATCHER_VERSION }.keys +
-            com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(fileId)).distinct()
+            com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(fileId))
+            .filterNot { NotSame.blocked(fileId, it) }
+            .distinct()
 
     @Volatile private var audited = false
 
@@ -164,12 +168,13 @@ object SourceMap {
     private const val MATCHER_VERSION = 8
 
     /** The entry for [videoId], if it still holds for the library as it is. */
-    fun lookup(videoId: String): Entry? {
-        libraryEntry(videoId)?.let { return it }
+    fun lookup(videoId: String, song: Song? = null): Entry? {
+        libraryEntry(videoId, song)?.let { return it }
         val e = entries[videoId] ?: return null
         // Matched by an older matcher: matched again (keeping what JioSaavn said).
         if (e.gen % 100 != MATCHER_VERSION) return null
         if (e.file == null) return e.takeIf { it.gen == gen() }
+        if (NotSame.blocked(videoId, e.file)) return null
         // A file that has gone is matched again.
         return e.takeIf { WebDavRepository.has(e.file) }
             ?: run { entries.remove(videoId); null }
@@ -209,8 +214,9 @@ object SourceMap {
         com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(file.videoId).firstNotNullOfOrNull { id ->
             liked.firstOrNull { it.videoId == id }?.takeIf { it.videoId != file.videoId && !NotSame.blocked(file.videoId, it.videoId) }
         }?.let { return it }
-        counterparts[file.videoId]?.let { id -> liked.firstOrNull { it.videoId == id }?.let { return it } }
-        val mapped = entries.entries.firstOrNull { it.value.file == file.videoId }?.key
+        counterparts[file.videoId]?.takeUnless { NotSame.blocked(file.videoId, it) }
+            ?.let { id -> liked.firstOrNull { it.videoId == id }?.let { return it } }
+        val mapped = entries.entries.firstOrNull { it.value.file == file.videoId && !NotSame.blocked(file.videoId, it.key) }?.key
         val byMap = mapped?.let { id -> liked.firstOrNull { it.videoId == id } }
             ?.takeIf { s -> OwnFileMatcher.sameRecording(s.title, s.albumName, seconds(s.durationText), file.title, file.albumName, seconds(file.durationText)) }
         val found = byMap ?: run {
@@ -218,6 +224,7 @@ object SourceMap {
             val keys = OwnFileMatcher.titleKeys(file.title) + runCatching { OwnFileMatcher.soundKeys(file.title) }.getOrDefault(emptySet())
             val seconds = seconds(file.durationText)
             keys.flatMap { index[it].orEmpty() }.distinct()
+                .filter { !NotSame.blocked(file.videoId, it.videoId) }
                 .filter { OwnFileMatcher.sameArtist(file.artist, it.artist) || ArtistLinks.linked(it.artist, file.artist) }
                 // BitChord Audio: the same recording, both ways (see OwnFileMatcher.sameRecording).
                 // In a Liked Music queue the length may differ (another upload), never the kind.
@@ -262,7 +269,17 @@ object SourceMap {
 
     /** BitChord Audio: what [videoId] was matched to is wrong — matched again next time. */
     fun forget(videoId: String) {
-        if (entries.remove(videoId) != null) save()
+        counterparts.remove(videoId)
+        counterparts.entries.removeIf { it.value == videoId }
+        noCounterpart.remove(videoId)
+        var changed = entries.remove(videoId) != null
+        for ((k, e) in entries.entries.toList()) {
+            if (e.file == videoId) {
+                entries.remove(k)
+                changed = true
+            }
+        }
+        if (changed) save()
     }
 
     fun record(videoId: String, file: Song?) {

@@ -101,23 +101,43 @@ export function primaryArtist(name: string): string {
 const artistKey = (name: string) => norm(primaryArtist(name)) || norm(name);
 
 const BASE_VERSION =
-  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|inst\.?|music\s*box|orgel|remaster(?:ed)?\s*\d*)\b|オルゴール/gi;
+  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|maqueta|inst\.?|music\s*box|orgel|re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n)|reimagined|reworked|redux|revisited|nueva\s+versi[oó]n|new\s+version|taylor['’]?s\s+version)\b|オルゴール/gi;
 const NAMED_VER =
-  /(?:[(（【\[]|[-–]\s*|(?<=[^\x00-\x7F])\s+)([a-z0-9.'’\-\s]{1,40}?)\s+(?:ver\.?|version|ヴァージョン|バージョン)(?=[)）】\]\-–.\s]|$)/gi;
-const ANY_VER = /\b(?:ver\.?|version)\b|ヴァージョン|バージョン/i;
+  /(?:[(（【\[]|[-–]\s*|(?<=[^\x00-\x7F])\s+)([a-z0-9áéíóúñ.'’\-\s]{1,40}?)\s+(?:ver\.?|versi[oó]n|version|ヴァージョン|バージョン)(?=[)）】\]\-–.\s]|$)/gi;
+const ANY_VER = /\b(?:ver\.?|versi[oó]n|version)\b|ヴァージョン|バージョン/i;
+const REMASTER_NOTE = /\bremaster(?:ed|s)?\b|リマスター/i;
+const ORIGINAL_OR_ALBUM_VER = /^(?:original|album|explicit|clean|radio|standard)$/i;
+const NOTE_ANNIVERSARY = /\b(?:aniversario|anniversary)\b/i;
+const NOTE_EDITION_OR_MIX =
+  /\b(?:edici[oó]n\s+(?:especial|\d+)|special\s+edition|\d{4}\s+(?:ver\.?|versi[oó]n|version|mix|edit)|(?:ver\.?|versi[oó]n|version|mix|edit)\s+\d{4})\b/i;
 const STRIP_TRAILING_VER =
-  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|first\s*take|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
+  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|first\s*take|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|versi[oó]n|version|edici[oó]n|aniversario|anniversary|re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n))\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|versi[oó]n|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|versi[oó]n|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
 
 export const isLivePath = (path?: string | null) => !!path && /(?:^|\/)(?:lives?|directos?)\//i.test(path);
 
 function canonicalBaseToken(raw: string): string {
-  const t = raw.toLowerCase().replace(/[^a-z0-9áéíóú]+/g, '');
+  const t = raw.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/g, '');
   if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged' || t === 'firsttake') return 'live';
   if (t === 'instrumental' || t === 'karaoke' || t === 'offvocal' || t === 'withoutvocal' || t === 'novocal' || t === 'lessvocal' || t === 'inst') {
     return 'instrumental';
   }
   if (t === 'tvsize' || t === 'tvedit' || t === 'tvver') return 'tv';
   if (t === 'acústico' || t === 'acústica' || t === 'acustico' || t === 'acustica') return 'acoustic';
+  if (t === 'maqueta') return 'demo';
+  if (
+    t.startsWith('rerecord') ||
+    t.startsWith('regrab') ||
+    t === 'reimagined' ||
+    t === 'reworked' ||
+    t === 'redux' ||
+    t === 'revisited' ||
+    t === 'nuevaversión' ||
+    t === 'nuevaversion' ||
+    t === 'newversion' ||
+    t === 'taylorsversion'
+  ) {
+    return 'rerecord';
+  }
   if (t === 'reechoed') return 'reechoed';
   if (raw === 'オルゴール' || t === 'musicbox' || t === 'orgel') return 'orgel';
   return t;
@@ -128,7 +148,7 @@ function stripVersionSuffix(s: string, namedQualifiers: string[] = []): string {
   for (const q of namedQualifiers) {
     const escaped = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (escaped) {
-      cur = cur.replace(new RegExp(`(?:\\s*[-–]\\s*|\\s+)${escaped}\\s+(?:ver\\.?|version|ヴァージョン|バージョン)[-\\.\\s]*$`, 'i'), '').trim();
+      cur = cur.replace(new RegExp(`(?:\\s*[-–]\\s*|\\s+)${escaped}\\s+(?:ver\\.?|versi[oó]n|version|ヴァージョン|バージョン)[-\\.\\s]*$`, 'i'), '').trim();
     }
   }
   for (let i = 0; i < 3; i++) {
@@ -147,6 +167,15 @@ function extractVersion(title: string, path?: string | null): { version: string;
     const tok = canonicalBaseToken(m[0]!);
     if (tok) tokens.add(tok);
   }
+  const notes = [
+    ...extractParenGroups(title),
+    ...stripParenGroups(title).split(/\s+[-–]\s+/).slice(1),
+  ];
+  for (const note of notes) {
+    if (REMASTER_NOTE.test(note)) continue;
+    if (NOTE_ANNIVERSARY.test(note)) tokens.add('anniversary');
+    if (NOTE_EDITION_OR_MIX.test(note)) tokens.add('edition');
+  }
   for (const m of title.matchAll(NAMED_VER)) {
     const rawQual = m[1]!.replace(/^[\s\-–]+|[\s\-–]+$/g, '');
     qualifiers.push(rawQual);
@@ -154,9 +183,11 @@ function extractVersion(title: string, path?: string | null): { version: string;
       .replace(BASE_VERSION, ' ')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '');
-    if (qual && qual !== 'the' && qual !== 'a') tokens.add(`ver:${qual}`);
+    if (qual && qual !== 'the' && qual !== 'a' && !ORIGINAL_OR_ALBUM_VER.test(qual)) tokens.add(`ver:${qual}`);
   }
-  if (!tokens.size && ANY_VER.test(title)) tokens.add('ver');
+  if (!tokens.size && ANY_VER.test(title) && !/\b(?:original|album|explicit|clean|radio|standard)\s+(?:ver\.?|versi[oó]n|version)\b/i.test(title)) {
+    tokens.add('ver');
+  }
   return { version: [...tokens].sort().join('+'), qualifiers };
 }
 
@@ -181,7 +212,7 @@ function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
 
 const HAS_CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const NON_TITLE_PAREN =
-  /^(?:\d{4}|.*\b(?:ver\.?|version|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|mix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|demo|maqueta|inst\.?|music\s*box|orgel|edit|remaster(?:ed)?|re-?recording|from\s+the\s+vault|bonus(?:\s+track)?|deluxe|single|album|radio|extended|explicit|clean|original|intro|outro|encore|spanish|english|japanese|korean|french|chinese|feat\.?|ft\.?|featuring|with|con|taylor['’]?s\s+version)\b.*)$/i;
+  /^(?:\d{4}|.*\b(?:ver\.?|versi[oó]n|version|edici[oó]n|edition|aniversario|anniversary|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|mix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|demo|maqueta|inst\.?|music\s*box|orgel|edit|remaster(?:ed)?|re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n)|reimagined|reworked|redux|revisited|from\s+the\s+vault|bonus(?:\s+track)?|deluxe|single|album|radio|extended|explicit|clean|original|intro|outro|encore|spanish|english|japanese|korean|french|chinese|feat\.?|ft\.?|featuring|with|con|taylor['’]?s\s+version)\b.*)$/i;
 
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone. */
 export function titleKeys(title: string, path?: string | null): string[] {
@@ -211,7 +242,7 @@ export function titleKeys(title: string, path?: string | null): string[] {
   for (const part of withoutParens.split(/\s+[-–]\s+/)) {
     BASE_VERSION.lastIndex = 0;
     const stripped = stripVersionSuffix(part, qualifiers);
-    const pureAsciiVer = /^[\x00-\x7F]+$/.test(part) && (BASE_VERSION.test(part) || ANY_VER.test(part));
+    const pureAsciiVer = !HAS_CJK.test(part) && (BASE_VERSION.test(part) || ANY_VER.test(part) || NOTE_ANNIVERSARY.test(part) || NOTE_EDITION_OR_MIX.test(part));
     BASE_VERSION.lastIndex = 0;
     if (!pureAsciiVer && stripped) {
       const k = norm(stripped);

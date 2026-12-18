@@ -77,10 +77,37 @@ object LocalLikes {
     fun link(replacement: Song, original: Song) {
         seen[replacement.videoId] = replacement
         if (replacement.videoId == original.videoId || !isYouTubeId(original.videoId)) return
+        if (com.music.bitchord.data.sources.NotSame.blocked(replacement.videoId, original.videoId)) return
         if (_links.value[replacement.videoId] == original.videoId) return
         _links.value = _links.value + (replacement.videoId to original.videoId)
         prefs?.edit()?.putString(LINK + replacement.videoId, original.videoId)?.apply()
         CloudBackup.soon(PREFS)
+    }
+
+    /** Whether [id] and [targetId] can share a heart given whatever metadata is known for both. */
+    private fun compatibleLink(id: String, targetId: String, song: Song?): Boolean {
+        if (com.music.bitchord.data.sources.NotSame.blocked(id, targetId)) return false
+        val a = song ?: seen[id] ?: _liked.value[id] ?: WebDavRepository.song(id) ?: return true
+        val b = seen[targetId] ?: _liked.value[targetId]
+            ?: LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == targetId }
+            ?: WebDavRepository.song(targetId)
+            ?: return true
+        if (a.artist.isNotBlank() && b.artist.isNotBlank() &&
+            !OwnFileMatcher.sameArtist(a.artist, b.artist) &&
+            !com.music.bitchord.data.sources.ArtistLinks.linked(a.artist, b.artist)
+        ) return false
+        if (a.title.isNotBlank() && b.title.isNotBlank()) {
+            val bothAlbums = !a.albumName.isNullOrBlank() && !b.albumName.isNullOrBlank()
+            val ka = OwnFileMatcher.kindsOf(a.title, a.albumName.takeIf { bothAlbums })
+            val kb = OwnFileMatcher.kindsOf(b.title, b.albumName.takeIf { bothAlbums })
+            if (ka != kb) return false
+        }
+        val isVideo = a.isVideo || b.isVideo ||
+            SongVersions.looksLikeVideo(a) || SongVersions.looksLikeVideo(b)
+        val sa = seconds(a)
+        val sb = seconds(b)
+        if (!isVideo && sa != null && sb != null && kotlin.math.abs(sa - sb) > 4) return false
+        return true
     }
 
     /**
@@ -88,16 +115,22 @@ object LocalLikes {
      * recording's (song links: looked up for this one song), else another release of it in
      * Liked Music (the Mac's release mapping).
      */
-    fun youTubeOf(id: String): String? = _links.value[id]
-        ?: runCatching { com.music.bitchord.data.library.LibraryLinks.canonicalOf(id) }.getOrNull()
-        ?: runCatching { com.music.bitchord.data.library.Releases.likedCopyOf(id) }.getOrNull()
+    fun youTubeOf(id: String, song: Song? = null): String? =
+        _links.value[id]?.takeIf { compatibleLink(id, it, song) }
+            ?: runCatching { com.music.bitchord.data.library.LibraryLinks.canonicalOf(id, song) }.getOrNull()
+                ?.takeIf { compatibleLink(id, it, song) }
+            ?: runCatching { com.music.bitchord.data.library.Releases.likedCopyOf(id, song) }.getOrNull()
+                ?.takeIf { compatibleLink(id, it, song) }
 
     /** BitChord Audio: every id known to be the same song as [id] (your file, other uploads, the liked one). */
     fun sameAs(id: String): Set<String> {
         val links = _links.value
-        val roots = setOfNotNull(id, links[id] ?: youTubeOf(id))
+        val roots = setOfNotNull(id, links[id]?.takeUnless { com.music.bitchord.data.sources.NotSame.blocked(id, it) } ?: youTubeOf(id))
         val members = runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(id) }.getOrDefault(emptySet())
-        return roots + members + links.filter { (k, v) -> v in roots || k in roots }.flatMap { listOf(it.key, it.value) }
+        val all = roots + members + links.filter { (k, v) ->
+            !com.music.bitchord.data.sources.NotSame.blocked(k, v) && (v in roots || k in roots)
+        }.flatMap { listOf(it.key, it.value) }
+        return all.filterTo(LinkedHashSet()) { it == id || !com.music.bitchord.data.sources.NotSame.blocked(id, it) }
     }
 
     /** BitChord Audio: [a] and [b] are not the same song — a heart on one isn't on the other. */
@@ -106,6 +139,7 @@ object LocalLikes {
         if (drop.isEmpty()) return
         _links.value = _links.value - drop
         prefs?.edit()?.apply { drop.forEach { remove(LINK + it) } }?.apply()
+        CloudBackup.soon(PREFS)
     }
 
     /**
@@ -115,6 +149,7 @@ object LocalLikes {
      */
     fun alias(id: String, likedId: String) {
         if (id == likedId || _links.value[id] == likedId) return
+        if (com.music.bitchord.data.sources.NotSame.blocked(id, likedId)) return
         _links.value = _links.value + (id to likedId)
     }
 
@@ -125,9 +160,12 @@ object LocalLikes {
      */
     fun aliasAll(pairs: Map<String, String>) {
         val stored = prefs?.all?.keys?.filter { it.startsWith(LINK) }?.mapTo(HashSet()) { it.removePrefix(LINK) }.orEmpty()
-        val keep = _links.value.filter { (k, _) -> k in stored || k !in fromLibrary }
-        fromLibrary = pairs.keys
-        _links.value = keep + pairs.filter { (k, v) -> k != v }
+        val keep = _links.value.filter { (k, v) ->
+            (k in stored || k !in fromLibrary) && !com.music.bitchord.data.sources.NotSame.blocked(k, v)
+        }
+        val valid = pairs.filter { (k, v) -> k != v && !com.music.bitchord.data.sources.NotSame.blocked(k, v) }
+        fromLibrary = valid.keys
+        _links.value = keep + valid
     }
 
     /** The ids [aliasAll] put in, so a new set replaces them rather than piling up. */
@@ -347,8 +385,10 @@ object LocalLikes {
     /** Whether [a] and [b] are the same song: one title (in any script), one artist, one length. */
     fun sameSong(a: Song, b: Song): Boolean {
         if (a.videoId == b.videoId) return true
-        // A karaoke, live or other version is never the original.
+        if (com.music.bitchord.data.sources.NotSame.blocked(a.videoId, b.videoId)) return false
+        // A karaoke, live, re-recording, anniversary or other version is never the original.
         if (VARIANT.containsMatchIn(a.title) != VARIANT.containsMatchIn(b.title)) return false
+        if (OwnFileMatcher.kindsOf(a.title, a.albumName) != OwnFileMatcher.kindsOf(b.title, b.albumName)) return false
         val ka = runCatching { OwnFileMatcher.allKeys(a.title.replace(NOTE, "")) }.getOrDefault(emptySet()).filter { it.removePrefix("~").length >= 3 }
         val kb = runCatching { OwnFileMatcher.allKeys(b.title.replace(NOTE, "")) }.getOrDefault(emptySet())
         if (ka.none { it in kb }) return false
@@ -595,6 +635,12 @@ object LocalLikes {
                 }
             }
             .filterNot { it.isVideo }
+            .filterNot { com.music.bitchord.data.sources.NotSame.blocked(song.videoId, it.videoId) }
+            .filter { r ->
+                val rSec = TrackMatcher.secondsOf(r.durationText)
+                OwnFileMatcher.kindsOf(song.title, song.albumName) == OwnFileMatcher.kindsOf(r.title, r.albumName) &&
+                    (seconds == null || rSec == null || kotlin.math.abs(seconds - rSec) <= 4)
+            }
         val target = TrackMatcher.Target(title = song.title, artist = song.artist, album = song.albumName, durationSec = seconds)
         val keys = OwnFileMatcher.titleKeys(song.title)
         return (TrackMatcher.ranked(results, target).firstOrNull()

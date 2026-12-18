@@ -43,23 +43,43 @@ export interface ArtistDiscography {
 }
 
 const BASE_VERSION =
-  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|inst\.?|music\s*box|orgel)\b|オルゴール/gi;
+  /\b(cover|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*size|tv[\s-]*edit|tv[\s-]*ver\.?|demo|maqueta|inst\.?|music\s*box|orgel|re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n)|reimagined|reworked|redux|revisited|nueva\s+versi[oó]n|new\s+version|taylor['’]?s\s+version)\b|オルゴール/gi;
 const NAMED_VER =
-  /(?:[(（【\[]|[-–]\s*|(?<=[^\x00-\x7F])\s+)([a-z0-9.'’\-\s]{1,40}?)\s+(?:ver\.?|version|ヴァージョン|バージョン)(?=[)）】\]\-–.\s]|$)/gi;
-const ANY_VER = /\b(?:ver\.?|version)\b|ヴァージョン|バージョン/i;
+  /(?:[(（【\[]|[-–]\s*|(?<=[^\x00-\x7F])\s+)([a-z0-9áéíóúñ.'’\-\s]{1,40}?)\s+(?:ver\.?|versi[oó]n|version|ヴァージョン|バージョン)(?=[)）】\]\-–.\s]|$)/gi;
+const ANY_VER = /\b(?:ver\.?|versi[oó]n|version)\b|ヴァージョン|バージョン/i;
+const REMASTER_NOTE = /\bremaster(?:ed|s)?\b|リマスター/i;
+const ORIGINAL_OR_ALBUM_VER = /^(?:original|album|explicit|clean|radio|standard)$/i;
+const NOTE_ANNIVERSARY = /\b(?:aniversario|anniversary)\b/i;
+const NOTE_EDITION_OR_MIX =
+  /\b(?:edici[oó]n\s+(?:especial|\d+)|special\s+edition|\d{4}\s+(?:ver\.?|versi[oó]n|version|mix|edit)|(?:ver\.?|versi[oó]n|version|mix|edit)\s+\d{4})\b/i;
 const STRIP_TRAILING_VER =
-  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|first\s*take|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
+  /(?:\s*[-–]\s*[^-–]*?(?:\b(?:live|en directo|en vivo|tour|concert|unplugged|first\s*take|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|versi[oó]n|version|edici[oó]n|aniversario|anniversary|re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n))\b|ヴァージョン|バージョン)[-.\s]*$|\s+(?:live|acoustic|ac[uú]stic[oa]|instrumental|karaoke|without\s+vocal|off\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|ver\.?|versi[oó]n|version)[-.\s]*$|(?<=[^\x00-\x7F])\s+[a-z0-9.'’\-\s]{1,40}?(?:\b(?:ver\.?|versi[oó]n|version)\b|ヴァージョン|バージョン)[-.\s]*$)/i;
 
 export const isLivePath = (path?: string | null) => !!path && /(?:^|\/)(?:lives?|directos?)\//i.test(path);
 
 function canonicalBaseToken(raw: string): string {
-  const t = raw.toLowerCase().replace(/[^a-z0-9áéíóú]+/g, '');
+  const t = raw.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/g, '');
   if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged' || t === 'firsttake') return 'live';
   if (t === 'instrumental' || t === 'karaoke' || t === 'offvocal' || t === 'withoutvocal' || t === 'novocal' || t === 'lessvocal' || t === 'inst') {
     return 'instrumental';
   }
   if (t === 'tvsize' || t === 'tvedit' || t === 'tvver') return 'tv';
   if (t === 'acústico' || t === 'acústica' || t === 'acustico' || t === 'acustica') return 'acoustic';
+  if (t === 'maqueta') return 'demo';
+  if (
+    t.startsWith('rerecord') ||
+    t.startsWith('regrab') ||
+    t === 'reimagined' ||
+    t === 'reworked' ||
+    t === 'redux' ||
+    t === 'revisited' ||
+    t === 'nuevaversión' ||
+    t === 'nuevaversion' ||
+    t === 'newversion' ||
+    t === 'taylorsversion'
+  ) {
+    return 'rerecord';
+  }
   if (t === 'reechoed') return 'reechoed';
   if (raw === 'オルゴール' || t === 'musicbox' || t === 'orgel') return 'orgel';
   return t;
@@ -70,7 +90,7 @@ function stripVersionSuffix(s: string, namedQualifiers: string[] = []): string {
   for (const q of namedQualifiers) {
     const escaped = q.trim().replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     if (escaped) {
-      cur = cur.replace(new RegExp(`(?:\\s*[-–]\\s*|\\s+)${escaped}\\s+(?:ver\\.?|version|ヴァージョン|バージョン)[-\\.\\s]*$`, 'i'), '').trim();
+      cur = cur.replace(new RegExp(`(?:\\s*[-–]\\s*|\\s+)${escaped}\\s+(?:ver\\.?|versi[oó]n|version|ヴァージョン|バージョン)[-\\.\\s]*$`, 'i'), '').trim();
     }
   }
   for (let i = 0; i < 3; i++) {
@@ -89,6 +109,17 @@ function extractVersion(title: string, path?: string | null): { version: string;
     const tok = canonicalBaseToken(m[0]!);
     if (tok) tokens.add(tok);
   }
+  // Track-title-only anniversary/edition/dated-mix markers (never read off album names, so
+  // Best-Of / Anniversary compilations holding the original studio track still match).
+  const notes = [
+    ...extractParenGroups(title),
+    ...stripParenGroups(title).split(/\s+[-–]\s+/).slice(1),
+  ];
+  for (const note of notes) {
+    if (REMASTER_NOTE.test(note)) continue;
+    if (NOTE_ANNIVERSARY.test(note)) tokens.add('anniversary');
+    if (NOTE_EDITION_OR_MIX.test(note)) tokens.add('edition');
+  }
   for (const m of title.matchAll(NAMED_VER)) {
     const rawQual = m[1]!.replace(/^[\s\-–]+|[\s\-–]+$/g, '');
     qualifiers.push(rawQual);
@@ -96,9 +127,11 @@ function extractVersion(title: string, path?: string | null): { version: string;
       .replace(BASE_VERSION, ' ')
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, '');
-    if (qual && qual !== 'the' && qual !== 'a') tokens.add(`ver:${qual}`);
+    if (qual && qual !== 'the' && qual !== 'a' && !ORIGINAL_OR_ALBUM_VER.test(qual)) tokens.add(`ver:${qual}`);
   }
-  if (!tokens.size && ANY_VER.test(title)) tokens.add('ver');
+  if (!tokens.size && ANY_VER.test(title) && !/\b(?:original|album|explicit|clean|radio|standard)\s+(?:ver\.?|versi[oó]n|version)\b/i.test(title)) {
+    tokens.add('ver');
+  }
   return { version: [...tokens].sort().join('+'), qualifiers };
 }
 
@@ -168,7 +201,7 @@ function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
 
 const HAS_CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const NON_TITLE_PAREN =
-  /^(?:\d{4}|.*\b(?:ver\.?|version|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|mix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|demo|maqueta|inst\.?|music\s*box|orgel|edit|remaster(?:ed)?|re-?recording|from\s+the\s+vault|bonus(?:\s+track)?|deluxe|single|album|radio|extended|explicit|clean|original|intro|outro|encore|spanish|english|japanese|korean|french|chinese|feat\.?|ft\.?|featuring|with|con|taylor['’]?s\s+version)\b.*)$/i;
+  /^(?:\d{4}|.*\b(?:ver\.?|versi[oó]n|version|edici[oó]n|edition|aniversario|anniversary|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|mix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|demo|maqueta|inst\.?|music\s*box|orgel|edit|remaster(?:ed)?|re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n)|reimagined|reworked|redux|revisited|from\s+the\s+vault|bonus(?:\s+track)?|deluxe|single|album|radio|extended|explicit|clean|original|intro|outro|encore|spanish|english|japanese|korean|french|chinese|feat\.?|ft\.?|featuring|with|con|taylor['’]?s\s+version)\b.*)$/i;
 
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone; with its version. */
 export function titleKeys(title: string, path?: string | null): string[] {
@@ -199,7 +232,7 @@ export function titleKeys(title: string, path?: string | null): string[] {
   for (const part of withoutParens.split(/\s+[-–]\s+/)) {
     BASE_VERSION.lastIndex = 0;
     const stripped = stripVersionSuffix(part, qualifiers);
-    const pureAsciiVer = /^[\x00-\x7F]+$/.test(part) && (BASE_VERSION.test(part) || ANY_VER.test(part));
+    const pureAsciiVer = !HAS_CJK.test(part) && (BASE_VERSION.test(part) || ANY_VER.test(part) || NOTE_ANNIVERSARY.test(part) || NOTE_EDITION_OR_MIX.test(part));
     BASE_VERSION.lastIndex = 0;
     if (!pureAsciiVer && stripped) {
       const k = norm(stripped);
@@ -358,7 +391,11 @@ type Recording = {
  * main artist, title (romaji or Japanese), version and length (±4 s) all agree and no other
  * recording fits. Returns the ids added and the tracks left out as unsure.
  */
-export function applyDiscography(root: string, disco: ArtistDiscography, likes: LikedSong[] = []): { added: number; unsure: number; releases: number; mapped: number } {
+export function applyDiscography(
+  root: string,
+  disco: ArtistDiscography,
+  likes: LikedSong[] = [],
+): { added: number; unsure: number; releases: number; mapped: number; pruned?: number } {
   writeFileSync(artistFile(disco.artist), JSON.stringify(disco));
   const file = join(root, '.bitchord-library', 'song-links.json');
   const data = readSongLinks(file);
@@ -388,8 +425,10 @@ export function applyDiscography(root: string, disco: ArtistDiscography, likes: 
   }
 
   let added = 0;
+  let pruned = 0;
   let unsure = 0;
   const lines: string[] = [];
+  const prunedPairs: { videoId: string; recordingKey: string }[] = [];
   const found = new Map<string, { recording: Recording; refs: ReleaseRef[] }>();
   for (const release of disco.releases) {
     const type = releaseType(release);
@@ -399,6 +438,24 @@ export function applyDiscography(root: string, disco: ArtistDiscography, likes: 
       if (!track.videoId) return;
       if (track.artists.length && !track.artists.some((a) => [...artistAliases(firstCredit(a))].some((k) => artistKeys.has(k)))) return;
       let recording = byVideo.get(track.videoId);
+      if (recording) {
+        const trackVersion = versionOf(track.title, liveRelease ? 'Lives/' : null);
+        const recVersion = versionOf(recording.t, recording.f);
+        const versionMismatch = trackVersion !== recVersion;
+        const durationMismatch = !!recording.s && !!track.durationSec && Math.abs(recording.s - track.durationSec) > 4;
+        if (versionMismatch || durationMismatch) {
+          recording.y.delete(track.videoId);
+          if (recording.record?.y) {
+            recording.record.y = recording.record.y.filter((y) => y !== track.videoId);
+          }
+          byVideo.delete(track.videoId);
+          if (owner.get(track.videoId) === recording.key) owner.delete(track.videoId);
+          prunedPairs.push({ videoId: track.videoId, recordingKey: recording.key });
+          pruned++;
+          lines.push(`unlinked ${track.title} (${release.title}) ≠ ${recording.f ?? recording.t}`);
+          recording = undefined;
+        }
+      }
       if (!recording) {
         const candidates = new Map<string, Recording>();
         for (const k of titleKeys(track.title, liveRelease ? 'Lives/' : null)) for (const r of byKey.get(k) ?? []) candidates.set(r.key, r);
@@ -435,25 +492,25 @@ export function applyDiscography(root: string, disco: ArtistDiscography, likes: 
     });
   }
 
-  if (added && data) {
+  if ((added || pruned) && data) {
     backupOnce(root, file, 'song-links.json');
     data.updated = Date.now();
     atomic(file, JSON.stringify(data));
   }
-  const mapped = writeReleases(root, [...found.values()]);
-  if (added || mapped) {
+  const mapped = writeReleases(root, [...found.values()], prunedPairs);
+  if (added || pruned || mapped) {
     logLines(root, [
       {
         at: Date.now(),
         kind: 'note',
-        text: `YouTube Music releases of ${disco.artist}: ${disco.releases.length} read, ${mapped} recordings mapped to their releases, ${added} more ids in song-links, ${unsure} tracks left out as unsure. ${lines.slice(0, 15).join('; ')}`,
+        text: `YouTube Music releases of ${disco.artist}: ${disco.releases.length} read, ${mapped} recordings mapped to their releases, ${added} more ids in song-links${pruned ? `, ${pruned} stale ids pruned` : ''}, ${unsure} tracks left out as unsure. ${lines.slice(0, 15).join('; ')}`,
       },
     ]);
   }
   const index = readIndex();
   index[artistKey] = { at: Date.now(), releases: disco.releases.length, added };
   writeFileSync(indexFile(), JSON.stringify(index));
-  return { added, unsure, releases: disco.releases.length, mapped };
+  return { added, unsure, releases: disco.releases.length, mapped, ...(pruned ? { pruned } : {}) };
 }
 
 export function atomic(abs: string, text: string) {
@@ -532,8 +589,12 @@ export function seriesRefForRecording(root: string, key: string, file?: string |
  *   recordings/<1st hex of sha1(key)>.json            { "<recording key>": { t, a, f?, series?, y: [...], releases: [ReleaseRef] } }
  * The recording key is the song-links id for a Biblioteca file, else the BitChord Likes key.
  */
-export function writeReleases(root: string, entries: { recording: Recording; refs: ReleaseRef[] }[]): number {
-  if (!entries.length) return 0;
+export function writeReleases(
+  root: string,
+  entries: { recording: Recording; refs: ReleaseRef[] }[],
+  pruned: { videoId: string; recordingKey: string }[] = [],
+): number {
+  if (!entries.length && !pruned.length) return 0;
   const base = join(root, '.bitchord-library', 'releases');
   mkdirSync(join(base, 'videos'), { recursive: true });
   mkdirSync(join(base, 'recordings'), { recursive: true });
@@ -547,11 +608,21 @@ export function writeReleases(root: string, entries: { recording: Recording; ref
   const seriesCache = loadSeriesCache(root);
   const recShards = new Map<string, Record<string, unknown>>();
   const vidShards = new Map<string, Record<string, string>>();
+  const prunedByRec = new Map<string, Set<string>>();
+  for (const p of pruned) {
+    const set = prunedByRec.get(p.recordingKey) ?? new Set<string>();
+    set.add(p.videoId);
+    prunedByRec.set(p.recordingKey, set);
+  }
+  const writtenKeys = new Set<string>();
+  const writtenVideos = new Set<string>();
   for (const { recording, refs } of entries) {
+    writtenKeys.add(recording.key);
     const rs = shardOfKey(recording.key);
     if (!recShards.has(rs)) recShards.set(rs, read(join(base, 'recordings', `${rs}.json`)));
     const prevObj = recShards.get(rs)![recording.key] as { releases?: ReleaseRef[]; series?: string; seriesRoles?: SeriesRole[] } | undefined;
-    const previous = prevObj?.releases ?? [];
+    const prunedSet = prunedByRec.get(recording.key);
+    const previous = (prevObj?.releases ?? []).filter((p) => !prunedSet?.has(p.y));
     const merged = [...previous.filter((p) => !refs.some((r) => r.id === p.id && r.y === p.y)), ...refs].sort(
       (a, b) => (a.year ?? 9999) - (b.year ?? 9999) || a.title.localeCompare(b.title),
     );
@@ -574,9 +645,33 @@ export function writeReleases(root: string, entries: { recording: Recording; ref
       releases: merged,
     };
     for (const y of recording.y) {
+      writtenVideos.add(y);
       const vs = shardOfVideo(y);
       if (!vidShards.has(vs)) vidShards.set(vs, read(join(base, 'videos', `${vs}.json`)));
       vidShards.get(vs)![y] = recording.key;
+    }
+  }
+  // Remove pruned videoIds from recording and video shards (even if that recording had no new refs in this pass).
+  for (const [recKey, vids] of prunedByRec) {
+    if (!writtenKeys.has(recKey)) {
+      const rs = shardOfKey(recKey);
+      if (!recShards.has(rs)) recShards.set(rs, read(join(base, 'recordings', `${rs}.json`)));
+      const prevObj = recShards.get(rs)![recKey] as { y?: string[]; releases?: ReleaseRef[] } | undefined;
+      if (prevObj) {
+        recShards.get(rs)![recKey] = {
+          ...prevObj,
+          y: (prevObj.y ?? []).filter((y) => !vids.has(y)),
+          releases: (prevObj.releases ?? []).filter((r) => !vids.has(r.y)),
+        };
+      }
+    }
+    for (const y of vids) {
+      if (writtenVideos.has(y)) continue;
+      const vs = shardOfVideo(y);
+      if (!vidShards.has(vs)) vidShards.set(vs, read(join(base, 'videos', `${vs}.json`)));
+      if (vidShards.get(vs)![y] === recKey) {
+        delete vidShards.get(vs)![y];
+      }
     }
   }
   for (const [s, obj] of recShards) atomic(join(base, 'recordings', `${s}.json`), JSON.stringify(obj));

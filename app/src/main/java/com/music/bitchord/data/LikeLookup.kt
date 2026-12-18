@@ -1,6 +1,8 @@
 package com.music.bitchord.data
 
 import com.music.bitchord.data.model.LikeStatus
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.sources.NotSame
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 
@@ -19,12 +21,16 @@ object LikeLookup {
     @Volatile
     var toggle: ((String) -> Unit)? = null
 
-    fun status(videoId: String): LikeStatus? {
+    fun status(videoId: String): LikeStatus? = statusOf(videoId, null)
+
+    fun status(song: Song): LikeStatus? = statusOf(song.videoId, song)
+
+    private fun statusOf(videoId: String, song: Song?): LikeStatus? {
         val overrides = LikeState.overrides.value
         overrides[videoId]?.let { return it }
         if (LocalLikes.liked.value.containsKey(videoId)) return LikeStatus.LIKE
         if (videoId in LikedMusicCache.likedIds.value) return LikeStatus.LIKE
-        LocalLikes.youTubeOf(videoId)?.let { yt ->
+        LocalLikes.youTubeOf(videoId, song)?.let { yt ->
             overrides[yt]?.let { return it }
             if (yt in LikedMusicCache.likedIds.value) return LikeStatus.LIKE
             // BitChord Audio: linked to a song liked only here (not on YouTube).
@@ -35,11 +41,14 @@ object LikeLookup {
 
     fun isLiked(videoId: String): Boolean = status(videoId) == LikeStatus.LIKE
 
+    fun isLiked(song: Song): Boolean = status(song) == LikeStatus.LIKE
+
     /** Changes whenever any of what [status] reads changes. */
     val changes: Flow<Any> = combine(
         LikeState.overrides,
         LocalLikes.liked,
         LocalLikes.links,
         LikedMusicCache.likedIds,
-    ) { a, b, c, d -> listOf(a.size, a.hashCode(), b.size, c.size, d.size, d.hashCode()) }
+        NotSame.version,
+    ) { a, b, c, d, e -> listOf(a.size, a.hashCode(), b.size, c.size, c.hashCode(), d.size, d.hashCode(), e) }
 }

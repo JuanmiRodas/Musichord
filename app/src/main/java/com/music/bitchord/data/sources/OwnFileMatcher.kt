@@ -142,7 +142,10 @@ object OwnFileMatcher {
             // "Uta Choufugetsu (歌鳥風月)": the original title kept in brackets,
             // unless the bracket only says which version it is.
             NOTE.findAll(title).map { it.value.trim().trim('(', ')', '[', ']', '（', '）', '【', '】').trim() }
-                .filter { inner -> inner.isNotEmpty() && versionNotes("($inner)").isEmpty() && !GUEST_ONLY.matches(inner) }
+                .filter { inner ->
+                    inner.isNotEmpty() && versionNotes("($inner)").isEmpty() &&
+                        !REMASTER_NOTE.containsMatchIn(inner) && !GUEST_ONLY.matches(inner)
+                }
                 .forEach { add(it) }
         }
         return names.map { key(it) }.filter { it.length >= 2 }.toSet()
@@ -347,19 +350,52 @@ object OwnFileMatcher {
         "tribute" to Regex("""\btribute\b|トリビュート"""),
         "cover" to Regex("""\bcovers?\b|カバー|カヴァー"""),
         "remix" to Regex("""\bremix(es)?\b|リミックス|\bre-?mix\b"""),
-        "acoustic" to Regex("""\bacoustic\b|アコースティック"""),
+        "acoustic" to Regex("""\bacoustic\b|\bac[uú]stic[oa]\b|アコースティック"""),
         "karaoke" to Regex("""\bkaraoke\b|カラオケ|\binstrumental\b|\binst\.?\b|インスト|\boff vocal\b"""),
         "orchestra" to Regex("""\borchestra|\bsymphonic\b|オーケストラ|\bpiano (ver|collection)"""),
         "short" to Regex("""\btv\s*size\b|tvサイズ|ｔｖサイズ|テレビサイズ|\bshort ver|\bradio edit\b"""),
-        "demo" to Regex("""\bdemo\b"""),
+        "demo" to Regex("""\bdemo\b|\bmaqueta\b"""),
     )
 
-    /** What kind of recording [title] off [album] is: "live", "remix"… — empty for the studio cut. */
+    private val REMASTER_NOTE = Regex("""\bremaster(?:ed|s)?\b|リマスター""", RegexOption.IGNORE_CASE)
+    private val ORIGINAL_OR_ALBUM_VER = Regex("""\b(?:original|album|explicit|clean|radio|standard)\s+(?:ver\.?|versi[oó]n|version|mix|edit)\b|\boriginal\s+mix\b""", RegexOption.IGNORE_CASE)
+    private val TITLE_ANNIVERSARY = Regex("""\b(?:aniversario|anniversary)\b""", RegexOption.IGNORE_CASE)
+    private val TITLE_RERECORD = Regex(
+        """\b(?:re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n)|reimagined|reworked|redux|revisited|nueva\s+versi[oó]n|new\s+version|taylor['’]?s\s+version)\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TITLE_EDITION_OR_MIX = Regex(
+        """\b(?:edici[oó]n\s+(?:especial|\d+)|special\s+edition|\d{4}\s+(?:ver\.?|versi[oó]n|version|mix|edit)|(?:ver\.?|versi[oó]n|version|mix|edit)\s+\d{4})\b""",
+        RegexOption.IGNORE_CASE,
+    )
+    private val TITLE_EXPLICIT_VER = Regex("""\b(?:ver\.?|versi[oó]n|version)\b|バージョン|ヴァージョン""", RegexOption.IGNORE_CASE)
+
+    /**
+     * Track-title-only version markers (re-recordings, anniversary editions, dated mixes/versions).
+     * Never read off the album name, so Best-Of / Anniversary compilations holding the original
+     * studio recording still match the original track.
+     */
+    private fun titleVersionKinds(notes: String, baseKinds: Set<String>): Set<String> {
+        val clean = notes.trim()
+        if (clean.isEmpty()) return emptySet()
+        val isRemaster = REMASTER_NOTE.containsMatchIn(clean)
+        val out = LinkedHashSet<String>()
+        if (!isRemaster && TITLE_ANNIVERSARY.containsMatchIn(clean)) out += "anniversary"
+        if (TITLE_RERECORD.containsMatchIn(clean)) out += "rerecord"
+        if (!isRemaster && !ORIGINAL_OR_ALBUM_VER.containsMatchIn(clean) && TITLE_EDITION_OR_MIX.containsMatchIn(clean)) out += "edition"
+        if (out.isEmpty() && baseKinds.isEmpty() && !isRemaster && !ORIGINAL_OR_ALBUM_VER.containsMatchIn(clean) && TITLE_EXPLICIT_VER.containsMatchIn(clean)) {
+            out += "altver"
+        }
+        return out
+    }
+
+    /** What kind of recording [title] off [album] is: "live", "remix", "anniversary"… — empty for the studio cut. */
     fun kindsOf(title: String, album: String?): Set<String> {
         // The title's bracketed notes and anything after a dash ("Song - Live at X"); the album whole.
         val notes = versionNotesRaw(title) + " " + (SEPARATOR.split(title).drop(1).joinToString(" "))
         val text = (notes + " " + album.orEmpty()).lowercase(Locale.ROOT)
-        return KINDS.filter { (_, re) -> re.containsMatchIn(text) }.map { it.first }.toSet()
+        val base = KINDS.filter { (_, re) -> re.containsMatchIn(text) }.map { it.first }.toSet()
+        return base + titleVersionKinds(notes, base)
     }
 
     /**
@@ -505,14 +541,17 @@ object OwnFileMatcher {
         """\btribute\b|トリビュート""",
         """\bcovers?\b|カバー|カヴァー""",
         """\bremix(es)?\b|リミックス""",
-        """\bacoustic\b|アコースティック""",
+        """\bacoustic\b|\bac[uú]stic[oa]\b|アコースティック""",
         """\bkaraoke\b|カラオケ|\binstrumental\b|\boff vocal\b""",
         """\borchestra|\bsymphonic\b|オーケストラ|\bpiano (ver|collection)""",
     ).map { Regex(it) }
 
     private val VERSION_WORDS = listOf(
         "live", "tv", "size", "karaoke", "instrumental", "inst", "off vocal", "remix", "mix", "acoustic",
-        "demo", "short", "ver", "version", "edit", "cover", "directo", "en vivo",
+        "acústica", "acústico", "acustica", "acustico", "demo", "maqueta", "short", "ver", "version", "versión",
+        "edit", "edición", "edicion", "edition", "aniversario", "anniversary", "cover", "directo", "en vivo",
+        "regrabación", "regrabacion", "regrabada", "regrabado",
+        "rerecorded", "rerecording", "re-recorded", "re-recording", "reimagined", "reworked", "redux", "revisited",
     )
 
     /** The bracketed notes of a title, lower-cased: "(TV Live)" → "tv live". */
@@ -560,26 +599,46 @@ object OwnFileMatcher {
         youTubeRefused: Boolean = false,
     ): Verdict {
         // A copy picked by hand from another source holds without pCloud.
-        (PreferredSource.get(title, artist, album) as? PreferredSource.Chosen)
+        (PreferredSource.get(title, artist, album, durationSec) as? PreferredSource.Chosen)
             ?.takeUnless { NotSame.blocked(videoId, it.song.videoId) }?.let { return Play(it.song) }
         if (!WebDavRepository.isConfigured()) return Keep("pCloud not connected")
         val librarySize = WebDavRepository.count()
+        val hintSong = videoId?.let {
+            Song(
+                videoId = it,
+                title = title,
+                artist = artist,
+                thumbnailUrl = null,
+                durationText = durationSec?.takeIf { s -> s > 0 }?.let { s -> "%d:%02d".format(s / 60, s % 60) },
+                albumName = album,
+            )
+        }
         // BitChord Audio: a song the song links place in the Mac's library needs no listing.
-        if (librarySize == 0 && com.music.bitchord.data.library.LibraryLinks.libraryFileFor(videoId) == null) return Keep("pCloud library not loaded yet")
-        when (val choice = PreferredSource.get(title, artist, album)) {
+        if (librarySize == 0 && com.music.bitchord.data.library.LibraryLinks.libraryFileFor(videoId, hintSong) == null) return Keep("pCloud library not loaded yet")
+        when (val choice = PreferredSource.get(title, artist, album, durationSec)) {
             PreferredSource.YouTube -> if (!youTubeRefused) return Keep("you chose YouTube for this song")
             is PreferredSource.Chosen -> if (!NotSame.blocked(videoId, choice.song.videoId)) return Play(choice.song)
-            is PreferredSource.File -> WebDavRepository.song(choice.id)?.let { return Play(it) }
+            is PreferredSource.File -> if (!NotSame.blocked(videoId, choice.id)) {
+                WebDavRepository.song(choice.id)?.let { return Play(it) }
+            }
             null -> Unit
         }
         val pref = com.music.bitchord.data.settings.AppSettings.sourcePreference.value
         if (!youTubeRefused && pref == com.music.bitchord.data.settings.AppSettings.SOURCE_YOUTUBE_FIRST) return Keep("Settings: YouTube first")
+        val videoUpload = VIDEO_UPLOAD.containsMatchIn(title)
         // Worked out before for this song (see SourceMap): no matching again.
-        val known = videoId?.let(SourceMap::lookup)?.takeUnless { NotSame.blocked(videoId, it.file) }
+        val known = videoId?.let { SourceMap.lookup(it, hintSong) }
+            ?.takeUnless { NotSame.blocked(videoId, it.file) }
             // A remembered "no file" is asked again when YouTube refuses the song.
             ?.takeUnless { youTubeRefused && it.file == null }
-        val best = if (known != null) {
-            known.file?.let(SourceMap::fileSong)
+        val knownFile = known?.file?.let(SourceMap::fileSong)?.takeIf { f ->
+            val fSec = f.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
+            val sameKinds = kindsOf(title, album) == kindsOf(f.title, f.albumName.takeIf { !album.isNullOrBlank() })
+            val sameLen = videoUpload || durationSec == null || fSec == null || abs(durationSec - fSec) <= 4
+            sameKinds && sameLen
+        }
+        val best = if (known != null && (known.file == null || knownFile != null)) {
+            knownFile
                 ?: return Keep("no file of yours matches ($librarySize songs in your library)")
         } else {
             // BitChord Audio: never one you said is another song.

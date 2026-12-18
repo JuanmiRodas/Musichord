@@ -58,6 +58,22 @@ object SongOrigins {
                 durationText = o.optString("duration").ifBlank { null },
                 thumbnailUrl = o.optString("thumb").ifBlank { null },
             )
-        }.getOrNull()
+        }.getOrNull()?.takeUnless { NotSame.blocked(copyId, it.videoId) }
+    }
+
+    /** Drops any remembered origin link between [a] and [b] in either direction. */
+    fun forget(a: String, b: String) {
+        val p = prefs ?: return
+        val edit = p.edit()
+        var changed = false
+        for ((copyId, origId) in listOf(a to b, b to a)) {
+            val v = p.getString(copyId, null) ?: continue
+            val id = runCatching { JSONObject(v).optString("id") }.getOrNull()
+            if (id == origId) {
+                edit.remove(copyId)
+                changed = true
+            }
+        }
+        if (changed) edit.apply()
     }
 }
