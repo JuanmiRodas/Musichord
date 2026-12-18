@@ -156,7 +156,14 @@ object Releases {
             val songKinds = com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(song.title, song.albumName)
             if (infoKinds != songKinds) return true
         }
-        val recSec = info.file?.let(LibraryLinks::fileIdOf)?.let(LibraryLinks::recFor)?.seconds
+        val rec = info.file?.let(LibraryLinks::fileIdOf)?.let(LibraryLinks::recFor)
+        if (com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(
+                info.artist.ifBlank { song.artist },
+                rec?.album,
+                song.albumName,
+            )
+        ) return true
+        val recSec = rec?.seconds
         val songSec = secondsOf(song.durationText)
         val isVideo = song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)
         if (!isVideo && recSec != null && recSec > 0 && songSec != null && kotlin.math.abs(recSec - songSec) > 4.5) {

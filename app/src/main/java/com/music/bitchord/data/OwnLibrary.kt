@@ -139,7 +139,11 @@ object OwnLibrary {
         val ka = OwnFileMatcher.allKeys(a.title)
         val kb = OwnFileMatcher.allKeys(b.title)
         if (ka.none { it in kb }) return false
-        return OwnFileMatcher.sameRecording(a.title, a.albumName, seconds(a), b.title, b.albumName, seconds(b))
+        return OwnFileMatcher.sameRecording(
+            a.title, a.albumName, seconds(a),
+            b.title, b.albumName, seconds(b),
+            artist = a.artist.ifBlank { b.artist },
+        )
     }
 
     /** Whether two album names are the same release, in either script. */

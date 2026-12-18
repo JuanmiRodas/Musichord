@@ -58,19 +58,51 @@ object SongLinks {
      */
     fun linksOf(song: Song): List<Pair<String, String>> {
         val out = LinkedHashMap<String, String>()
+        fun add(id: String, label: String) {
+            if (id.isNotBlank() && id != song.videoId && !NotSame.blocked(song.videoId, id)) {
+                out.putIfAbsent(id, label)
+            }
+        }
         LocalLikes.youTubeOf(song.videoId, song)?.takeIf { it != song.videoId }?.let { orig ->
             val o = LocalLikes.songFor(orig) ?: LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == orig }
-            out[orig] = o?.let { "Replaces ${it.title} · ${it.artist}" } ?: "Replaces another song"
+            add(orig, o?.let { "Replaces ${it.title} · ${it.artist}" } ?: "Replaces another song")
         }
+        SongOrigins.originOf(song.videoId)?.let { o ->
+            add(o.videoId, "Replaces ${o.title} · ${o.artist}")
+        }
+        runCatching { AlbumAppearances.likedCopy(song) }.getOrNull()
+            ?.takeIf { it.videoId != song.videoId }
+            ?.let { c ->
+                add(c.videoId, "Shares heart with ${c.title} · ${c.artist}${c.albumName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}")
+            }
         val sec = song.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }?.fold(0) { a, p -> a * 60 + p }?.takeIf { it > 0 }
         (runCatching { OwnFileMatcher.decide(song.title, song.artist, sec, song.albumName, song.videoId) }.getOrNull() as? OwnFileMatcher.Play)
             ?.file?.takeIf { it.videoId != song.videoId }
-            ?.let { f -> out.putIfAbsent(f.videoId, "Plays as ${f.title} · ${f.artist} · ${f.albumName.orEmpty()} (pCloud)") }
+            ?.let { f -> add(f.videoId, "Plays as ${f.title} · ${f.artist} · ${f.albumName.orEmpty()} (pCloud)") }
+        if (WebDavConfig.isWebDavId(song.videoId)) {
+            runCatching { SourceMap.idsForFile(song.videoId) }.getOrDefault(emptyList())
+                .firstOrNull { it != song.videoId && !NotSame.blocked(song.videoId, it) }
+                ?.let { ytId ->
+                    val o = LocalLikes.songFor(ytId) ?: LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == ytId }
+                    add(ytId, o?.let { "Linked to ${it.title} · ${it.artist}${it.albumName?.takeIf { a -> a.isNotBlank() }?.let { a -> " · $a" }.orEmpty()}" } ?: "Linked to another song")
+                }
+            runCatching { SourceMap.likedSongFor(song) }.getOrNull()?.let { o ->
+                add(o.videoId, "Linked to ${o.title} · ${o.artist}${o.albumName?.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()}")
+            }
+            runCatching { LibraryLinks.placesOf(song.videoId) }.getOrDefault(emptyList()).forEach { placeId ->
+                if (placeId != song.videoId && !NotSame.blocked(song.videoId, placeId)) {
+                    val f = runCatching { SourceMap.fileSong(placeId) }.getOrNull()
+                    val label = f?.let { "Linked to ${it.title} · ${it.artist}${it.albumName?.takeIf { a -> a.isNotBlank() }?.let { a -> " · $a" }.orEmpty()} (pCloud)" }
+                        ?: "Linked to another pCloud file"
+                    add(placeId, label)
+                }
+            }
+        }
         SourceMap.saavnKeyOf(song.videoId)?.takeIf { SourceMap.saavnPlayable() && !NotSame.blocked(song.videoId, it) }
-            ?.let { k -> out.putIfAbsent(k, "Plays as JioSaavn's copy") }
+            ?.let { k -> add(k, "Plays as JioSaavn's copy") }
         (PreferredSource.get(song) as? PreferredSource.Chosen)?.song
             ?.takeIf { it.videoId != song.videoId && !NotSame.blocked(song.videoId, it.videoId) }
-            ?.let { c -> out.putIfAbsent(c.videoId, "Plays as ${c.title} · ${c.artist} (picked)") }
+            ?.let { c -> add(c.videoId, "Plays as ${c.title} · ${c.artist} (picked)") }
         return out.toList()
     }
 
@@ -83,9 +115,10 @@ object SongLinks {
         }
         // Detach the outlier track from every member of the other recording (file + YouTube IDs)
         // without severing legitimate links between the other recording's own members.
-        val songIsFile = WebDavConfig.isWebDavId(song.videoId) && LocalLikes.isYouTubeId(otherId)
-        val detached = if (songIsFile) otherId else song.videoId
-        val anchor = if (songIsFile) song.videoId else otherId
+        val songRecFile = runCatching { LibraryLinks.recFor(song.videoId)?.let { LibraryLinks.fileIdOf(it.file) } }.getOrNull()
+        val songIsCanonicalFile = songRecFile != null && songRecFile == song.videoId && otherId != songRecFile
+        val detached = if (songIsCanonicalFile) otherId else song.videoId
+        val anchor = if (songIsCanonicalFile) song.videoId else otherId
         val others = LinkedHashSet<String>()
         others += anchor
         runCatching { others += LibraryLinks.membersOf(anchor) }

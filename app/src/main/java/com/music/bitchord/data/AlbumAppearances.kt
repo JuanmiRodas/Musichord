@@ -65,7 +65,11 @@ object AlbumAppearances {
     /** BitChord Audio: the same recording — not just the same title (see OwnFileMatcher.sameRecording). */
     private fun same(a: Song, b: Song): Boolean = a.videoId == b.videoId ||
         (!com.music.bitchord.data.sources.NotSame.blocked(a.videoId, b.videoId) &&
-            com.music.bitchord.data.sources.OwnFileMatcher.sameRecording(a.title, a.albumName, seconds(a), b.title, b.albumName, seconds(b)))
+            com.music.bitchord.data.sources.OwnFileMatcher.sameRecording(
+                a.title, a.albumName, seconds(a),
+                b.title, b.albumName, seconds(b),
+                artist = a.artist.ifBlank { b.artist },
+            ))
 
     @Volatile
     private var index: Index? = null
@@ -74,7 +78,8 @@ object AlbumAppearances {
     val version = kotlinx.coroutines.flow.MutableStateFlow(0)
 
     /** Forces stars and album appearance lookups to re-evaluate (e.g. after unlinking). */
-    fun invalidate() {
+    fun invalidate(clearContext: Boolean = true) {
+        if (clearContext) com.music.bitchord.data.sources.AlbumVersionContext.invalidate()
         index = null
         version.value++
     }

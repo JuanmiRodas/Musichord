@@ -102,6 +102,12 @@ object LocalLikes {
             val kb = OwnFileMatcher.kindsOf(b.title, b.albumName.takeIf { bothAlbums })
             if (ka != kb) return false
         }
+        if (com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(
+                a.artist.ifBlank { b.artist },
+                a.albumName,
+                b.albumName,
+            )
+        ) return false
         val isVideo = a.isVideo || b.isVideo ||
             SongVersions.looksLikeVideo(a) || SongVersions.looksLikeVideo(b)
         val sa = seconds(a)
@@ -391,6 +397,12 @@ object LocalLikes {
         // A karaoke, live, re-recording, anniversary or other version is never the original.
         if (VARIANT.containsMatchIn(a.title) != VARIANT.containsMatchIn(b.title)) return false
         if (OwnFileMatcher.kindsOf(a.title, a.albumName) != OwnFileMatcher.kindsOf(b.title, b.albumName)) return false
+        if (com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(
+                a.artist.ifBlank { b.artist },
+                a.albumName,
+                b.albumName,
+            )
+        ) return false
         val ka = runCatching { OwnFileMatcher.allKeys(a.title.replace(NOTE, "")) }.getOrDefault(emptySet()).filter { it.removePrefix("~").length >= 3 }
         val kb = runCatching { OwnFileMatcher.allKeys(b.title.replace(NOTE, "")) }.getOrDefault(emptySet())
         if (ka.none { it in kb }) return false

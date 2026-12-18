@@ -452,6 +452,12 @@ object LibraryLinks {
             val songKinds = com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(song.title, song.albumName)
             if (recKinds != songKinds) return true
         }
+        if (com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(
+                rec.artist.ifBlank { song.artist },
+                rec.album,
+                song.albumName,
+            )
+        ) return true
         val isVideo = song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)
         val songSec = secondsOf(song.durationText)
         if (!isVideo && rec.seconds > 0 && songSec != null && kotlin.math.abs(rec.seconds - songSec) > 4.5) {

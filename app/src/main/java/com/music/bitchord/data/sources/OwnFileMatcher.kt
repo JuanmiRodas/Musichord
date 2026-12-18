@@ -267,6 +267,7 @@ object OwnFileMatcher {
                     // BitChord Audio: a compilation's track is the song of its own album: the
                     // compilation's name says nothing about which file it is.
                     return@filter sameArtist(artist, file.artist) &&
+                        !AlbumVersionContext.areIncompatibleAlbums(artist, album, file.albumName) &&
                         (album.isNullOrBlank() || sameAlbum(album, file.albumName) || com.music.bitchord.data.OwnLibrary.isCompilationName(album))
                 }
                 val limit = if (videoUpload && got < durationSec && got >= durationSec * 6 / 10) {
@@ -316,10 +317,12 @@ object OwnFileMatcher {
             // for is never the studio file, and one concert's take is not another's.
             .filter { file ->
                 val wantedAlbum = album ?: if (VIDEO_UPLOAD.containsMatchIn(title)) null else album
-                sameRecording(title, wantedAlbum, null, file.title, file.albumName, null, lengthsChecked = true) ||
+                sameRecording(title, wantedAlbum, null, file.title, file.albumName, null, lengthsChecked = true, artist = artist) ||
                     // A row that names no album (a video upload) says nothing of a live release;
                     // its title still has to say the same kind.
-                    (wantedAlbum.isNullOrBlank() && kindsOf(title, null) == kindsOf(file.title, null) && kindsOf(file.title, file.albumName).isEmpty())
+                    (wantedAlbum.isNullOrBlank() && kindsOf(title, null) == kindsOf(file.title, null) &&
+                        kindsOf(file.title, file.albumName).isEmpty() &&
+                        !AlbumVersionContext.isAlternateVersionAlbum(file.artist, file.albumName))
             }
             // BitChord Audio: the best copy of the recording wins, whichever
             // release it is filed under (a "Complete Best" at 320 kbps over the
@@ -408,11 +411,13 @@ object OwnFileMatcher {
         titleA: String, albumA: String?, secondsA: Int?,
         titleB: String, albumB: String?, secondsB: Int?,
         lengthsChecked: Boolean = false,
+        artist: String? = null,
     ): Boolean {
         val ka = kindsOf(titleA, albumA)
         val kb = kindsOf(titleB, albumB)
         if (ka != kb) return false
         if ("live" in ka && !sameAlbum(albumA, albumB)) return false
+        if (!artist.isNullOrBlank() && AlbumVersionContext.areIncompatibleAlbums(artist, albumA, albumB)) return false
         if (lengthsChecked) return true
         if (secondsA != null && secondsB != null) return abs(secondsA - secondsB) <= MAX_DRIFT_SEC
         return sameAlbum(albumA, albumB) || (albumA.isNullOrBlank() && albumB.isNullOrBlank())
@@ -635,7 +640,7 @@ object OwnFileMatcher {
             val fSec = f.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
             val sameKinds = kindsOf(title, album) == kindsOf(f.title, f.albumName.takeIf { !album.isNullOrBlank() })
             val sameLen = videoUpload || durationSec == null || fSec == null || abs(durationSec - fSec) <= 4
-            sameKinds && sameLen
+            sameKinds && sameLen && !AlbumVersionContext.areIncompatibleAlbums(artist, album, f.albumName)
         }
         val best = if (known != null && (known.file == null || knownFile != null)) {
             knownFile

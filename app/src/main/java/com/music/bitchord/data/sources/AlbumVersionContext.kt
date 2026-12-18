@@ -1,0 +1,302 @@
+package com.music.bitchord.data.sources
+
+import com.music.bitchord.data.AlbumAppearances
+import com.music.bitchord.data.LikedMusicCache
+import com.music.bitchord.data.model.durationMillis
+import com.music.bitchord.data.webdav.LibraryIndex
+import com.music.bitchord.data.webdav.WebDavRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
+
+/**
+ * BitChord Audio: album-context analysis per artist.
+ *
+ * Detects albums whose tracks share titles with other albums by the same artist
+ * but mostly have different durations or version markers (re-recordings, alternate
+ * versions, untagged live albums), so individual tracks whose duration happens to
+ * match by coincidence or is unknown stay separated from the original recordings.
+ *
+ * True compilations / Greatest Hits / Deluxe editions holding the original studio
+ * recordings stay compatible.
+ */
+object AlbumVersionContext {
+
+    internal const val SAME_DRIFT_SEC = 3
+    internal const val DIVERGENT_DRIFT_SEC = 4
+
+    internal data class TrackInfo(
+        val albumKey: String,
+        val albumName: String,
+        val title: String,
+        val baseTitleKeys: Set<String>,
+        val durationSec: Int?,
+        val kinds: Set<String>,
+    )
+
+    internal data class ArtistAlbumProfile(
+        val alternateAlbums: Set<String>,
+        val incompatiblePairs: Set<Pair<String, String>>,
+    ) {
+        companion object {
+            val EMPTY = ArtistAlbumProfile(emptySet(), emptySet())
+        }
+    }
+
+    private val NOTE_RE = Regex("""\s*[(\[（【][^)\]）】]*[)\]）】]\s*""")
+    private val DASH_SUFFIX_RE = Regex("""\s+[-–—/／|｜]\s+.*$""")
+    private val UNCLOSED_RE = Regex("""\s*[(\[（【][^)\]）】]*$""")
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val cache = ConcurrentHashMap<String, ArtistAlbumProfile>()
+    private val testOverrides = ConcurrentHashMap<String, ArtistAlbumProfile>()
+    private val inFlight = ConcurrentHashMap.newKeySet<String>()
+    @Volatile private var cacheStamp: String = ""
+
+    private fun artistKey(artist: String): String =
+        OwnFileMatcher.key(artist.substringBefore(',').trim())
+
+    private fun pairKey(a: String, b: String): Pair<String, String> =
+        if (a <= b) a to b else b to a
+
+    private fun durationSecOf(text: String?): Int? =
+        text?.split(':')
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.takeIf { it.isNotEmpty() }
+            ?.fold(0) { acc, n -> acc * 60 + n }
+            ?.takeIf { it > 0 }
+
+    internal fun baseTitleKeys(title: String): Set<String> {
+        val out = LinkedHashSet<String>()
+        OwnFileMatcher.titleKeys(title).filter { it.length >= 3 }.forEach(out::add)
+        val bare = title
+            .replace(NOTE_RE, " ")
+            .replace(UNCLOSED_RE, "")
+            .replace(DASH_SUFFIX_RE, "")
+            .trim()
+        OwnFileMatcher.key(bare).takeIf { it.length >= 3 }?.let(out::add)
+        val withoutNotes = title.replace(NOTE_RE, " ").replace(UNCLOSED_RE, "").trim()
+        OwnFileMatcher.key(withoutNotes).takeIf { it.length >= 3 }?.let(out::add)
+        return out
+    }
+
+    private fun sharesKey(a: TrackInfo, b: TrackInfo): Boolean =
+        a.baseTitleKeys.any { it in b.baseTitleKeys }
+
+    private fun isDivergent(a: TrackInfo, b: TrackInfo): Boolean =
+        a.kinds != b.kinds ||
+            (a.durationSec != null && b.durationSec != null && abs(a.durationSec - b.durationSec) > DIVERGENT_DRIFT_SEC)
+
+    private fun isSame(a: TrackInfo, b: TrackInfo): Boolean =
+        a.kinds == b.kinds &&
+            a.durationSec != null && b.durationSec != null &&
+            abs(a.durationSec - b.durationSec) <= SAME_DRIFT_SEC
+
+    internal fun analyze(tracks: List<TrackInfo>): ArtistAlbumProfile {
+        val valid = tracks.filter { it.albumKey.isNotBlank() && it.baseTitleKeys.isNotEmpty() }
+        if (valid.size < 2) return ArtistAlbumProfile.EMPTY
+
+        val byAlbum = valid.groupBy { it.albumKey }
+        if (byAlbum.size < 2) return ArtistAlbumProfile.EMPTY
+
+        val albumKeys = byAlbum.keys.toList()
+        val albumNames = byAlbum.mapValues { (_, list) -> list.first().albumName }
+
+        // 1. Pairwise incompatibility between distinct albums sharing titles.
+        val incompatiblePairs = LinkedHashSet<Pair<String, String>>()
+        for (i in albumKeys.indices) {
+            val aKey = albumKeys[i]
+            val aName = albumNames.getValue(aKey)
+            val aTracks = byAlbum.getValue(aKey)
+            for (j in i + 1 until albumKeys.size) {
+                val bKey = albumKeys[j]
+                val bName = albumNames.getValue(bKey)
+                if (OwnFileMatcher.sameAlbum(aName, bName)) continue
+                val bTracks = byAlbum.getValue(bKey)
+
+                var pairSame = 0
+                var pairDiff = 0
+                for (tA in aTracks) {
+                    val candidates = bTracks.filter { sharesKey(tA, it) }
+                    if (candidates.isEmpty()) continue
+                    val best = candidates.minWithOrNull(
+                        compareBy<TrackInfo> { if (it.kinds == tA.kinds) 0 else 1 }
+                            .thenBy { c ->
+                                if (tA.durationSec != null && c.durationSec != null) {
+                                    abs(tA.durationSec - c.durationSec)
+                                } else {
+                                    Int.MAX_VALUE
+                                }
+                            },
+                    ) ?: continue
+                    when {
+                        isDivergent(tA, best) -> pairDiff++
+                        isSame(tA, best) -> pairSame++
+                    }
+                }
+                if (pairDiff >= 2 && pairDiff * 100 >= (pairDiff + pairSame) * 40) {
+                    incompatiblePairs += pairKey(aKey, bKey)
+                }
+            }
+        }
+
+        // 2. Album-level alternate-version detection (covers career-spanning re-recordings
+        //    and untagged live albums spanning multiple earlier releases).
+        val alternateAlbums = LinkedHashSet<String>()
+        for (aKey in albumKeys) {
+            val aTracks = byAlbum.getValue(aKey)
+            if (aTracks.size < 2) continue
+            val aName = albumNames.getValue(aKey)
+            val explicitVersionTracks = aTracks.count { it.kinds.isNotEmpty() }
+
+            var sameCount = 0
+            var diffCount = 0
+            val divergentOtherAlbums = LinkedHashSet<String>()
+
+            for (tA in aTracks) {
+                val others = valid.filter { other ->
+                    other.albumKey != aKey &&
+                        !OwnFileMatcher.sameAlbum(aName, other.albumName) &&
+                        sharesKey(tA, other)
+                }
+                if (others.isEmpty()) continue
+                if (others.any { isSame(tA, it) }) {
+                    sameCount++
+                } else {
+                    val divOthers = others.filter { isDivergent(tA, it) }
+                    if (divOthers.isNotEmpty()) {
+                        diffCount++
+                        divOthers.forEach { divergentOtherAlbums += it.albumKey }
+                    }
+                }
+            }
+
+            val overlap = sameCount + diffCount
+            if (diffCount >= 2 &&
+                overlap > 0 && diffCount * 100 >= overlap * 50 &&
+                (divergentOtherAlbums.size >= 2 || explicitVersionTracks >= 2)
+            ) {
+                alternateAlbums += aKey
+            }
+        }
+
+        return if (alternateAlbums.isEmpty() && incompatiblePairs.isEmpty()) {
+            ArtistAlbumProfile.EMPTY
+        } else {
+            ArtistAlbumProfile(alternateAlbums, incompatiblePairs)
+        }
+    }
+
+    private fun versionStamp(): String {
+        val lib = runCatching { WebDavRepository.version() }.getOrDefault("")
+        val liked = runCatching { LikedMusicCache.likedSongs.value.size }.getOrDefault(0)
+        return "$lib|$liked"
+    }
+
+    private fun checkStamp() {
+        val stamp = versionStamp()
+        if (stamp != cacheStamp) {
+            cacheStamp = stamp
+            cache.clear()
+        } else if (cache.size > 500) {
+            cache.clear()
+        }
+    }
+
+    private fun computeProfile(artist: String): ArtistAlbumProfile {
+        val byId = LinkedHashMap<String, com.music.bitchord.data.model.Song>()
+        runCatching { LibraryIndex.artist(artist) }.getOrDefault(emptyList())
+            .forEach { s -> byId[s.videoId] = s }
+        runCatching { LikedMusicCache.likedSongs.value }.getOrDefault(emptyList())
+            .filter { OwnFileMatcher.sameArtist(artist, it.artist) }
+            .forEach { s -> byId.putIfAbsent(s.videoId, s) }
+
+        val tracks = byId.values.mapNotNull { s ->
+            val album = s.albumName?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val aKey = OwnFileMatcher.key(album)
+            if (aKey.isEmpty()) return@mapNotNull null
+            val sec = s.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
+                ?: durationSecOf(s.durationText)
+            TrackInfo(
+                albumKey = aKey,
+                albumName = album,
+                title = s.title,
+                baseTitleKeys = baseTitleKeys(s.title),
+                durationSec = sec,
+                kinds = OwnFileMatcher.kindsOf(s.title, album),
+            )
+        }
+        return analyze(tracks)
+    }
+
+    private fun isMainThread(): Boolean =
+        runCatching { android.os.Looper.myLooper() == android.os.Looper.getMainLooper() }.getOrDefault(false)
+
+    private fun profileFor(artist: String): ArtistAlbumProfile {
+        val key = artistKey(artist)
+        if (key.isEmpty()) return ArtistAlbumProfile.EMPTY
+        testOverrides[key]?.let { return it }
+        checkStamp()
+        cache[key]?.let { return it }
+        if (isMainThread()) {
+            if (inFlight.add(key)) {
+                scope.launch {
+                    try {
+                        checkStamp()
+                        val profile = computeProfile(artist)
+                        cache[key] = profile
+                        if (profile.alternateAlbums.isNotEmpty() || profile.incompatiblePairs.isNotEmpty()) {
+                            runCatching { AlbumAppearances.invalidate(clearContext = false) }
+                        }
+                    } finally {
+                        inFlight.remove(key)
+                    }
+                }
+            }
+            return ArtistAlbumProfile.EMPTY
+        }
+        val profile = computeProfile(artist)
+        cache[key] = profile
+        return profile
+    }
+
+    fun isAlternateVersionAlbum(artist: String?, album: String?): Boolean {
+        if (artist.isNullOrBlank() || album.isNullOrBlank()) return false
+        val k = OwnFileMatcher.key(album)
+        if (k.isEmpty()) return false
+        return k in profileFor(artist).alternateAlbums
+    }
+
+    fun areIncompatibleAlbums(artist: String?, albumA: String?, albumB: String?): Boolean {
+        if (artist.isNullOrBlank() || (albumA.isNullOrBlank() && albumB.isNullOrBlank())) return false
+        if (!albumA.isNullOrBlank() && !albumB.isNullOrBlank() && OwnFileMatcher.sameAlbum(albumA, albumB)) return false
+        val profile = profileFor(artist)
+        if (profile.alternateAlbums.isEmpty() && profile.incompatiblePairs.isEmpty()) return false
+        val kA = albumA?.let(OwnFileMatcher::key)?.takeIf { it.isNotEmpty() }
+        val kB = albumB?.let(OwnFileMatcher::key)?.takeIf { it.isNotEmpty() }
+        if (kA != null && kA in profile.alternateAlbums) return true
+        if (kB != null && kB in profile.alternateAlbums) return true
+        if (kA != null && kB != null && pairKey(kA, kB) in profile.incompatiblePairs) return true
+        return false
+    }
+
+    fun invalidate() {
+        cache.clear()
+    }
+
+    internal fun setProfileForTest(artist: String, profile: ArtistAlbumProfile?) {
+        val key = artistKey(artist)
+        if (key.isEmpty()) return
+        if (profile == null) testOverrides.remove(key) else testOverrides[key] = profile
+    }
+
+    internal fun clearForTest() {
+        cache.clear()
+        testOverrides.clear()
+        inFlight.clear()
+        cacheStamp = ""
+    }
+}

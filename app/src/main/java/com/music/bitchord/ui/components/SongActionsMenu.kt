@@ -575,7 +575,9 @@ fun SongActionsMenu(
         // BitChord Audio: every other song this one is tied to — the file or
         // JioSaavn copy it plays as, or (playing now) the song it stands in
         // for — each to say "not the same song".
-        val links by produceState<List<Pair<String, String>>>(initialValue = emptyList(), song.videoId) {
+        val notSameVersion by com.music.bitchord.data.sources.NotSame.version.collectAsStateWithLifecycle()
+        val appearancesVersion by com.music.bitchord.data.AlbumAppearances.version.collectAsStateWithLifecycle()
+        val links by produceState<List<Pair<String, String>>>(initialValue = emptyList(), song.videoId, notSameVersion) {
             value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
                 runCatching { com.music.bitchord.data.SongLinks.linksOf(song) }.getOrDefault(emptyList())
             }
@@ -600,6 +602,8 @@ fun SongActionsMenu(
         val appearances by produceState(
             initialValue = com.music.bitchord.data.AlbumAppearances.known(song),
             song.videoId,
+            notSameVersion,
+            appearancesVersion,
         ) {
             value = runCatching { com.music.bitchord.data.AlbumAppearances.search(song) }.getOrDefault(value)
         }

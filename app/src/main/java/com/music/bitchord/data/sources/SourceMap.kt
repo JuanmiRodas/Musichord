@@ -117,7 +117,12 @@ object SourceMap {
             val file = WebDavRepository.song(fileId) ?: continue
             // A music video runs longer than the song (intro, outro): its length isn't the test.
             val video = runCatching { com.music.bitchord.data.SongVersions.looksLikeVideo(song) }.getOrDefault(false)
-            val ok = OwnFileMatcher.sameRecording(song.title, song.albumName, seconds(song.durationText), file.title, file.albumName, seconds(file.durationText), lengthsChecked = video)
+            val ok = OwnFileMatcher.sameRecording(
+                song.title, song.albumName, seconds(song.durationText),
+                file.title, file.albumName, seconds(file.durationText),
+                lengthsChecked = video,
+                artist = file.artist.ifBlank { song.artist },
+            )
             if (ok) {
                 kept++
                 if (e.gen % 100 != MATCHER_VERSION) entries[id] = e.copy(gen = gen())
@@ -218,7 +223,13 @@ object SourceMap {
             ?.let { id -> liked.firstOrNull { it.videoId == id }?.let { return it } }
         val mapped = entries.entries.firstOrNull { it.value.file == file.videoId && !NotSame.blocked(file.videoId, it.key) }?.key
         val byMap = mapped?.let { id -> liked.firstOrNull { it.videoId == id } }
-            ?.takeIf { s -> OwnFileMatcher.sameRecording(s.title, s.albumName, seconds(s.durationText), file.title, file.albumName, seconds(file.durationText)) }
+            ?.takeIf { s ->
+                OwnFileMatcher.sameRecording(
+                    s.title, s.albumName, seconds(s.durationText),
+                    file.title, file.albumName, seconds(file.durationText),
+                    artist = file.artist.ifBlank { s.artist },
+                )
+            }
         val found = byMap ?: run {
             val index = likedIndex?.takeIf { it.first.size == liked.size && it.first.firstOrNull()?.videoId == liked.firstOrNull()?.videoId }?.second ?: buildIndex(liked)
             val keys = OwnFileMatcher.titleKeys(file.title) + runCatching { OwnFileMatcher.soundKeys(file.title) }.getOrDefault(emptySet())
@@ -230,9 +241,14 @@ object SourceMap {
                 // In a Liked Music queue the length may differ (another upload), never the kind.
                 .filter { s ->
                     if (strict) {
-                        OwnFileMatcher.sameRecording(s.title, s.albumName, seconds(s.durationText), file.title, file.albumName, seconds)
+                        OwnFileMatcher.sameRecording(
+                            s.title, s.albumName, seconds(s.durationText),
+                            file.title, file.albumName, seconds,
+                            artist = file.artist.ifBlank { s.artist },
+                        )
                     } else {
-                        OwnFileMatcher.kindsOf(s.title, s.albumName) == OwnFileMatcher.kindsOf(file.title, file.albumName)
+                        OwnFileMatcher.kindsOf(s.title, s.albumName) == OwnFileMatcher.kindsOf(file.title, file.albumName) &&
+                            !AlbumVersionContext.areIncompatibleAlbums(file.artist.ifBlank { s.artist }, s.albumName, file.albumName)
                     }
                 }
                 .minByOrNull { s -> kotlin.math.abs((seconds(s.durationText) ?: 0) - (seconds ?: 0)) }
