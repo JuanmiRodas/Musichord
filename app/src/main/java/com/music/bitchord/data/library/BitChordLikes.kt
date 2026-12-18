@@ -65,7 +65,7 @@ object BitChordLikes {
         if (applying) return
         val id = song.videoId
         val o = JSONObject().put("at", System.currentTimeMillis()).put("op", if (like) "like" else "unlike").put("via", "phone")
-        val rec = LibraryLinks.recFor(id)
+        val rec = LibraryLinks.recFor(id)?.takeUnless { LibraryLinks.isOtherArtist(it.artist, song.artist) }
         when {
             LocalLikes.isYouTubeId(id) -> o.put("y", id).put("key", rec?.id ?: "y:$id")
             rec != null -> o.put("f", rec.file).put("key", rec.id)

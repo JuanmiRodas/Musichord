@@ -137,14 +137,32 @@ object Releases {
 
     private val logged: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
+    private fun otherArtist(infoArtist: String, videoId: String): Boolean {
+        val song = com.music.bitchord.data.LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == videoId }
+            ?: com.music.bitchord.data.LocalLikes.seenSong(videoId)
+            ?: return false
+        return LibraryLinks.isOtherArtist(infoArtist, song.artist)
+    }
+
     /** Biblioteca's file id of the recording [videoId] is, when the Mac mapped it. */
-    fun fileIdFor(videoId: String?): String? = cached(videoId)?.file?.let(LibraryLinks::fileIdOf)
+    fun fileIdFor(videoId: String?): String? {
+        if (videoId == null) return null
+        val info = cached(videoId) ?: return null
+        if (otherArtist(info.artist, videoId)) return null
+        return info.file?.let(LibraryLinks::fileIdOf)
+    }
 
     /** Another YouTube id of the same recording that is in Liked Music (its heart), or null. */
     fun likedCopyOf(videoId: String?): String? {
+        if (videoId == null) return null
         val info = cached(videoId) ?: return null
+        if (otherArtist(info.artist, videoId)) return null
         val liked = com.music.bitchord.data.LikedMusicCache.likedIds.value
-        return info.ytm.firstOrNull { it != videoId && it in liked }
+        return info.ytm.firstOrNull {
+            it != videoId && it in liked &&
+                !com.music.bitchord.data.sources.NotSame.blocked(videoId, it) &&
+                !otherArtist(info.artist, it)
+        }
     }
 
     private suspend fun refresh(videoId: String) {
