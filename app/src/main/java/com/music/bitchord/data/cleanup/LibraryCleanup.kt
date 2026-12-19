@@ -423,6 +423,8 @@ The attached image (if any) is the cover found with the files.
 Work out which official release this folder is (search the web: Discogs, MusicBrainz, VGMdb, Wikipedia, Spotify, Apple Music, YouTube Music). Rules:
 - Propose releases exactly as they appear on Spotify / Apple Music (official album name, artist, year, track order).
 - NEVER propose karaoke, off vocal, instrumental, "originally performed by", tribute or cover releases unless the files themselves clearly are that.
+- DUB / LOCALIZED VERSION / FANDUB RULE: if a file name, folder, or title indicates a dubbed, localized, or fan-dubbed version (e.g. Castellano, Español, Latino, Spanish, English dub, French, Català, Fandub, Doblaje — NOT merely subtitles like "sub español"), NEVER assign the original Japanese single/album or artist. Keep the language/dub qualifier in the title and leave "album" as null or the localized dub collection.
+- TV-SIZE / SHORT CUT RULE: if a track is ~0:45–1:45 for an anime/TV opening or ending (or labeled TV Size without Full), keep "(TV Size)" in the title and do not pretend it is the full-length album/single track.
 - Use every clue: folder names are context (an artist, an anime or game name). A title like "Mirai (Corrector Yui ending 1)" or a folder "Corrector Yui" means: find that anime's ending 1, check it matches the title, and take its official single/album, artist and year.
 - A folder named like "Otros", "Singles", "Misc" (or files clearly from different releases) holds loose songs: then give each track its own "album", "year" and "coverUrl", and set the top-level "album" to "".
 - Use the official romanized/Latin names when the release has them, else the original. Anime and game songs: credit the real performing artist, not the anime.

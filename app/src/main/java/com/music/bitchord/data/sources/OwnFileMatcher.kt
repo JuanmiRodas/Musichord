@@ -373,6 +373,124 @@ object OwnFileMatcher {
     )
     private val TITLE_EXPLICIT_VER = Regex("""\b(?:ver\.?|versi[oó]n|version)\b|バージョン|ヴァージョン""", RegexOption.IGNORE_CASE)
 
+    /** Subtitle / lyric-translation markers stripped before dub detection so subtitled uploads aren't treated as dubs. */
+    internal val SUBTITLE_NOISE = Regex(
+        """(?iu)\b(?:sub(?:s|titulad[oa]s?)?|con\s+subt[ií]tulos|traducid[oa]s?|letra)\s*(?:al\s+|en\s+)?(?:espa[ñn]ol|espanol|castellano|latino|spanish|ingl[eé]s|ingles|english|franc[eé]s|frances|fran[cç]ais|french|italiano|italian|alem[aá]n|aleman|german|deutsch|portugu[eê]s|portuguese|romaji|es|sp|en)\b|\b(?:espa[ñn]ol|espanol|castellano|latino|spanish|ingl[eé]s|ingles|english|franc[eé]s|french|italiano|alem[aá]n|german|portugu[eê]s)\s+sub(?:s|titulad[oa]s?)?\b""",
+    )
+    private val DUB_FANDUB = Regex("""(?iu)\bfandubs?\b""")
+    private val DUB_GENERIC = Regex("""(?iu)\bdoblajes?\b|\bdoblad[oa]\b|\bdub(?:bed)?\b""")
+    private val DUB_PATH_DIR = Regex("""(?iu)(?:^|/)canciones\s+en\s+([^/]+)(?:/|$)""")
+    private val DUB_ALBUM_CANCIONES = Regex("""(?iu)\bcanciones\s+en\s+(espa[ñn]ol|espanol|castellano|latino|ingl[eé]s|ingles|english|franc[eé]s|frances|fran[cç]ais|french|italiano|italian|alem[aá]n|aleman|german|deutsch|portugu[eê]s|portuguese|catal[aà]n?|galego|gallego|euskera)\b""")
+    private val DUB_ALBUM_EN_LANG = Regex("""(?iu)\b(?:doblaje|canciones|openings?|endings?|op\s*\d*|ed\s*\d*)\b.*\ben\s+(espa[ñn]ol|espanol|castellano|latino)\b|\ben\s+(espa[ñn]ol|espanol|castellano|latino)\b.*\b(?:doblaje|canciones|openings?|endings?|op\s*\d*|ed\s*\d*)\b""")
+
+    private val DUB_PHRASES: List<Pair<String, Regex>> = listOf(
+        "dub:es-es" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:castellan[ao]|espa[ñn]ol(?:a)?\s+(?:de\s+)?espa[ñn]a)\b|\bcastellano\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:es-la" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:espa[ñn]ol\s+)?latin[ao]\b|\b(?:espa[ñn]ol\s+)?latino\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:es" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:espa[ñn]ol[a]?|spanish)\b|\b(?:espa[ñn]ol|espanol|spanish)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:en" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:ingl[eé]s|inglesa|english)\b|\b(?:english|ingl[eé]s|ingles)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:fr" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:franc[eé]s|francesa|fran[cç]ais|french)\b|\b(?:french|franc[eé]s|frances|fran[cç]ais)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:de" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:alem[aá]n|alemana|german|deutsch)\b|\b(?:german|deutsch|alem[aá]n|aleman)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:it" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:italiano|italiana|italian)\b|\b(?:italian|italiano)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:pt" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:portugu[eê]s|portuguesa|portuguese)\b|\b(?:portuguese|portugu[eê]s|portugues)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:ca" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:catal[aà]n?|catalan)\b|\b(?:catal[aà]n?|catalan)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:gl" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?(?:galego|gallego)\b|\b(?:galego|gallego)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+        "dub:eu" to Regex("""(?iu)\bversi[oó]n\s+(?:en\s+)?euskera\b|\beuskera\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b"""),
+    )
+
+    private val DUB_NOTE_QUALIFIERS: List<Pair<String, Regex>> = listOf(
+        "dub:es-es" to Regex("""(?iu)\b(?:castellano|espa[ñn]ol\s+(?:de\s+)?espa[ñn]a|spanish\s+spain|es-es|esp)\b"""),
+        "dub:es-la" to Regex("""(?iu)\b(?:espa[ñn]ol\s+latino|latino|latam|es-la|es-419|lat)\b"""),
+        "dub:es" to Regex("""(?iu)\b(?:espa[ñn]ol|espanol|spanish)\b"""),
+        "dub:en" to Regex("""(?iu)\b(?:english|ingl[eé]s|ingles)\b"""),
+        "dub:fr" to Regex("""(?iu)\b(?:french|franc[eé]s|frances|fran[cç]ais)\b"""),
+        "dub:de" to Regex("""(?iu)\b(?:german|deutsch|alem[aá]n|aleman)\b"""),
+        "dub:it" to Regex("""(?iu)\b(?:italian|italiano)\b"""),
+        "dub:pt" to Regex("""(?iu)\b(?:portuguese|portugu[eê]s|portugues)\b"""),
+        "dub:ca" to Regex("""(?iu)\b(?:catal[aà]n?|catalan)\b"""),
+        "dub:gl" to Regex("""(?iu)\b(?:galego|gallego)\b"""),
+        "dub:eu" to Regex("""(?iu)\beuskera\b"""),
+    )
+
+    private val DUB_SHORT_CODE_EXACT = Regex("""(?iu)^\s*(es-es|es-la|es-419|es|sp|en)\s*$""")
+    private val DUB_SHORT_CODE_PAIRED = Regex("""(?iu)\b(es|sp|en)\b.*\b(?:op|ed|opening|ending|dub|ver\.?|versi[oó]n|version)\b|\b(?:op|ed|opening|ending|dub|ver\.?|versi[oó]n|version)\b.*\b(es|sp|en)\b""")
+    private val DUB_NOTES_SPLIT = Regex("""[(\[（【<＜]([^)\]）】>＞]*)[)\]）】>＞]""")
+    private val DUB_DIR_SPLIT = Regex("""(?iu)/(?:fandubs?|doblajes?)(?:/|$)""")
+
+    private fun dubTagForLanguageName(raw: String): String {
+        val l = raw.lowercase(Locale.ROOT).trim()
+        return when {
+            l.contains("castellan") || l.contains("es-es") -> "dub:es-es"
+            l.contains("latino") || l.contains("latam") || l.contains("es-la") || l.contains("es-419") -> "dub:es-la"
+            l.contains("español") || l.contains("espanol") || l.contains("spanish") -> "dub:es"
+            l.contains("inglés") || l.contains("ingles") || l.contains("english") -> "dub:en"
+            l.contains("francés") || l.contains("frances") || l.contains("français") || l.contains("french") -> "dub:fr"
+            l.contains("alemán") || l.contains("aleman") || l.contains("german") || l.contains("deutsch") -> "dub:de"
+            l.contains("italiano") || l.contains("italian") -> "dub:it"
+            l.contains("portugu") -> "dub:pt"
+            l.contains("catal") -> "dub:ca"
+            l.contains("galeg") || l.contains("galleg") -> "dub:gl"
+            l.contains("euskera") -> "dub:eu"
+            else -> "dub"
+        }
+    }
+
+    /**
+     * Dub/language/fandub version tags for [title] and optional [albumOrPath], ignoring
+     * subtitle/lyric-translation markers ("sub español", "subtitulado") and plain Spanish titles.
+     */
+    fun dubTags(title: String, albumOrPath: String? = null): Set<String> {
+        val out = LinkedHashSet<String>()
+        val cleanTitle = SUBTITLE_NOISE.replace(title, " ")
+        val cleanCtx = albumOrPath?.let { SUBTITLE_NOISE.replace(it, " ") }.orEmpty()
+
+        if (DUB_FANDUB.containsMatchIn(cleanTitle) || DUB_FANDUB.containsMatchIn(cleanCtx)) out += "dub:fandub"
+        if (DUB_GENERIC.containsMatchIn(cleanTitle) || DUB_GENERIC.containsMatchIn(cleanCtx)) out += "dub"
+
+        for ((tag, re) in DUB_PHRASES) {
+            if (re.containsMatchIn(cleanTitle)) out += tag
+        }
+
+        val notes = ArrayList<String>()
+        DUB_NOTES_SPLIT.findAll(cleanTitle).forEach { notes += it.groupValues[1] }
+        UNCLOSED.find(cleanTitle)?.value?.trim()?.drop(1)?.let { if (it.isNotBlank()) notes += it }
+        SEPARATOR.split(cleanTitle).drop(1).forEach { if (it.isNotBlank()) notes += it }
+        for (rawNote in notes) {
+            val note = rawNote.trim()
+            if (note.isEmpty()) continue
+            for ((tag, re) in DUB_NOTE_QUALIFIERS) {
+                if (re.containsMatchIn(note)) out += tag
+            }
+            DUB_SHORT_CODE_EXACT.matchEntire(note)?.groupValues?.get(1)?.lowercase(Locale.ROOT)?.let { code ->
+                out += when (code) {
+                    "es-es" -> "dub:es-es"
+                    "es-la", "es-419" -> "dub:es-la"
+                    "en" -> "dub:en"
+                    else -> "dub:es"
+                }
+            }
+            DUB_SHORT_CODE_PAIRED.find(note)?.let { m ->
+                val code = (m.groupValues[1].ifEmpty { m.groupValues[2] }).lowercase(Locale.ROOT)
+                out += if (code == "en") "dub:en" else "dub:es"
+            }
+        }
+
+        if (cleanCtx.isNotEmpty()) {
+            DUB_PATH_DIR.find(cleanCtx)?.groupValues?.get(1)?.let { out += dubTagForLanguageName(it) }
+            if (DUB_DIR_SPLIT.containsMatchIn(cleanCtx)) {
+                out += if (DUB_FANDUB.containsMatchIn(cleanCtx)) "dub:fandub" else "dub"
+            }
+            DUB_ALBUM_CANCIONES.find(cleanCtx)?.groupValues?.get(1)?.let { out += dubTagForLanguageName(it) }
+            DUB_ALBUM_EN_LANG.find(cleanCtx)?.let { m ->
+                val lang = m.groupValues[1].ifEmpty { m.groupValues[2] }
+                out += dubTagForLanguageName(lang)
+            }
+        }
+
+        // Specific Spanish dialect supersedes generic "dub:es".
+        if ("dub:es-es" in out || "dub:es-la" in out) out.remove("dub:es")
+        return out
+    }
+
     /**
      * Track-title-only version markers (re-recordings, anniversary editions, dated mixes/versions).
      * Never read off the album name, so Best-Of / Anniversary compilations holding the original
@@ -392,13 +510,13 @@ object OwnFileMatcher {
         return out
     }
 
-    /** What kind of recording [title] off [album] is: "live", "remix", "anniversary"… — empty for the studio cut. */
+    /** What kind of recording [title] off [album] is: "live", "remix", "anniversary", "dub:es-es"… — empty for the studio cut. */
     fun kindsOf(title: String, album: String?): Set<String> {
         // The title's bracketed notes and anything after a dash ("Song - Live at X"); the album whole.
         val notes = versionNotesRaw(title) + " " + (SEPARATOR.split(title).drop(1).joinToString(" "))
         val text = (notes + " " + album.orEmpty()).lowercase(Locale.ROOT)
         val base = KINDS.filter { (_, re) -> re.containsMatchIn(text) }.map { it.first }.toSet()
-        return base + titleVersionKinds(notes, base)
+        return base + titleVersionKinds(notes, base) + dubTags(title, album)
     }
 
     /**

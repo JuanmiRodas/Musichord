@@ -124,8 +124,55 @@ object MetadataEdits {
         return "k:$t|$a"
     }
 
-    fun get(song: Song): Edit? =
+    private val DUB_OR_LANG_KEEP = Regex(
+        """(?iu)\b(?:castellan[ao]|espa[ñn]ol[a]?|espanol|latin[ao]|spanish|fandubs?|doblajes?|doblad[oa]|dub(?:bed)?|ingl[eé]s|ingles|english|franc[eé]s|frances|fran[cç]ais|french|catal[aà]n?|catalan|galeg[oa]|gallego|euskera|portugu[eê]s|portuguese|italiano|italian|alem[aá]n|aleman|german|deutsch)\b""",
+    )
+
+    /**
+     * True when [song] is clearly a dubbed/localized/fandub version but [edit] strips every
+     * dub/language marker from title, artist, album, and comment (e.g. replacing a Spanish
+     * TV-size dub with the Japanese original single).
+     */
+    fun isDubErasingEdit(song: Song, edit: Edit): Boolean {
+        val origDubs = com.music.bitchord.data.sources.OwnFileMatcher.dubTags(song.title, song.albumName)
+        if (origDubs.isEmpty()) return false
+        val editedText = listOfNotNull(edit.title, edit.artist, edit.album, edit.comment).joinToString(" - ")
+        val cleaned = com.music.bitchord.data.sources.OwnFileMatcher.SUBTITLE_NOISE.replace(editedText, " ")
+        return com.music.bitchord.data.sources.OwnFileMatcher.dubTags(cleaned, edit.album).isEmpty() &&
+            !DUB_OR_LANG_KEEP.containsMatchIn(cleaned)
+    }
+
+    private fun rawGet(song: Song): Edit? =
         edits["id:" + song.videoId] ?: keyOf(song.title, song.artist)?.let { edits[it] }
+
+    fun get(song: Song): Edit? {
+        val e = rawGet(song) ?: return null
+        return if (isDubErasingEdit(song, e)) null else e
+    }
+
+    /** Removes any stored edit that erased a dub/language marker, updating both local and pCloud metadata.json. */
+    fun purgePoisonedDubEdits(songs: Collection<Song>): Int {
+        var removed = 0
+        for (s in songs) {
+            val e = rawGet(s) ?: continue
+            if (!isDubErasingEdit(s, e)) continue
+            var hit = edits.remove("id:" + s.videoId) != null
+            keyOf(s.title, s.artist)?.let { if (edits.remove(it) != null) hit = true }
+            if (hit) removed++
+        }
+        if (removed > 0) {
+            com.music.bitchord.data.TrackLog.d("BitChord", "metadata edits: cleared $removed dub-erasing edit(s)")
+            changed()
+        }
+        return removed
+    }
+
+    /** Removes a stored edit by raw videoId (used when repairing stale assistant results). */
+    internal fun removeById(videoId: String): Boolean {
+        val removed = edits.remove("id:$videoId") != null
+        if (removed) changed()
+        return removed
+    }
 
     /** [song] as it should be shown, or null when nothing was changed for it. */
     fun applied(song: Song): Song? {
@@ -174,11 +221,14 @@ object MetadataEdits {
 
     private fun changed() {
         _version.value++
-        com.music.bitchord.ui.components.ShownSongs.bump()
-        val text = JSONObject().apply { edits.forEach { (k, v) -> put(k, v.toJson()) } }.toString()
-        local?.let { f -> runCatching { f.writeText(text) } }
+        runCatching { com.music.bitchord.ui.components.ShownSongs.bump() }
+        val f = local
+        val dir = remoteDir()
+        if (f == null && dir == null) return
+        val text = runCatching { JSONObject().apply { edits.forEach { (k, v) -> put(k, v.toJson()) } }.toString() }.getOrNull() ?: return
+        f?.let { runCatching { it.writeText(text) } }
+        if (dir == null) return
         scope.launch {
-            val dir = remoteDir() ?: return@launch
             val u = AppSettings.webdavUsername.value
             val p = AppSettings.webdavPassword.value
             val bytes = text.toByteArray(Charsets.UTF_8)

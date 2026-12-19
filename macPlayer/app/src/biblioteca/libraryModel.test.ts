@@ -43,6 +43,14 @@ describe('Library model', () => {
   it('keeps live and cover versions apart', () => {
     expect(titleKeys('Fukaimori (深い森)')).toContain('深い森#');
     expect(titleKeys('Fukai Mori (深い森) (Cover)').every((k) => k.endsWith('#cover'))).toBe(true);
+    expect(titleKeys('Fish (Castellano)').some((k) => titleKeys('Fish').includes(k))).toBe(false);
+    expect(titleKeys('Fish (Castellano)').some((k) => titleKeys('Fish (Latino)').includes(k))).toBe(false);
+    expect(
+      titleKeys('Fish', 'One Piece/Canciones en español/Fish.m4a').some((k) =>
+        titleKeys('Fish', 'One Piece/Singles/Fish.m4a').includes(k),
+      ),
+    ).toBe(false);
+    expect(titleKeys('Houki Boshi (sub español)').some((k) => titleKeys('Houki Boshi').includes(k))).toBe(true);
   });
 
   it('folds likes into the mapped album that has them, even when your file is in a single', () => {

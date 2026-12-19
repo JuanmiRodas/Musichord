@@ -592,7 +592,11 @@ fun MediaItem.toSong() = Song(
     artistId = mediaMetadata.extras?.getString(EXTRA_ARTIST_ID),
     artists = mediaMetadata.extras?.artistsFromBundle() ?: emptyList(),
     albumId = mediaMetadata.extras?.getString(EXTRA_ALBUM_ID),
-    albumName = mediaMetadata.extras?.getString(EXTRA_ORIG_ALBUM) ?: mediaMetadata.albumTitle?.toString(),
+    albumName = if (mediaMetadata.extras?.getBoolean(EXTRA_HAS_ORIG) == true) {
+        mediaMetadata.extras?.getString(EXTRA_ORIG_ALBUM)
+    } else {
+        mediaMetadata.extras?.getString(EXTRA_ORIG_ALBUM) ?: mediaMetadata.albumTitle?.toString()
+    },
     isExplicit = mediaMetadata.extras?.takeIf { it.containsKey(EXTRA_EXPLICIT) }
         ?.getBoolean(EXTRA_EXPLICIT),
     isVideo = mediaMetadata.extras?.getBoolean(EXTRA_IS_VIDEO) == true,
@@ -712,6 +716,7 @@ private const val EXTRA_DURATION = "bitchord.durationText"
 private const val EXTRA_ORIG_TITLE = "bitchord.origTitle"
 private const val EXTRA_ORIG_ARTIST = "bitchord.origArtist"
 private const val EXTRA_ORIG_ALBUM = "bitchord.origAlbum"
+private const val EXTRA_HAS_ORIG = "bitchord.hasOrig"
 private const val EXTRA_EXPLICIT = "bitchord.explicit"
 
 /**
@@ -960,6 +965,7 @@ fun Song.toMediaItem(): MediaItem {
                             EXTRA_ORIG_TITLE to title.takeIf { shown != null },
                             EXTRA_ORIG_ARTIST to artist.takeIf { shown != null },
                             EXTRA_ORIG_ALBUM to albumName.takeIf { shown != null },
+                            EXTRA_HAS_ORIG to (shown != null),
                         ),
                     )
                 }

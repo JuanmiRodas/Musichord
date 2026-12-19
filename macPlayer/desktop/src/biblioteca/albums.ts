@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { atomic, firstCredit, isLivePath, norm, releaseType, titleKeys, versionOf, yearOf, type ArtistDiscography, type YtRelease } from './discography';
+import { atomic, dubVersionOfPath, firstCredit, isLivePath, norm, releaseType, titleKeys, versionOf, yearOf, type ArtistDiscography, type YtRelease } from './discography';
 import { mainArtist } from './likes';
 
 /**
@@ -83,7 +83,7 @@ const nameOf = (p: string) => p.slice(p.lastIndexOf('/') + 1);
 const fileTitle = (f: AlbumFile) => f.t ?? nameOf(f.p).replace(/\.[^.]+$/, '').replace(/^(\d+-)?\d+\s*[-.]\s*/, '').split(' - ')[0]!;
 const keyMemo = new Map<string, Set<string>>();
 const keysOf = (title: string, path?: string | null) => {
-  const memoKey = path ? `${title}\0${isLivePath(path) ? '1' : '0'}` : title;
+  const memoKey = path ? `${title}\0${isLivePath(path) ? '1' : '0'}\0${dubVersionOfPath(path) ?? ''}` : title;
   let keys = keyMemo.get(memoKey);
   if (!keys) {
     if (keyMemo.size > 50_000) keyMemo.clear();

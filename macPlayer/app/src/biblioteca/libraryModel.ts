@@ -115,6 +115,106 @@ const STRIP_TRAILING_VER =
 
 export const isLivePath = (path?: string | null) => !!path && /(?:^|\/)(?:lives?|directos?)\//i.test(path);
 
+const SUBTITLE_NOISE_RE =
+  /\b(?:sub(?:s|titulad[oa]s?)?|con\s+subt[ií]tulos|traducid[oa]s?|letra)\s*(?:al\s+|en\s+)?(?:espa[ñn]ol|espanol|castellano|latino|spanish|ingl[eé]s|ingles|english|franc[eé]s|frances|fran[cç]ais|french|italiano|italian|alem[aá]n|aleman|german|deutsch|portugu[eê]s|portuguese|romaji|es|sp|en)\b|\b(?:espa[ñn]ol|espanol|castellano|latino|spanish|ingl[eé]s|ingles|english|franc[eé]s|french|italiano|alem[aá]n|german|portugu[eê]s)\s+sub(?:s|titulad[oa]s?)?\b/gi;
+const DUB_FANDUB_RE = /\bfandubs?\b/i;
+const DUB_GENERIC_RE = /\bdoblajes?\b|\bdoblad[oa]\b|\bdub(?:bed)?\b/i;
+const DUB_PATH_LANG_RE = /(?:^|\/)canciones\s+en\s+([^/]+)(?:\/|$)/i;
+const DUB_PATH_DIR_RE = /(?:^|\/)(?:fandubs?|doblajes?)(?:\/|$)/i;
+
+const DUB_PHRASES: [string, RegExp][] = [
+  ['dub:es-es', /\bversi[oó]n\s+(?:en\s+)?(?:castellan[ao]|espa[ñn]ol(?:a)?\s+(?:de\s+)?espa[ñn]a)\b|\bcastellano\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:es-la', /\bversi[oó]n\s+(?:en\s+)?(?:espa[ñn]ol\s+)?latin[ao]\b|\b(?:espa[ñn]ol\s+)?latino\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:es', /\bversi[oó]n\s+(?:en\s+)?(?:espa[ñn]ol[a]?|spanish)\b|\b(?:espa[ñn]ol|espanol|spanish)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:en', /\bversi[oó]n\s+(?:en\s+)?(?:ingl[eé]s|inglesa|english)\b|\b(?:english|ingl[eé]s|ingles)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:fr', /\bversi[oó]n\s+(?:en\s+)?(?:franc[eé]s|francesa|fran[cç]ais|french)\b|\b(?:french|franc[eé]s|frances|fran[cç]ais)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:de', /\bversi[oó]n\s+(?:en\s+)?(?:alem[aá]n|alemana|german|deutsch)\b|\b(?:german|deutsch|alem[aá]n|aleman)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:it', /\bversi[oó]n\s+(?:en\s+)?(?:italiano|italiana|italian)\b|\b(?:italian|italiano)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:pt', /\bversi[oó]n\s+(?:en\s+)?(?:portugu[eê]s|portuguesa|portuguese)\b|\b(?:portuguese|portugu[eê]s|portugues)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:ca', /\bversi[oó]n\s+(?:en\s+)?(?:catal[aà]n?|catalan)\b|\b(?:catal[aà]n?|catalan)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:gl', /\bversi[oó]n\s+(?:en\s+)?(?:galego|gallego)\b|\b(?:galego|gallego)\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+  ['dub:eu', /\bversi[oó]n\s+(?:en\s+)?euskera\b|\beuskera\s+(?:ver\.?|versi[oó]n|version|dub|opening|ending|op\s*\d*|ed\s*\d*)\b/i],
+];
+
+const DUB_NOTE_QUALIFIERS: [string, RegExp][] = [
+  ['dub:es-es', /\b(?:castellano|espa[ñn]ol\s+(?:de\s+)?espa[ñn]a|spanish\s+spain|es-es|esp)\b/i],
+  ['dub:es-la', /\b(?:espa[ñn]ol\s+latino|latino|latam|es-la|es-419|lat)\b/i],
+  ['dub:es', /\b(?:espa[ñn]ol|espanol|spanish)\b/i],
+  ['dub:en', /\b(?:english|ingl[eé]s|ingles)\b/i],
+  ['dub:fr', /\b(?:french|franc[eé]s|frances|fran[cç]ais)\b/i],
+  ['dub:de', /\b(?:german|deutsch|alem[aá]n|aleman)\b/i],
+  ['dub:it', /\b(?:italian|italiano)\b/i],
+  ['dub:pt', /\b(?:portuguese|portugu[eê]s|portugues)\b/i],
+  ['dub:ca', /\b(?:catal[aà]n?|catalan)\b/i],
+  ['dub:gl', /\b(?:galego|gallego)\b/i],
+  ['dub:eu', /\beuskera\b/i],
+];
+
+const DUB_SHORT_EXACT_RE = /^\s*(es-es|es-la|es-419|es|sp|en)\s*$/i;
+const DUB_SHORT_PAIRED_RE = /\b(es|sp|en)\b.*\b(?:op|ed|opening|ending|dub|ver\.?|versi[oó]n|version)\b|\b(?:op|ed|opening|ending|dub|ver\.?|versi[oó]n|version)\b.*\b(es|sp|en)\b/i;
+
+function dubTagForLang(raw: string): string {
+  const l = raw.toLowerCase().trim();
+  if (l.includes('castellan') || l.includes('es-es')) return 'dub:es-es';
+  if (l.includes('latino') || l.includes('latam') || l.includes('es-la') || l.includes('es-419')) return 'dub:es-la';
+  if (l.includes('español') || l.includes('espanol') || l.includes('spanish')) return 'dub:es';
+  if (l.includes('inglés') || l.includes('ingles') || l.includes('english')) return 'dub:en';
+  if (l.includes('francés') || l.includes('frances') || l.includes('français') || l.includes('french')) return 'dub:fr';
+  if (l.includes('alemán') || l.includes('aleman') || l.includes('german') || l.includes('deutsch')) return 'dub:de';
+  if (l.includes('italiano') || l.includes('italian')) return 'dub:it';
+  if (l.includes('portugu')) return 'dub:pt';
+  if (l.includes('catal')) return 'dub:ca';
+  if (l.includes('galeg') || l.includes('galleg')) return 'dub:gl';
+  if (l.includes('euskera')) return 'dub:eu';
+  return 'dub';
+}
+
+export const dubVersionOfPath = (path?: string | null): string | null => {
+  if (!path) return null;
+  const p = path.normalize('NFC');
+  const langMatch = DUB_PATH_LANG_RE.exec(p);
+  if (langMatch) return dubTagForLang(langMatch[1]!);
+  if (/(?:^|\/)fandubs?(?:\/|$)/i.test(p)) return 'dub:fandub';
+  if (DUB_PATH_DIR_RE.test(p)) return 'dub';
+  return null;
+};
+
+function extractDubTokens(title: string, path?: string | null): string[] {
+  const out = new Set<string>();
+  const cleanTitle = title.replace(SUBTITLE_NOISE_RE, ' ');
+  const cleanPath = path ? path.normalize('NFC').replace(SUBTITLE_NOISE_RE, ' ') : '';
+  const pathDub = dubVersionOfPath(cleanPath);
+  if (pathDub) out.add(pathDub);
+  if (DUB_FANDUB_RE.test(cleanTitle) || DUB_FANDUB_RE.test(cleanPath)) out.add('dub:fandub');
+  if (DUB_GENERIC_RE.test(cleanTitle) || DUB_GENERIC_RE.test(cleanPath)) out.add('dub');
+  for (const [tok, re] of DUB_PHRASES) {
+    if (re.test(cleanTitle)) out.add(tok);
+  }
+  const notes = [
+    ...extractParenGroups(cleanTitle),
+    ...stripParenGroups(cleanTitle).split(/\s+[-–/／|｜]\s+/).slice(1),
+  ];
+  for (const rawNote of notes) {
+    const note = rawNote.trim();
+    if (!note) continue;
+    for (const [tok, re] of DUB_NOTE_QUALIFIERS) {
+      if (re.test(note)) out.add(tok);
+    }
+    const exact = DUB_SHORT_EXACT_RE.exec(note);
+    if (exact) {
+      const code = exact[1]!.toLowerCase();
+      out.add(code === 'es-es' ? 'dub:es-es' : code === 'es-la' || code === 'es-419' ? 'dub:es-la' : code === 'en' ? 'dub:en' : 'dub:es');
+    }
+    const paired = DUB_SHORT_PAIRED_RE.exec(note);
+    if (paired) {
+      const code = (paired[1] || paired[2] || '').toLowerCase();
+      out.add(code === 'en' ? 'dub:en' : 'dub:es');
+    }
+  }
+  if (out.has('dub:es-es') || out.has('dub:es-la')) out.delete('dub:es');
+  return [...out];
+}
+
 function canonicalBaseToken(raw: string): string {
   const t = raw.toLowerCase().replace(/[^a-z0-9áéíóúñ]+/g, '');
   if (t === 'live' || t === 'endirecto' || t === 'envivo' || t === 'tour' || t === 'concert' || t === 'unplugged' || t === 'firsttake') return 'live';
@@ -163,6 +263,7 @@ function extractVersion(title: string, path?: string | null): { version: string;
   const tokens = new Set<string>();
   const qualifiers: string[] = [];
   if (isLivePath(path)) tokens.add('live');
+  for (const dub of extractDubTokens(title, path)) tokens.add(dub);
   for (const m of title.matchAll(BASE_VERSION)) {
     const tok = canonicalBaseToken(m[0]!);
     if (tok) tokens.add(tok);
@@ -212,7 +313,7 @@ function addFeaturedVariants(text: string, keys: Set<string>, minLen = 1) {
 
 const HAS_CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
 const NON_TITLE_PAREN =
-  /^(?:\d{4}|.*\b(?:ver\.?|versi[oó]n|version|edici[oó]n|edition|aniversario|anniversary|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|mix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|demo|maqueta|inst\.?|music\s*box|orgel|edit|remaster(?:ed)?|re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n)|reimagined|reworked|redux|revisited|from\s+the\s+vault|bonus(?:\s+track)?|deluxe|single|album|radio|extended|explicit|clean|original|intro|outro|encore|spanish|english|japanese|korean|french|chinese|feat\.?|ft\.?|featuring|with|con|taylor['’]?s\s+version)\b.*)$/i;
+  /^(?:\d{4}|.*\b(?:ver\.?|versi[oó]n|version|edici[oó]n|edition|aniversario|anniversary|live|en directo|en vivo|tour|concert|unplugged|first\s*take|remix|mix|re-?echoed|acoustic|ac[uú]stic[oa]|symphonic|orchestra|instrumental|karaoke|off\s*vocal|without\s*vocal|no\s*vocal|less\s*vocal|tv[\s-]*(?:size|edit|ver\.?)|demo|maqueta|inst\.?|music\s*box|orgel|edit|remaster(?:ed)?|re-?record(?:ed|ing)?|regrab(?:ad[oa]|aci[oó]n)|reimagined|reworked|redux|revisited|from\s+the\s+vault|bonus(?:\s+track)?|deluxe|single|album|radio|extended|explicit|clean|original|intro|outro|encore|spanish|english|japanese|korean|french|chinese|castellano|espa[ñn]ol|espanol|latino|latam|fandub|doblaje|dub|ingl[eé]s|franc[eé]s|catal[aà]n?|galego|euskera|italiano|portugu[eê]s|alem[aá]n|feat\.?|ft\.?|featuring|with|con|taylor['’]?s\s+version)\b.*)$/i;
 
 /** Keys a title is known by: the whole title and, for "Romaji (日本語)", each name alone. */
 export function titleKeys(title: string, path?: string | null): string[] {

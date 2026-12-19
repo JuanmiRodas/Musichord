@@ -716,7 +716,11 @@ object Builder {
             val year = t.year ?: fYear ?: dirs.asReversed().firstNotNullOfOrNull { Regex("^((19|20)\\d{2})\\b").find(it)?.groupValues?.get(1) }
             val fullDate = extractDate(t, dirs) ?: year?.let { "$it-99-99" }
             // Nothing (or nothing useful) in its tags: what AcoustID heard it is, when it agrees with existing hints (or none exist).
+            // Never overwrite a dubbed/localized/fandub track with the original-language recording (they often share the same backing track).
+            val isDubTrack = SPANISH.containsMatchIn(t.path + " " + tag(t, "title") + " " + tag(t, "album")) ||
+                Regex("(?iu)\\b(fandub|doblaje|dub|english\\s+ver|french\\s+ver|castellano|latino)\\b|/canciones en [^/]+/|/fandubs?/|/doblajes?/").containsMatchIn(t.path + " " + tag(t, "title"))
             AcoustId.of(t.path)?.let { h ->
+                if (isDubTrack && !SPANISH.containsMatchIn(h.title + " " + h.artist + " " + h.album.orEmpty())) return@let
                 val video = YT_JUNK.containsMatchIn(File(t.path).name) || YT_JUNK.containsMatchIn(tag(t, "title"))
                 val missing = tag(t, "title").isBlank() || tag(t, "artist").isBlank() || artist.isEmpty() || Words.noArtist(tag(t, "artist"))
                 val genericAlb = Regex("(?i)\\b(various artists|promo only|mastermix|top\\s*100|greatest hits|modern rock|now that'?s what i call)\\b")

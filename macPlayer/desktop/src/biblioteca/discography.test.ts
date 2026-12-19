@@ -67,6 +67,18 @@ describe('titleKeys', () => {
     expect(titleKeys('Song (20th Anniversary Remaster)').some((k) => titleKeys('Song').includes(k))).toBe(true);
     expect(titleKeys('Song (Original Version)').some((k) => titleKeys('Song').includes(k))).toBe(true);
   });
+
+  it('separates dubbed versions and dub folders while ignoring subtitles', () => {
+    expect(titleKeys('Fish (Castellano)').some((k) => titleKeys('Fish').includes(k))).toBe(false);
+    expect(titleKeys('Fish (Castellano)').some((k) => titleKeys('Fish (Latino)').includes(k))).toBe(false);
+    expect(
+      titleKeys('Fish', 'One Piece/Canciones en español/Fish.m4a').some((k) =>
+        titleKeys('Fish', 'One Piece/Singles/Fish.m4a').includes(k),
+      ),
+    ).toBe(false);
+    expect(titleKeys('Kagayaku sora no shijima (Spanish)').some((k) => titleKeys('Kagayaku sora no shijima').includes(k))).toBe(false);
+    expect(titleKeys('Houki Boshi (sub español)').some((k) => titleKeys('Houki Boshi').includes(k))).toBe(true);
+  });
 });
 
 describe('artistAliases', () => {
@@ -184,6 +196,46 @@ describe('applyDiscography', () => {
     await expect(releasesOf(root, 'yt_ten_2026')).resolves.toBeNull();
     await expect(releasesOf(root, 'yt_idi_2026')).resolves.toBeNull();
     await expect(releasesOf(root, 'yt_est_2006')).resolves.toMatchObject({ key: 'nd1', y: ['yt_est_2006'] });
+  });
+
+  it('prunes stale mis-linked dubbed videoIds from original-language recordings', async () => {
+    const { releasesOf } = await import('./discography');
+    const root = mkdtempSync(join(tmpdir(), 'bib-dub-'));
+    mkdirSync(join(root, '.bitchord-library'));
+    const links = {
+      version: 1,
+      updated: 0,
+      songs: [
+        { id: 'jp1', f: 'TestArtist/Singles/Song.m4a', t: 'Song', a: 'TestArtist', s: 70, y: ['yt_jp', 'yt_es_dub'] },
+      ],
+    };
+    writeFileSync(join(root, '.bitchord-library', 'song-links.json'), JSON.stringify(links));
+    const result = applyDiscography(root, {
+      artist: 'TestArtist',
+      artistId: null,
+      releases: [
+        {
+          id: 'MPREb_jp',
+          title: 'Original Single',
+          subtitle: 'Single • 2002',
+          thumbnail: null,
+          tracks: [{ videoId: 'yt_jp', title: 'Song', durationSec: 70, artists: ['TestArtist'] }],
+        },
+        {
+          id: 'MPREb_es',
+          title: 'Canciones en español',
+          subtitle: 'Album • 2003',
+          thumbnail: null,
+          tracks: [{ videoId: 'yt_es_dub', title: 'Song (Castellano)', durationSec: 70, artists: ['TestArtist'] }],
+        },
+      ],
+    });
+    expect(result.pruned).toBe(1);
+    expect(result.added).toBe(0);
+    const saved = JSON.parse(readFileSync(join(root, '.bitchord-library', 'song-links.json'), 'utf8'));
+    expect(saved.songs[0].y).toEqual(['yt_jp']);
+    await expect(releasesOf(root, 'yt_es_dub')).resolves.toBeNull();
+    await expect(releasesOf(root, 'yt_jp')).resolves.toMatchObject({ key: 'jp1', y: ['yt_jp'] });
   });
 
   it('links YTM tracks credited under reversed or Japanese artist aliases and writes series pointer', () => {
