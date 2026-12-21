@@ -269,7 +269,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             runCatching { com.music.bitchord.data.catalog.SeriesCatalog.refresh() }
         }
         com.music.bitchord.playback.smart.AudioCheck.init(this)
-        com.music.bitchord.data.cleanup.LibraryCleanup.init(this)
+        com.music.bitchord.data.cleanup.Gemini.init(this)
         com.music.bitchord.data.cleanup.CleanNow.init(this)
         com.music.bitchord.data.webdav.CloudCopies.init(this)
         com.music.bitchord.data.webdav.PhoneBackup.init(this)

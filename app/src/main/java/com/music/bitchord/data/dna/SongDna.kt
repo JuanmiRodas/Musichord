@@ -357,53 +357,53 @@ object SongDna {
         // BitChord Audio: marked as the night's own work — its YouTube requests take turns.
         filling = scope.launch(com.music.bitchord.data.YouTubeLimit.Background) {
             delay(120_000)
-            BackgroundHours.await()
-            ensureLoaded()
             while (true) {
-                BackgroundHours.await()
-                val pool = (
-                    LikedMusicCache.likedSongs.value +
-                        LocalLikes.liked.value.values +
-                        runCatching { com.music.bitchord.data.webdav.WebDavRepository.library() }.getOrDefault(emptyList()) +
-                        OwnLibrary.uploads.value
-                    )
-                    .filter { !it.isVideo && it.title.isNotBlank() }
-                    .distinctBy { keyOf(it) }
-                val now = System.currentTimeMillis()
-                val todo = pool.filter { s -> cache.freshUntil(keyOf(s)) <= now }
-                if (todo.isEmpty()) {
-                    if (AppSettings.meteredConnection.value == false) {
-                        val people = DnaPeople.fillSome(300) { BackgroundHours.now() && AppSettings.meteredConnection.value == false }
-                        if (people > 0) TrackLog.d(TAG, "song dna: $people people looked up")
-                    }
-                    delay(6 * 60 * 60_000L)
-                    continue
-                }
-                TrackLog.d(TAG, "song dna: ${todo.size} of ${pool.size} songs to look up tonight")
-                var done = 0
-                _progress.value = 0 to todo.size
-                for (s in todo) {
-                    if (!BackgroundHours.now()) break
-                    while (AppSettings.meteredConnection.value != false) {
-                        delay(60_000)
-                        if (!BackgroundHours.now()) break
-                    }
-                    if (!BackgroundHours.now()) break
-                    runCatching { withTimeoutOrNull(180_000) { get(s) } }
-                    done++
-                    _progress.value = done to todo.size
-                    delay(1_500)
-                }
-                _progress.value = null
-                TrackLog.d(TAG, "song dna: $done songs looked up")
-                // Then the people on their credits (their other work), a few hundred a night.
-                if (BackgroundHours.now()) {
-                    val people = DnaPeople.fillSome(300) { BackgroundHours.now() && AppSettings.meteredConnection.value == false }
-                    TrackLog.d(TAG, "song dna: $people people looked up")
-                }
-                delay(30 * 60_000L)
+                var allDone = false
+                com.music.bitchord.data.NightShift.work("song dna") { allDone = fillNight() }
+                delay(if (allDone) 6 * 60 * 60_000L else 30 * 60_000L)
             }
         }
+    }
+
+    /** A night's worth of it; true when there was nothing left to look up. */
+    private suspend fun fillNight(): Boolean {
+        fun wifi() = AppSettings.meteredConnection.value == false
+        ensureLoaded()
+        val pool = (
+            LikedMusicCache.likedSongs.value +
+                LocalLikes.liked.value.values +
+                runCatching { com.music.bitchord.data.webdav.WebDavRepository.library() }.getOrDefault(emptyList()) +
+                OwnLibrary.uploads.value
+            )
+            .filter { !it.isVideo && it.title.isNotBlank() }
+            .distinctBy { keyOf(it) }
+        val now = System.currentTimeMillis()
+        val todo = pool.filter { s -> cache.freshUntil(keyOf(s)) <= now }
+        if (todo.isEmpty()) {
+            if (wifi()) {
+                val people = DnaPeople.fillSome(300, ::wifi)
+                if (people > 0) TrackLog.d(TAG, "song dna: $people people looked up")
+            }
+            return true
+        }
+        TrackLog.d(TAG, "song dna: ${todo.size} of ${pool.size} songs to look up tonight")
+        var done = 0
+        _progress.value = 0 to todo.size
+        for (s in todo) {
+            if (!com.music.bitchord.data.NightShift.breathe(::wifi)) break
+            runCatching { withTimeoutOrNull(180_000) { get(s) } }
+            done++
+            _progress.value = done to todo.size
+            delay(1_500)
+        }
+        _progress.value = null
+        TrackLog.d(TAG, "song dna: $done songs looked up")
+        // Then the people on their credits (their other work), a few hundred a night.
+        if (BackgroundHours.now()) {
+            val people = DnaPeople.fillSome(300, ::wifi)
+            TrackLog.d(TAG, "song dna: $people people looked up")
+        }
+        return false
     }
 
     // ── Looking a song up ──────────────────────────────────────────────────

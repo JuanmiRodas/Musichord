@@ -108,9 +108,9 @@ object LikedMusicCache {
         if (!walkDue() || walkJob?.isActive == true) return
         walkJob = scope.launch {
             TrackLog.d("BitChord", "liked music: whole list to be walked tonight ($reason)")
-            BackgroundHours.await()
+            NightShift.work("liked music list") {
             val profile = lastProfile
-            val first = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull() ?: return@launch
+            val first = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull() ?: return@work
             val seen = HashSet<String>()
             val all = ArrayList<Song>(4500)
             first.songs.filterTo(all) { seen.add(it.videoId) }
@@ -118,8 +118,8 @@ object LikedMusicCache {
             var next = first.continuation
             while (next != null && tokens.add(next)) {
                 kotlinx.coroutines.delay(3_000)
-                BackgroundHours.await()
-                val page = YtMusicRepository.moreSongs(next).getOrNull() ?: return@launch
+                if (!NightShift.breathe()) return@work
+                val page = YtMusicRepository.moreSongs(next).getOrNull() ?: return@work
                 page.songs.filterTo(all) { seen.add(it.videoId) }
                 next = page.continuation
             }
@@ -127,6 +127,7 @@ object LikedMusicCache {
             save(profile, kept)
             walkedWhole()
             TrackLog.d("BitChord", "liked music: whole list walked at night — ${kept.size} songs saved (${all.size - kept.size} un-liked here left out)")
+            }
         }
     }
 

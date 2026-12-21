@@ -16,6 +16,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -279,6 +280,8 @@ object AudioCheck {
         forced = true
         prefs?.edit()?.putBoolean("paused", false)?.apply()
         _progress.value = _progress.value.copy(paused = false)
+        // A pass waiting for the night gives way to this one.
+        job?.cancel()
         start(now = true)
     }
 
@@ -304,18 +307,25 @@ object AudioCheck {
             _progress.value = _progress.value.copy(running = true, done = 0, total = pairs.size)
             _pending.value = pairs.map { it.third }
             TrackLog.d(TAG, "audio check: ${pairs.size} links to listen to")
-            for ((i, p) in pairs.withIndex()) {
-                while (true) {
-                    val w = waitingFor(context, force = forced)
-                    _progress.value = _progress.value.copy(waiting = w, current = if (w == null) _progress.value.current else null)
-                    if (w == null) break
-                    delay(30_000)
-                }
+            fun ready(): Boolean {
+                val w = waitingFor(context, force = forced)
+                _progress.value = _progress.value.copy(waiting = w, current = if (w == null) _progress.value.current else null)
+                return w == null
+            }
+            var next = 0
+            suspend fun listen() { while (next < pairs.size) {
+                val i = next
+                val p = pairs[i]
+                // By hand it only waits for Wi-Fi; else it takes turns with the night's other work.
+                if (forced) while (!ready()) delay(30_000)
+                else if (!com.music.bitchord.data.NightShift.breathe(::ready)) return
                 val (song, copy, title) = p
                 _progress.value = _progress.value.copy(current = title)
                 val verdict = runCatching { check(context, song, copy) }
                     .onFailure { TrackLog.w(TAG, "audio check: '$title' failed: ${it.message}") }
                     .getOrDefault(Verdict.UNKNOWN)
+                // Stopped half way (a pass by hand took over): nothing was heard about this one.
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 verdicts[key(song, copy)] = verdict to System.currentTimeMillis()
                 _history.value = (listOf(Heard(title, copyName(copy), verdict, lastBer, System.currentTimeMillis())) + _history.value).take(2000)
                 _pending.value = pairs.drop(i + 1).map { it.third }
@@ -330,7 +340,11 @@ object AudioCheck {
                 save()
                 refreshCounts()
                 _progress.value = _progress.value.copy(done = i + 1)
+                next++
                 delay(2_000)
+            } }
+            while (next < pairs.size) {
+                if (forced) listen() else com.music.bitchord.data.NightShift.work("audio check", ready = ::ready) { listen() }
             }
             save()
             val last = System.currentTimeMillis()

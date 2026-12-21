@@ -236,7 +236,7 @@ object DnaPeople {
      * The people of your library's songs, at night: those with a writing, arranging or
      * producing credit, and the performers. Called from [SongDna.fillAll].
      */
-    internal suspend fun fillSome(limit: Int, stillNight: () -> Boolean): Int {
+    internal suspend fun fillSome(limit: Int, ready: () -> Boolean): Int {
         val people = SongDna.all().flatMap { it.credits }
             .filter { DnaRoles.group(it.role) != DnaRoles.Group.OTHER }
             .groupBy { SongDna.personKey(it.name) }
@@ -252,7 +252,7 @@ object DnaPeople {
             }
         var n = 0
         for (c in people.take(limit)) {
-            if (!stillNight()) break
+            if (!com.music.bitchord.data.NightShift.breathe(ready)) break
             runCatching { withTimeoutOrNull(60_000) { get(c, background = true) } }
             n++
             delay(1_500)

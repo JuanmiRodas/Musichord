@@ -88,20 +88,22 @@ object OfflineCovers {
         if (job?.isActive == true) return
         job = scope.launch {
             delay(afterMs)
-            com.music.bitchord.data.BackgroundHours.await()
+            com.music.bitchord.data.NightShift.work("covers of downloads", quiet = true) {
             val saved = Downloads.saved.value
-            if (saved.isEmpty()) return@launch
+            if (saved.isEmpty()) return@work
             val songs = (LikedMusicCache.likedSongs.value + runCatching { PlaylistPageCache.all() }.getOrDefault(emptyList()))
                 .filter { it.videoId in saved }
                 .distinctBy { it.videoId }
             var kept = 0
             var embedded = 0
             for (s in songs) {
+                if (!com.music.bitchord.data.NightShift.breathe()) break
                 val url = s.artworkAt(544) ?: continue
                 val cover = localFor(url) ?: runCatching { keep(s, url) }.getOrNull()?.also { kept++ } ?: continue
                 if (runCatching { embed(app, s, saved[s.videoId], cover) }.getOrDefault(false)) embedded++
             }
             if (kept + embedded > 0) TrackLog.d(TAG, "covers: $kept kept for offline, $embedded written into downloads (of ${songs.size} downloaded songs)")
+            }
         }
     }
 

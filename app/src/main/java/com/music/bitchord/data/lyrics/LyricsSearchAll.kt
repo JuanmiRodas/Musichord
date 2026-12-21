@@ -21,6 +21,7 @@ object LyricsSearchAll {
         maxTitles: Int = 3,
         maxArtists: Int = 2,
         timeoutMs: Long = 30_000,
+        sources: Collection<LyricsSource> = LyricsSource.offered,
         onResult: ((LyricsRepository.Result) -> Unit)? = null,
     ): List<LyricsRepository.Result> {
         val mine = LyricAliases.userNames(song.videoId, song.title, song.artist)
@@ -35,12 +36,12 @@ object LyricsSearchAll {
         val ars = artists.map(String::trim).filter(String::isNotEmpty).distinct().take(maxArtists).ifEmpty { listOf("") }
         val duration = song.durationMillis()
         val flagged = BadLyrics.flagged(song.videoId)
-        val sources = LyricsSource.offered.filter { it.name !in flagged }
+        val asked = sources.filter { it.name !in flagged }
         val out = java.util.Collections.synchronizedList(ArrayList<LyricsRepository.Result>())
         withTimeoutOrNull(timeoutMs) {
             coroutineScope {
                 for (t in ts) for (a in ars) launch {
-                    LyricsRepository.everyAnswer(song.videoId, t, a, duration, song.albumName, sources) { r ->
+                    LyricsRepository.everyAnswer(song.videoId, t, a, duration, song.albumName, asked) { r ->
                         out += r
                         onResult?.invoke(r)
                     }

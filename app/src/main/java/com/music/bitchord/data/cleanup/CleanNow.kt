@@ -24,14 +24,13 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 
 /**
- * BitChord Audio: "Clean with the assistant" from a song's or an album's menu — now,
+ * BitChord Audio: "Clean with the assistant" from a song's menu — now,
  * whatever the hour. For a song, Gemini works out from the web what it really is: the
  * studio recording or a live one (then "Title (Live at the venue or show, year)"), its
  * real artist, album, year and track, the cover at its best size, and where it was used
  * (an anime's opening or ending and its number, a game, a series) — written into the
  * song as it is shown, its pCloud file and its download (in the comment for the last).
- * For an album, each of your pCloud folders in it is tidied as a whole, and the rest
- * song by song.
+ * One song at a time, with what it will write shown first.
  */
 object CleanNow {
 
@@ -53,7 +52,7 @@ object CleanNow {
         job?.cancel()
         _session.value = Session(song)
         if (!Gemini.ready) {
-            _session.value = Session(song, working = false, failed = "El asistente necesita una clave de IA (Ajustes → Limpiar la biblioteca de pCloud).")
+            _session.value = Session(song, working = false, failed = "El asistente necesita una clave de IA (Ajustes → Claves de IA).")
             return
         }
         job = scope.launch {
@@ -65,32 +64,6 @@ object CleanNow {
                 working = false,
                 failed = if (p == null) (Gemini.lastError.value ?: "No he podido identificar la canción.") else null,
             )
-        }
-    }
-
-    fun album(title: String, artist: String, songs: List<Song>) {
-        if (!Gemini.ready) { toast("El asistente necesita una clave de Gemini (Ajustes → Limpiar la biblioteca)."); return }
-        toast("El asistente está mirando «$title»…")
-        scope.launch {
-            var done = 0
-            // Your pCloud folders in it: tidied whole.
-            val files = songs.filter { WebDavConfig.isWebDavId(it.videoId) }
-            val dirs = files.mapNotNull { WebDavConfig.fileUrlOf(it.videoId)?.substringBeforeLast('/') }.toSet()
-            if (dirs.isNotEmpty()) {
-                val groups = LibraryCleanup.groups().filter { it.key in dirs }
-                for (g in groups) {
-                    val p = runCatching { LibraryCleanup.proposeFor(g, "$artist — $title") }.getOrNull() ?: continue
-                    runCatching { LibraryCleanup.write(g, p, convert = false) }
-                    LibraryCleanup.markDone(g.key, "asked")
-                    done += g.files.size
-                }
-            }
-            // The rest, one by one.
-            for (s in songs.filterNot { WebDavConfig.isWebDavId(it.videoId) }.take(40)) {
-                val p = runCatching { propose(s, albumHint = "$title — $artist") }.getOrNull()
-                if (p != null && p.confidence >= 0.6) { runCatching { write(s, p) }; done++ }
-            }
-            toast(if (done > 0) "«$title»: $done canciones arregladas." else (Gemini.lastError.value?.let { "Gemini: $it" } ?: "No he podido con «$title»."))
         }
     }
 
@@ -159,8 +132,10 @@ object CleanNow {
         }
     }
 
+    private fun bigCover(url: String) = url.replace(Regex("=w\\d+-h\\d+.*$"), "=w1200-h1200")
+
     /** One song, its proposal (null when it could not tell). */
-    private suspend fun propose(song: Song, albumHint: String? = null): Proposal? {
+    private suspend fun propose(song: Song): Proposal? {
         val shown = MetadataEdits.applied(song) ?: song
         // Everything the song itself says: the video's description, your files' names.
         step("Leyendo lo que dice la propia canción (descripción, archivos)…")
@@ -177,7 +152,6 @@ artist / channel: "${shown.artist}"
 album: "${shown.albumName ?: "?"}"
 length: ${shown.durationText ?: "?"}
 ${if (song.isVideo) "It is a YouTube video (maybe a TV appearance or a concert)." else ""}
-${albumHint?.let { "It is on the album $it." } ?: ""}
 ${if (song.title != shown.title || song.artist != shown.artist) "As it came from YouTube: '${song.title}' by '${song.artist}'" else ""}
 ${description?.let { "The video's description: <<< $it >>>" } ?: ""}
 ${if (fileNames.isNotEmpty()) "The owner's files of it: ${fileNames.joinToString(" | ")}" else ""}
@@ -217,7 +191,7 @@ Answer ONLY a JSON object:
                 YtMusicRepository.search("$a $artist", SearchFilter.ALBUMS).getOrNull().orEmpty()
                     .filterIsInstance<SearchResult.Browse>()
                     .filter { it.item.type == BrowseType.ALBUM && OwnFileMatcher.sameAlbum(it.item.title, a) }
-                    .take(3).mapNotNull { it.item.thumbnailUrl?.let(LibraryCleanup::bigCover) }.forEach(::add)
+                    .take(3).mapNotNull { it.item.thumbnailUrl?.let(::bigCover) }.forEach(::add)
                 addAll(CoverMatch.itunes("$artist $a"))
                 addAll(CoverMatch.itunes(a))
             }

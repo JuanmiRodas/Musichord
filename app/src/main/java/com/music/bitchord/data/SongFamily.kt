@@ -246,40 +246,53 @@ object SongFamily {
         if (mapping?.isActive == true) return
         mapping = bg.launch {
             kotlinx.coroutines.delay(60_000)
-            BackgroundHours.await()
-            ensureLoaded()
-            val liked = LikedMusicCache.likedSongs.value
-            val library = runCatching { com.music.bitchord.data.webdav.WebDavRepository.library() }.getOrDefault(emptyList())
-            val pool = ownPool()
-            val own = (library + OwnLibrary.uploads.value).mapTo(HashSet()) { it.videoId }
-            // 1. Related artists, once per artist of your likes (YouTube Music, a request each).
-            liked.map { it.artist }.distinctBy { OwnFileMatcher.key(it) }.take(400).forEach { a ->
-                val k = OwnFileMatcher.key(a.split(",", "&", " feat").first())
-                // On Wi-Fi only: a request per artist is not for mobile data.
-                while (com.music.bitchord.data.settings.AppSettings.meteredConnection.value != false) kotlinx.coroutines.delay(60_000)
-                if (k.isNotEmpty() && related[k] == null) { runCatching { relatedTo(a) }; kotlinx.coroutines.delay(1_500) }
+            // Until all is mapped: what is known already is skipped, so another night goes on from there.
+            var done = false
+            while (!done) {
+                NightShift.work("song families", ready = ::wifi) { done = mapSome() }
+                if (!done) kotlinx.coroutines.delay(60 * 60_000L)
             }
-            // 2. Local performances for everything (no network).
-            var n = 0
-            for (s in (liked + library).distinctBy { familyKey(it) }) {
-                if (((index.slimOf(familyKey(s)) ?: 0) and 1) != 0) continue
-                remember(s, perf = performancesAmong(s, pool, own))
-                if (++n % 200 == 0) kotlinx.coroutines.yield()
-            }
-            TrackLog.d(TAG, "song family: performances mapped for $n songs")
-            // 3. Liked songs: YouTube Music's other versions and MusicBrainz's other artists, slowly.
-            var online = 0
-            for (s in liked) {
-                BackgroundHours.await()
-                if (com.music.bitchord.data.settings.AppSettings.meteredConnection.value != false) { kotlinx.coroutines.delay(60_000); continue }
-                if (((index.slimOf(familyKey(s)) ?: 0) and 2) != 0) continue
-                runCatching { performances(s) }
-                runCatching { remember(s, others = byOtherArtists(s)) }
-                online++
-                kotlinx.coroutines.delay(3_000)
-            }
-            TrackLog.d(TAG, "song family: $online liked songs looked up online")
         }
+    }
+
+    private fun wifi() = com.music.bitchord.data.settings.AppSettings.meteredConnection.value == false
+
+    /** True when every song was seen; false when the night ended first. */
+    private suspend fun mapSome(): Boolean {
+        ensureLoaded()
+        val liked = LikedMusicCache.likedSongs.value
+        // 1. Related artists, once per artist of your likes (YouTube Music, a request each).
+        liked.map { it.artist }.distinctBy { OwnFileMatcher.key(it) }.take(400).let { artists -> for (a in artists) {
+            val k = OwnFileMatcher.key(a.split(",", "&", " feat").first())
+            if (k.isEmpty() || related[k] != null) continue
+            // On Wi-Fi only: a request per artist is not for mobile data.
+            if (!NightShift.breathe(::wifi)) return false
+            runCatching { relatedTo(a) }
+            kotlinx.coroutines.delay(1_500)
+        } }
+        // 2. Local performances for everything (no network). The library only held for this.
+        val library = runCatching { com.music.bitchord.data.webdav.WebDavRepository.library() }.getOrDefault(emptyList())
+        val pool = ownPool()
+        val own = (library + OwnLibrary.uploads.value).mapTo(HashSet()) { it.videoId }
+        var n = 0
+        for (s in (liked + library).distinctBy { familyKey(it) }) {
+            if (((index.slimOf(familyKey(s)) ?: 0) and 1) != 0) continue
+            remember(s, perf = performancesAmong(s, pool, own))
+            if (++n % 200 == 0) kotlinx.coroutines.yield()
+        }
+        TrackLog.d(TAG, "song family: performances mapped for $n songs")
+        // 3. Liked songs: YouTube Music's other versions and MusicBrainz's other artists, slowly.
+        var online = 0
+        for (s in liked) {
+            if (((index.slimOf(familyKey(s)) ?: 0) and 2) != 0) continue
+            if (!NightShift.breathe(::wifi)) return false
+            runCatching { performances(s) }
+            runCatching { remember(s, others = byOtherArtists(s)) }
+            online++
+            kotlinx.coroutines.delay(3_000)
+        }
+        TrackLog.d(TAG, "song family: $online liked songs looked up online")
+        return true
     }
 
     /**

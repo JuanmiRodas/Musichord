@@ -23,7 +23,6 @@ class ProviderLyricsTest {
     fun `the imported providers are exposed`() {
         assertEquals(17, LyricsSource.entries.size)
         assertTrue(LyricsSource.offered.containsAll(listOf(
-            LyricsSource.BETTER_LYRICS_PORTATO,
             LyricsSource.PAXSENIX_SPOTIFY,
             LyricsSource.PAXSENIX_MUSIXMATCH,
             LyricsSource.YOUTUBE_TRANSCRIPT,
@@ -35,6 +34,10 @@ class ProviderLyricsTest {
     fun `hidden providers are kept but never offered`() {
         assertTrue(LyricsSource.entries.containsAll(listOf(LyricsSource.SIMP_MUSIC, LyricsSource.MEGALOBIZ)))
         assertTrue(LyricsSource.offered.none { it.hidden })
+        // Hosts that stopped answering.
+        assertTrue(LyricsSource.offered.none { it in listOf(LyricsSource.BETTER_LYRICS, LyricsSource.BETTER_LYRICS_PORTATO, LyricsSource.PAXSENIX, LyricsSource.J_LYRIC) })
+        assertTrue(LyricsSource.withWords.containsAll(listOf(LyricsSource.KUGOU, LyricsSource.LYRICS_PLUS, LyricsSource.LRC_RED)))
+        assertTrue(LyricsSource.withWords.none { it.untimed || it.hidden })
         assertEquals(LyricsSource.LRC_RED, LyricsSource.offered.first())
     }
 
@@ -55,7 +58,7 @@ class ProviderLyricsTest {
 
     @Test
     fun `a new source lands right after its declared neighbour`() {
-        val saved = LyricsSource.offered - LyricsSource.BETTER_LYRICS_PORTATO
+        val saved = LyricsSource.offered - LyricsSource.BINI_LYRICS
         assertEquals(LyricsSource.offered, LyricsSource.ordered(saved))
     }
 

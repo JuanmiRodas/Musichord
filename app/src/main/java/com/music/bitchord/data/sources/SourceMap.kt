@@ -324,26 +324,26 @@ object SourceMap {
     fun fill() {
         if (job?.isActive == true) return
         job = scope.launch {
-            com.music.bitchord.data.BackgroundHours.await()
+            com.music.bitchord.data.NightShift.work("source map") {
             val songs = LikedMusicCache.load(LikedMusicCache.lastProfile)?.songs.orEmpty()
-            if (songs.isEmpty()) return@launch
+            if (songs.isEmpty()) return@work
             // No pCloud library (yet): JioSaavn's copies are still worth knowing.
             if (WebDavRepository.count() == 0) {
                 fillSaavn(songs)
-                return@launch
+                return@work
             }
             val todo = songs.filter { lookup(it.videoId) == null }
             if (todo.isEmpty()) {
                 fillSaavn(songs)
-                return@launch
+                return@work
             }
             // Japanese titles are matched by reading; wait for the dictionary.
             JapaneseReading.tokenizerNow()
             TrackLog.d(TAG, "source map: matching ${todo.size} of ${songs.size} liked songs")
             todo.forEachIndexed { i, s ->
-                if (!com.music.bitchord.data.BackgroundHours.now()) {
+                if (!com.music.bitchord.data.NightShift.breathe()) {
                     save()
-                    com.music.bitchord.data.BackgroundHours.await()
+                    return@work
                 }
                 val sec = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
                     ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
@@ -356,6 +356,7 @@ object SourceMap {
             upload()
             TrackLog.d(TAG, "source map: ${entries.count { it.value.file != null }} of ${entries.size} songs have a file of yours")
             fillSaavn(songs)
+            }
         }
     }
 
@@ -378,7 +379,7 @@ object SourceMap {
         TrackLog.d(TAG, "source map: looking up ${todo.size} liked songs on JioSaavn")
         var found = 0
         todo.forEachIndexed { i, s ->
-            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) {
+            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.NightShift.breathe()) {
                 save(); upload(); return
             }
             val hit = saavnCopyOf(s, saavn) ?: run {
@@ -547,7 +548,7 @@ object SourceMap {
         var found = 0
         val groups = missing.groupBy { OwnFileMatcher.key(it.albumName.orEmpty()) + "|" + OwnFileMatcher.key(it.artist.substringBefore(',')) }
         for ((_, group) in groups) {
-            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) break
+            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.NightShift.breathe()) break
             val sample = group.first()
             val album = sample.albumName.orEmpty()
             val hits = runCatching {

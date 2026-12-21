@@ -6391,7 +6391,7 @@ private fun BitChordApp(
                 viewModel.openSeriesAt(tag)
             }
         }
-        com.music.bitchord.ui.components.LibraryReviewHost()
+        com.music.bitchord.ui.components.AiKeysHost()
         com.music.bitchord.ui.components.LinkCheckHost()
         com.music.bitchord.ui.components.CleanNowHost()
         androidx.compose.runtime.SideEffect {

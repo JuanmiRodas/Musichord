@@ -3,13 +3,11 @@ package com.music.bitchord.data.lyrics
 import android.content.Context
 import android.content.SharedPreferences
 import com.music.bitchord.data.LikedMusicCache
+import com.music.bitchord.data.NightShift
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.settings.AppSettings
-import com.music.bitchord.data.webdav.LibraryFolders
-import com.music.bitchord.data.webdav.WebDavClient
-import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -21,7 +19,6 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import com.music.bitchord.data.covers.CoverSources
 import com.music.bitchord.data.covers.CoverWriter
 import com.music.bitchord.data.edits.TagWriter
 import com.music.bitchord.download.Downloads
@@ -31,17 +28,16 @@ import com.music.bitchord.download.Downloads
  * looked for (or a different source chosen) again.
  *
  *  - Timed lyrics shown for a song, found automatically or picked by you,
- *    are saved on the phone and in pCloud ([EditedLyrics], which the player
- *    reads before any lookup), and as a readable `Artist - Title.lrc` in your
- *    lyrics folder on pCloud — your first lyrics folder, else a `Lyrics`
- *    folder at the top of your pCloud (and added to your lyrics folders).
+ *    are saved on the phone and on the sync server ([EditedLyrics], which the
+ *    player reads before any lookup).
  *  - Every Liked Music song's lyrics are looked up in the background, on
  *    Wi-Fi, a song every few seconds, and kept the same way. Songs no source
- *    has are tried again after a month.
+ *    has are tried again after a month. Kept word by word, a song is never
+ *    searched again; kept with line times only, it is searched once more, in
+ *    the sources that give words.
  *  - The lyrics are also written inside the song's own files (the LYRICS
- *    tag, any format, through TagLib): a download at once, its pCloud file
- *    on Wi-Fi — so any player, on any device, shows them. Kept lyrics from
- *    before are written the same way, in the background.
+ *    tag, any format, through TagLib) when it is a download on the phone. Your
+ *    files in pCloud are not touched.
  */
 object LyricsKeeper {
 
@@ -95,7 +91,6 @@ object LyricsKeeper {
                 else -> putLong(AUTO + song.videoId, System.currentTimeMillis()).remove(PICKED + song.videoId)
             }
         }?.apply()
-        scope.launch { runCatching { writeToFolder(song, lines) } }
         // Off the main thread: finding the song's files matches names across the library
         // (a pick from the lyric search froze the screen until Android closed the app).
         scope.launch {
@@ -192,14 +187,12 @@ object LyricsKeeper {
     private fun forgetEmbedded(song: Song) {
         val e = prefs?.edit() ?: return
         e.remove(EMBEDDED + "d:" + song.videoId)
-        CoverSources.filesOf(song).forEach { e.remove(EMBEDDED + "p:" + it.videoId) }
         e.apply()
     }
 
     /**
-     * [lines] written into [song]'s download (at once) and its pCloud file
-     * (on Wi-Fi only: the whole file is fetched and sent back). Each file
-     * once; choosing other lyrics writes them again.
+     * [lines] written into [song]'s download. Each file once; choosing other
+     * lyrics writes them again.
      */
     private suspend fun embedInFiles(song: Song, lines: List<LyricLine>, wifiOnlyAll: Boolean = false) {
         val ctx = app ?: return
@@ -223,14 +216,6 @@ object LyricsKeeper {
                 if (o !is CoverWriter.Outcome.Failed) p.edit().putBoolean(EMBEDDED + "d:" + song.videoId, true).apply()
                 TrackLog.d(TAG, "lyrics into the download of ${song.title}: $o")
             }
-            if (AppSettings.meteredConnection.value != false) return
-            CoverSources.filesOf(song).take(1).forEach { f ->
-                if (p.contains(EMBEDDED + "p:" + f.videoId)) return@forEach
-                val o = TagWriter.intoPcloud(ctx, f.videoId, change)
-                // Skipped (a format that holds no tags, not a pCloud file): don't try again either.
-                if (o !is CoverWriter.Outcome.Failed) p.edit().putBoolean(EMBEDDED + "p:" + f.videoId, true).apply()
-                TrackLog.d(TAG, "lyrics into the pCloud file of ${song.title}: $o")
-            }
         }
     }
 
@@ -242,13 +227,10 @@ object LyricsKeeper {
         for (s in songs) {
             if (AppSettings.meteredConnection.value != false || !_embed.value) break
             if (s.isVideo || !EditedLyrics.has(s.videoId)) continue
-            if (!com.music.bitchord.data.BackgroundHours.now()) break
+            if (!NightShift.breathe()) break
             val hasDownload = (s.localUri ?: Downloads.verifiedSavedUri(s.videoId))
                 ?.let { it.startsWith("content:") || it.startsWith("file:") } == true
-            val files = CoverSources.filesOf(s).take(1)
-            val pending = (hasDownload && !p.contains(EMBEDDED + "d:" + s.videoId)) ||
-                files.any { !p.contains(EMBEDDED + "p:" + it.videoId) }
-            if (!pending) continue
+            if (!hasDownload || p.contains(EMBEDDED + "d:" + s.videoId)) continue
             val lines = EditedLyrics.get(s.videoId) ?: continue
             if (lines.none { it.timeMs > 0 }) continue
             runCatching { embedInFiles(s, lines, wifiOnlyAll = true) }
@@ -256,32 +238,6 @@ object LyricsKeeper {
             delay(1_500)
         }
         if (done > 0) TrackLog.d(TAG, "lyrics: written into the files of $done songs")
-    }
-
-    /** The lyrics folder on pCloud the readable copies go to; made the first time. */
-    private suspend fun folder(): String? {
-        LibraryFolders.lyricsFolders().firstOrNull { it.kind == LibraryFolders.Kind.LYRICS }?.let {
-            return WebDavConfig.normalizeUrl(it.url).trimEnd('/') + "/"
-        }
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        val url = WebDavConfig.normalizeUrl(base).trimEnd('/') + "/Lyrics/"
-        WebDavClient.ensureCollection(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value).getOrNull() ?: return null
-        LibraryFolders.add("Lyrics", url, LibraryFolders.Kind.LYRICS)
-        return url
-    }
-
-    private val UNSAFE = Regex("""[\\/:*?"<>|\u0000-\u001f]""")
-    private val WS = Regex("\\s+")
-
-    private suspend fun writeToFolder(song: Song, lines: List<LyricLine>) {
-        val dir = folder() ?: return
-        val artist = song.artist.split(',').first().trim()
-        val name = "$artist - ${song.title}".replace(UNSAFE, " ").replace(WS, " ").trim().take(150) + ".lrc"
-        val text = SidecarLyrics.toLrc(lines, song.title, song.artist, 0).toByteArray(Charsets.UTF_8)
-        val url = dir + java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-        WebDavClient.putFile(url, text.inputStream(), text.size.toLong(), "text/plain",
-            AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, overwrite = true)
     }
 
     @Volatile
@@ -315,7 +271,7 @@ object LyricsKeeper {
             TrackLog.d(TAG, "lyrics: looking up ${todo.size} liked songs in the background")
             var found = 0
             for (s in todo) {
-                if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) break
+                if (AppSettings.meteredConnection.value != false || !NightShift.breathe()) break
                 val lines = withTimeoutOrNull(45_000) { runCatching { lookUp(s) }.getOrNull() }
                 if (lines != null) {
                     keep(s, lines)
@@ -337,7 +293,7 @@ object LyricsKeeper {
      * checked that a hit was the right song (KuGou and Megalobiz answered any
      * search with *something* — often a Chinese song of the same length). The
      * app's own picks are looked up again: replaced when a different version
-     * is found now, dropped — here, from the lyrics folder and from the files
+     * is found now, dropped — here and from the download
      * they were written into — when nothing is. Lyrics you picked or timed are
      * left alone, unless they are Chinese-script lyrics on a song whose names
      * have none, which only the old matching could have produced.
@@ -346,7 +302,7 @@ object LyricsKeeper {
      */
     private suspend fun recheckKept(songs: List<Song>): Boolean {
         val suspects = songs.filter { s ->
-            !s.isVideo && EditedLyrics.has(s.videoId) &&
+            !s.isVideo && EditedLyrics.has(s.videoId) && !tried(RECHECKED, s) &&
                 (isAutoKept(s.videoId) || (!namesHaveCjk(s) && EditedLyrics.get(s.videoId)?.let(::chineseOnly) == true))
         }
         if (suspects.isEmpty()) return true
@@ -354,10 +310,11 @@ object LyricsKeeper {
         var replaced = 0
         var dropped = 0
         for (s in suspects) {
-            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) return false
+            if (AppSettings.meteredConnection.value != false || !NightShift.breathe()) return false
             val kept = EditedLyrics.get(s.videoId) ?: continue
             val auto = isAutoKept(s.videoId)
             val now = withTimeoutOrNull(45_000) { runCatching { lookUp(s) }.getOrNull() }
+            markTried(RECHECKED, s)
             when {
                 now != null && now.map { it.text } != kept.map { it.text } -> {
                     if (!auto) prefs?.edit()?.putLong(AUTO + s.videoId, System.currentTimeMillis())?.apply()
@@ -377,19 +334,10 @@ object LyricsKeeper {
         return true
     }
 
-    /** Kept lyrics undone everywhere they went: the app, the lyrics folder, the files. */
+    /** Kept lyrics undone where they went: the app and the download. */
     private suspend fun unkeep(song: Song) {
         EditedLyrics.clear(song.videoId)
         prefs?.edit()?.remove(AUTO + song.videoId)?.putLong(song.videoId, System.currentTimeMillis())?.apply()
-        runCatching {
-            val dir = folder() ?: return@runCatching
-            val artist = song.artist.split(',').first().trim()
-            val name = "$artist - ${song.title}".replace(UNSAFE, " ").replace(WS, " ").trim().take(150) + ".lrc"
-            val url = dir + java.net.URLEncoder.encode(name, "UTF-8").replace("+", "%20")
-            // Emptied rather than deleted: an empty file reads as none.
-            WebDavClient.putFile(url, ByteArray(0).inputStream(), 0L, "text/plain",
-                AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, overwrite = true)
-        }
         val ctx = app ?: return
         val p = prefs ?: return
         embedLock.withLock {
@@ -397,11 +345,6 @@ object LyricsKeeper {
             if (download != null && p.contains(EMBEDDED + "d:" + song.videoId)) {
                 runCatching { TagWriter.intoDownload(ctx, download, TagWriter.Change(lyrics = "")) }
                 p.edit().remove(EMBEDDED + "d:" + song.videoId).apply()
-            }
-            CoverSources.filesOf(song).take(1).forEach { f ->
-                if (!p.contains(EMBEDDED + "p:" + f.videoId)) return@forEach
-                val o = runCatching { TagWriter.intoPcloud(ctx, f.videoId, TagWriter.Change(lyrics = "")) }.getOrNull()
-                if (o != null && o !is CoverWriter.Outcome.Failed) p.edit().remove(EMBEDDED + "p:" + f.videoId).apply()
             }
         }
     }
@@ -458,16 +401,17 @@ object LyricsKeeper {
     private suspend fun wordSweep(songs: List<Song>): Boolean {
         // Only songs with no lyrics yet, or with lyrics the app chose: your picks are final.
         val todo = songs.filter { s ->
-            !s.isVideo && (!EditedLyrics.has(s.videoId) || (mayUpgrade(s.videoId) && EditedLyrics.get(s.videoId)?.any { it.isWordSynced } != true))
+            !s.isVideo && !tried(WORDS, s) && (!EditedLyrics.has(s.videoId) || (mayUpgrade(s.videoId) && EditedLyrics.get(s.videoId)?.any { it.isWordSynced } != true))
         }
         if (todo.isEmpty()) return true
         TrackLog.d(TAG, "lyrics: word-by-word sweep over ${todo.size} liked songs")
         var upgraded = 0
         var found = 0
         for (s in todo) {
-            if (AppSettings.meteredConnection.value != false || !com.music.bitchord.data.BackgroundHours.now()) return false
+            if (AppSettings.meteredConnection.value != false || !NightShift.breathe()) return false
             val kept = EditedLyrics.get(s.videoId)
-            val now = withTimeoutOrNull(60_000) { runCatching { lookUp(s) }.getOrNull() }
+            val now = withTimeoutOrNull(60_000) { runCatching { lookUp(s, wordsOnly = kept?.any { it.timeMs > 0 } == true) }.getOrNull() }
+            markTried(WORDS, s)
             if (now != null) {
                 val duration = s.durationMillis()
                 val japanese = LyricsSearchAll.namesJapanese(s) || LyricsQuality.looksJapanese(now) ||
@@ -490,13 +434,21 @@ object LyricsKeeper {
         return true
     }
 
-    private suspend fun lookUp(s: Song): List<LyricLine>? {
+    // BitChord Audio: each pass goes on the next night from the song it was at. It started again
+    // from the first one, asking every service about the same songs night after night.
+    private const val WORDS = "words:"
+    private const val RECHECKED = "rechecked:"
+    private fun tried(pass: String, s: Song) = prefs?.contains(pass + s.videoId) == true
+    private fun markTried(pass: String, s: Song) { prefs?.edit()?.putBoolean(pass + s.videoId, true)?.apply() }
+
+    /** The best lyrics for [s]; [wordsOnly]: it has timed ones already, so only word by word will do. */
+    private suspend fun lookUp(s: Song, wordsOnly: Boolean = false): List<LyricLine>? {
         val seconds = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
             ?.fold(0) { acc, p -> acc * 60 + p } ?: return null
         if (seconds <= 0) return null
         val flagged = BadLyrics.flagged(s.videoId)
         // BitChord Audio: every source the lyric search offers, as the search does.
-        val sources = LyricsSource.offered.filterTo(LinkedHashSet()) { it.name !in flagged && !it.untimed }
+        val sources = LyricsSource.offered.filterTo(LinkedHashSet()) { it.name !in flagged && !it.untimed && (!wordsOnly || it in LyricsSource.withWords) }
         if (sources.isEmpty()) return null
         val artist = LyricNames.lookupArtist(s.videoId, s.title, s.artist)
         val spellings = runCatching { LyricNames.variants(s.title, artist, seconds * 1000L) }.getOrDefault(emptyList())
@@ -509,13 +461,15 @@ object LyricsKeeper {
             sources = sources,
             order = AppSettings.lyricsSourceOrder.value,
         )
+        // Word by word already: nothing else is asked.
+        if (best?.result?.lines?.any { it.isWordSynced } == true) return best.result.lines
         // BitChord Audio: and the manual search, as it runs by hand — the best of both.
-        val all = runCatching { LyricsSearchAll.answers(s) }.getOrDefault(emptyList())
+        val all = runCatching { LyricsSearchAll.answers(s, sources = if (wordsOnly) LyricsSource.withWords else LyricsSource.offered) }.getOrDefault(emptyList())
             .filter { r -> r.source.name !in flagged && r.lines.any { it.timeMs > 0 } }
         val auto = best?.result?.takeIf { r -> r.lines.any { it.timeMs > 0 } }
         val japanese = LyricsSearchAll.namesJapanese(s) || listOfNotNull(auto).plus(all).any { LyricsQuality.looksJapanese(it.lines) }
         val manual = LyricsSearchAll.best(all, seconds * 1000L, japanese)
         val pick = listOfNotNull(auto, manual).maxByOrNull { LyricsSearchAll.score(it.lines, seconds * 1000L, japanese) }
-        return pick?.lines
+        return pick?.lines?.takeIf { l -> !wordsOnly || l.any { it.isWordSynced } }
     }
 }

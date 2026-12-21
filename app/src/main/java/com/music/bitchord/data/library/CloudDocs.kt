@@ -82,7 +82,7 @@ object CloudDocs {
         }
         if (BackgroundHours.now()) for ((doc, f) in files) if (now >= (nextAt[doc] ?: 0L)) {
             nextAt[doc] = now + EVERY_MS
-            scope.launch { f.catchUp() }
+            scope.launch { com.music.bitchord.data.NightShift.work("$doc to the server", quiet = true) { f.catchUp() } }
         }
     }
 

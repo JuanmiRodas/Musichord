@@ -179,9 +179,10 @@ object Downloads {
             // read anew, downloads of the library's songs go where the library has them now.
             com.music.bitchord.data.library.LibraryLinks.version.collect { v ->
                 if (v > 0) {
-                    com.music.bitchord.data.BackgroundHours.await()
-                    runCatching { DownloadLayout.followLibrary(context.applicationContext) }
-                        .onFailure { Log.w(TAG, "download mirror failed: ${it.message}") }
+                    com.music.bitchord.data.NightShift.work("downloads' folders", quiet = true) {
+                        runCatching { DownloadLayout.followLibrary(context.applicationContext) }
+                            .onFailure { Log.w(TAG, "download mirror failed: ${it.message}") }
+                    }
                 }
             }
         }
@@ -1035,7 +1036,7 @@ object Downloads {
             if (backfilling?.isActive == true) return
             backfilling = ownScope.launch(Dispatchers.IO) {
                 kotlinx.coroutines.delay(20_000)
-                com.music.bitchord.data.BackgroundHours.await()
+                com.music.bitchord.data.NightShift.work("missing covers", quiet = true) {
                 val missing = _savedMetadata.value.values
                     .filter { it.thumbnailUrl?.startsWith("http") == true }
                     .groupBy { it.thumbnailUrl!! }
@@ -1051,6 +1052,7 @@ object Downloads {
                     )
                 }
                 for (url in missing.keys) {
+                    if (!com.music.bitchord.data.NightShift.breathe()) break
                     val local = runCatching { MediaTagger.cacheArtwork(app, url) }.getOrNull() ?: continue
                     found[url] = local
                     done++
@@ -1058,6 +1060,7 @@ object Downloads {
                 }
                 flush()
                 if (missing.isNotEmpty()) Log.i(TAG, "downloads: saved $done of ${missing.size} missing covers")
+                }
             }
         }
     }

@@ -287,7 +287,7 @@ object LocalLikes {
         if (filling) return
         filling = true
         try {
-            BackgroundHours.await()
+            NightShift.work("covers of local likes", quiet = true) {
             // Twice-liked songs first: one like each.
             runCatching { dedupe() }
             // The cover search knows more places now: the "not found" marks of before are forgotten once.
@@ -328,7 +328,7 @@ object LocalLikes {
                     .firstOrNull { it.videoId.removePrefix("webdav:").substringBeforeLast('/') == folder.removePrefix("webdav:") && !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
             }.getOrNull()
             for ((id, s) in _liked.value) {
-                if (!BackgroundHours.now()) BackgroundHours.await()
+                if (!NightShift.breathe()) return@work
                 if (!s.thumbnailUrl.isNullOrBlank() && !s.durationText.isNullOrBlank()) continue
                 // BitChord Audio: a cover already there is kept as it is — nothing is searched;
                 // only a missing length is taken from your own file.
@@ -391,6 +391,7 @@ object LocalLikes {
                 _liked.value = _liked.value + (id to updated)
                 prefs?.edit()?.putString(LIKED + id, songJson(updated, anchors[id], likedTime(id)))?.apply()
                 TrackLog.d("BitChord", "likes: a cover for '${s.title}' — ${cover?.take(60) ?: "none"}")
+            }
             }
         } finally {
             filling = false

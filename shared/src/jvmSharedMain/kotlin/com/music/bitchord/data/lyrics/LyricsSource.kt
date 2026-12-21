@@ -56,16 +56,19 @@ enum class LyricsSource(
         label = "BetterLyrics",
         detail = "Apple Music timings, word by word",
         wordSynced = true,
+        hidden = true, // BitChord Audio: answers 403 to every request (Dec 2026).
     ),
     BETTER_LYRICS_PORTATO(
         label = "BetterLyrics Portato",
         detail = "QQ Music karaoke timings through BetterLyrics",
         wordSynced = true,
+        hidden = true, // BitChord Audio: the same host.
     ),
     PAXSENIX(
         label = "Apple Music (PaxSenix)",
         detail = "Apple Music timings through the original keyless provider",
         wordSynced = true,
+        hidden = true, // BitChord Audio: its public proxy answers 403 to every request (Dec 2026).
     ),
     PAXSENIX_SPOTIFY(
         label = "PaxSenix: Spotify",
@@ -162,6 +165,7 @@ enum class LyricsSource(
         label = "J-Lyric.net",
         detail = "Untimed Japanese lyrics",
         wordSynced = false,
+        hidden = true, // BitChord Audio: its search is gone (the host no longer exists).
         untimed = true,
     ),
     ;
@@ -169,6 +173,12 @@ enum class LyricsSource(
     companion object {
         /** Every source a listener can see and choose, in default priority. */
         val offered: List<LyricsSource> = entries.filterNot { it.hidden }
+
+        /**
+         * BitChord Audio: the ones that can answer word by word — KuGou and NetEase among them,
+         * whose karaoke files do. All that is asked for a song with timed lyrics already.
+         */
+        val withWords: List<LyricsSource> = offered.filter { it.wordSynced || it == KUGOU || it == NETEASE }
 
         /**
          * A saved order brought up to date with this build: hidden sources

@@ -711,6 +711,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // it does by hand — same names, same sources — and the best of everything wins.
             // BitChord Audio: started only once the usual sources have answered without word-by-word
             // lyrics — not alongside them, which asked every source twice at each song.
+            // BitChord Audio: with timed lyrics kept, only the sources that give words are asked.
+            val timedKept = keptAuto?.any { it.timeMs > 0 } == true
+            val withWords = com.music.bitchord.data.lyrics.LyricsSource.withWords
             val fullSearch = async(start = kotlinx.coroutines.CoroutineStart.LAZY) {
                 val asSong = Song(
                     videoId = videoId, title = title, artist = artist, thumbnailUrl = null, albumName = album,
@@ -718,7 +721,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 )
                 // Each answer is weighed as it arrives, not after the slowest source.
                 runCatching {
-                    com.music.bitchord.data.lyrics.LyricsSearchAll.answers(asSong) { r ->
+                    com.music.bitchord.data.lyrics.LyricsSearchAll.answers(
+                        asSong,
+                        sources = if (timedKept) withWords else com.music.bitchord.data.lyrics.LyricsSource.offered,
+                    ) { r ->
                         fullAnswers += r
                         viewModelScope.launch { showIfBetter(r.lines, r.source) }
                     }
@@ -729,7 +735,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 spellings = nameQueries.map { LyricsRepository.Spelling(it.title, it.artist) },
                 durationMs = durationMs,
                 album = album,
-                sources = sources,
+                sources = if (timedKept) sources.filterTo(LinkedHashSet()) { it in withWords } else sources,
                 order = AppSettings.lyricsSourceOrder.value,
                 onSourceStarted = { source -> providerStarted(generation, source) },
                 onSourceResult = { source, result -> providerFinished(generation, source, result) },

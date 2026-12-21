@@ -41,11 +41,11 @@ object MetadataFill {
         if (job?.isActive == true) return
         job = scope.launch {
             delay(60_000)
-            com.music.bitchord.data.BackgroundHours.await()
+            com.music.bitchord.data.NightShift.work("details of downloads") {
             val liked = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
             var downloads = 0
             for (m in Downloads.savedMetadataSongs()) {
-                if (!wifi()) break
+                if (!wifi() || !com.music.bitchord.data.NightShift.breathe()) break
                 if (prefs?.getBoolean("d:" + m.videoId, false) == true) continue
                 val uri = m.localUri ?: continue
                 // Only a download heard to be this song (see AudioCheck); the rest wait for it.
@@ -54,89 +54,9 @@ object MetadataFill {
                 if (runCatching { fillDownload(app, uri, info) }.getOrDefault(false)) downloads++
                 prefs?.edit()?.putBoolean("d:" + m.videoId, true)?.apply()
             }
-            var files = 0
-            val library = WebDavRepository.library().associateBy { it.videoId }
-            for ((songId, fileId) in SourceMap.fileLinks()) {
-                if (!wifi() || files >= 25) break
-                if (prefs?.getBoolean("p:$fileId", false) == true) continue
-                val file = library[fileId] ?: continue
-                val song = liked[songId] ?: continue
-                if (!com.music.bitchord.playback.smart.AudioCheck.confirmed(songId, fileId)) continue
-                val missing = file.albumName.isNullOrBlank() || file.artist.isBlank() ||
-                    file.artist.equals("unknown", true) || file.artist.contains("unknown artist", true)
-                if (missing && !song.albumName.isNullOrBlank()) {
-                    val outcome = runCatching {
-                        TagWriter.intoPcloud(app, fileId, TagWriter.Change(text = text(song, file), cover = cover(song)))
-                    }.getOrNull()
-                    TrackLog.d(TAG, "metadata: '${song.title}' into your pCloud file — $outcome")
-                    if (outcome !is CoverWriter.Outcome.Failed) files++
-                }
-                prefs?.edit()?.putBoolean("p:$fileId", true)?.apply()
-                delay(2_000)
+            if (downloads > 0) TrackLog.d(TAG, "metadata: filled $downloads downloads")
             }
-            if (downloads + files > 0) TrackLog.d(TAG, "metadata: filled $downloads downloads and $files pCloud files")
-            fixUnnamed(app)
         }
-    }
-
-    private val _fixed = kotlinx.coroutines.flow.MutableStateFlow(0)
-    /** Files of yours whose missing artist or album was written in this run. */
-    val fixed: kotlinx.coroutines.flow.StateFlow<Int> = _fixed
-
-    private val GENERIC = Regex("""(?i)^\s*(various( artists)?|varios( artistas)?|va|soundtracks?|ost|bandas? sonoras?|music|música|musica|compilations?|recopilatorios?|singles?|misc\.?|otros|others|downloads?|descargas)\s*$""")
-    private fun usable(name: String?) = !name.isNullOrBlank() && WebDavRepository.named(name) && !GENERIC.matches(name) && !WebDavRepository.discFolder(name)
-
-    /**
-     * Your pCloud files whose tags say "Unknown artist" (or nothing): the artist worked
-     * out from context and written into the file — the liked song it was heard to be,
-     * else the artist the other files of its folder name, else its file name or artist
-     * folder; and the album from its folder when that is missing too.
-     */
-    private suspend fun fixUnnamed(app: Context) {
-        val library = WebDavRepository.library()
-        if (library.isEmpty()) return
-        val byId = library.associateBy { it.videoId }
-        val liked = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
-        val heardAs = HashMap<String, Song>()
-        SourceMap.fileLinks().forEach { (songId, fileId) ->
-            if (com.music.bitchord.playback.smart.AudioCheck.confirmed(songId, fileId)) liked[songId]?.let { heardAs[fileId] = it }
-        }
-        fun dirOf(id: String) = WebDavConfig.fileUrlOf(id)?.substringBeforeLast('/')
-        val byDir = library.groupBy { dirOf(it.videoId) }
-        var done = 0
-        for ((id, missing) in WebDavRepository.unnamedTags.entries.toList()) {
-            if (!wifi() || done >= 40) break
-            val file = byId[id] ?: continue
-            val stamp = "u:$id:" + missing.sorted().joinToString()
-            if (prefs?.getBoolean(stamp, false) == true) continue
-            val heard = heardAs[id]
-            val artist = if ("artist" in missing) {
-                heard?.artist
-                    ?: byDir[dirOf(id)].orEmpty()
-                        .filter { it.videoId != id && WebDavRepository.unnamedTags[it.videoId]?.contains("artist") != true }
-                        .groupingBy { it.artist }.eachCount().maxByOrNull { it.value }?.key
-                    ?: file.artist
-            } else null
-            val album = if ("album" in missing) heard?.albumName ?: file.albumName else null
-            val text = CoverTags.Text(
-                artist = artist?.takeIf(::usable),
-                albumArtist = artist?.takeIf(::usable)?.split(",", "&", " feat").orEmpty().firstOrNull()?.trim(),
-                album = album?.takeIf(::usable),
-            )
-            prefs?.edit()?.putBoolean(stamp, true)?.apply()
-            if (text.isEmpty) continue
-            val outcome = runCatching {
-                TagWriter.intoPcloud(app, id, TagWriter.Change(text = text, cover = heard?.let { cover(it) }))
-            }.getOrNull()
-            TrackLog.d(TAG, "metadata: '${file.title}' had no ${missing.joinToString(" or ")} — wrote ${text.artist ?: "-"} / ${text.album ?: "-"}: $outcome")
-            if (outcome is CoverWriter.Outcome.Saved) {
-                done++
-                _fixed.value = _fixed.value + 1
-                WebDavRepository.unnamedTags.remove(id)
-            }
-            delay(2_000)
-        }
-        if (done > 0) TrackLog.d(TAG, "metadata: $done files that named nobody now say who")
     }
 
     private fun text(song: Song, file: Song? = null) = CoverTags.Text(

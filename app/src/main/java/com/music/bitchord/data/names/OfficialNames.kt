@@ -229,9 +229,13 @@ object OfficialNames {
         }
         if (worker?.isActive != true) {
             worker = scope.launch {
-                for (song in queue) {
-                    com.music.bitchord.data.BackgroundHours.await()
-                    runCatching { fill(song) }.onFailure { TrackLog.w(TAG, "names: '${song.title}' failed: ${it.message}") }
+                for (first in queue) com.music.bitchord.data.NightShift.work("official names", quiet = true) {
+                    var song: Song? = first
+                    while (song != null) {
+                        val s: Song = song
+                        runCatching { fill(s) }.onFailure { TrackLog.w(TAG, "names: '${s.title}' failed: ${it.message}") }
+                        song = if (com.music.bitchord.data.NightShift.breathe()) queue.tryReceive().getOrNull() else null
+                    }
                 }
             }
         }

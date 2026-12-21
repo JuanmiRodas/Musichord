@@ -807,14 +807,14 @@ fun SettingsScreen(
                     onClick = { if (!b.running) com.music.bitchord.data.webdav.PhoneBackup.uploadMissing() },
                 )
             }
-            // BitChord Audio: the pCloud library cleanup, card by card.
-            val cleanupTitle = stringResource(R.string.cleanup_title)
-            row(cleanupTitle, "pcloud", "metadata", "tags", "gemini") {
+            // BitChord Audio: the AI services' keys, for "Clean with the assistant" on a song.
+            val cleanupTitle = stringResource(R.string.ai_keys_title)
+            row(cleanupTitle, "metadata", "tags", "gemini", "mistral", "ia") {
                 SettingsRow(
                     icon = androidx.compose.material.icons.Icons.Rounded.AutoFixHigh,
                     title = cleanupTitle,
-                    subtitle = stringResource(R.string.cleanup_subtitle),
-                    onClick = { com.music.bitchord.ui.components.LibraryReview.open() },
+                    subtitle = stringResource(R.string.ai_keys_subtitle),
+                    onClick = { com.music.bitchord.ui.components.AiKeys.open() },
                 )
             }
             // BitChord Audio: the background listening check of your library's links (read only).
@@ -838,12 +838,6 @@ fun SettingsScreen(
                             )
                             Text(
                                 text = stringResource(R.string.audio_check_counts, p.same, p.different, p.unsure),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            val fixedTags by com.music.bitchord.data.covers.MetadataFill.fixed.collectAsStateWithLifecycle()
-                            if (fixedTags > 0) Text(
-                                text = stringResource(R.string.metadata_fixed_count, fixedTags),
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )

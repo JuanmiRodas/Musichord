@@ -209,6 +209,16 @@ object MemoryWatch {
         TrackLog.d("BitChord", "night over: caches emptied ($before → ${usedMb()} MB); ${line()}")
     }
 
+    /** BitChord Audio: before a night job starts, room for it when the memory is already well used. */
+    fun makeRoom() {
+        val before = usedMb()
+        if (before < maxMb() * 65 / 100) return
+        lastApp?.let { runCatching { coil3.SingletonImageLoader.get(it).memoryCache?.clear() } }
+        runCatching { com.music.bitchord.data.sources.OwnFileMatcher.releaseIndex() }
+        Runtime.getRuntime().gc()
+        TrackLog.d("BitChord", "room made for the night's next job ($before → ${usedMb()} MB)")
+    }
+
     private fun freeCaches(context: Context) {
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
         TrackLog.d("BitChord", "picture caches let go of; ${line()}")

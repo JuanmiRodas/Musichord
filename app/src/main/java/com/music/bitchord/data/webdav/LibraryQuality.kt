@@ -72,10 +72,11 @@ object LibraryQuality {
         job = scope.launch {
             delay(5 * 60_000L)
             while (true) {
-                BackgroundHours.await()
+                com.music.bitchord.data.NightShift.work("downloads from your library") {
                 if (AppSettings.meteredConnection.value == false && WebDavRepository.isConfigured()) {
                     runCatching { upgradeNight() }.onFailure { TrackLog.w(TAG, "library quality: ${it.message}") }
                     runCatching { writeTodo() }.onFailure { TrackLog.w(TAG, "library quality: to-do not written: ${it.message}") }
+                }
                 }
                 delay(3 * 60 * 60_000L)
             }
@@ -100,7 +101,7 @@ object LibraryQuality {
         val work = java.io.File(ctx.cacheDir, "library-upgrade").apply { mkdirs() }
         var n = 0
         for (s in Downloads.savedMetadataSongs()) {
-            if (!BackgroundHours.now() || AppSettings.meteredConnection.value != false) break
+            if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) break
             if (WebDavConfig.isWebDavId(s.videoId)) continue
             val (current, format) = Downloads.savedEntry(s.videoId) ?: continue
             if (isFinal(format)) continue

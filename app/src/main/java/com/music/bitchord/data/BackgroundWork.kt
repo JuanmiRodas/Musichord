@@ -53,10 +53,10 @@ object BackgroundWork {
             while (AppSettings.meteredConnection.value == false) {
                 // BitChord Audio: matching, tag writing and the lyrics sweep at night only.
                 if (!BackgroundHours.now()) { delay(10 * 60_000L); continue }
-                runCatching { PendingCoverWrites.flush() }
+                NightShift.work("covers you picked", quiet = true) { runCatching { PendingCoverWrites.flush() } }
                 runCatching { SourceMap.fill() }
-                runCatching { LyricsKeeper.prefetchLiked() }
-                runCatching { LikeLinker.run() }
+                NightShift.work("lyrics") { runCatching { LyricsKeeper.prefetchLiked() } }
+                NightShift.work("likes linked", quiet = true) { runCatching { LikeLinker.run() } }
                 delay(30 * 60 * 1000L)
             }
         }
