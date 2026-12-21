@@ -216,7 +216,7 @@ class PCloudApi(val host: String, private val auth: String, private val oauth: B
 
 class PCloudLib(private val api: PCloudApi, private val mountRoot: String) : Lib {
     override val name = "pCloud"
-    /** "/Users/juanmi/pCloud Drive/Biblioteca" → "/Biblioteca". */
+    /** "~/pCloud Drive/<library>" → "/<library>". */
     private val remoteRoot = "/" + mountRoot.substringAfter("/pCloud Drive").trim('/')
     private val folders = java.util.concurrent.ConcurrentHashMap<String, Long>() // rel (one form, lower case) → folder id
     private val folderNames = java.util.concurrent.ConcurrentHashMap<String, String>() // rel (one form, lower case) → its name as pCloud has it

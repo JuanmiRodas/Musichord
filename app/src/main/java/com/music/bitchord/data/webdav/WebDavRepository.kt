@@ -112,6 +112,8 @@ object WebDavRepository {
         com.music.bitchord.data.LocalLikes.init(context)
         com.music.bitchord.data.sources.SourceMap.init(context)
         // BitChord Audio: one reference per recording across likes, downloads and the Mac's library.
+        // BitChord Audio: which folder at the top of pCloud is the Mac's library.
+        com.music.bitchord.data.library.LibraryRoot.init(context)
         com.music.bitchord.data.library.LibraryLinks.init(context)
         com.music.bitchord.data.library.Releases.init(context)
         com.music.bitchord.data.library.LibraryCovers.init(context)
@@ -400,7 +402,7 @@ object WebDavRepository {
     }
 
     /** BitChord Audio: the Mac app's clean library, at the top of pCloud — never listed or written by the phone. */
-    private val LIBRARY_ROOTS = listOf("Biblioteca")
+    private val LIBRARY_ROOTS get() = listOf(com.music.bitchord.data.library.LibraryRoot.name)
 
     private val movedRoots = java.util.concurrent.ConcurrentHashMap<String, String>()
 
@@ -462,7 +464,7 @@ object WebDavRepository {
             .flatMap { f ->
                 if (!isServerRoot(f.url)) return@flatMap listOf(f)
                 // BitChord Audio: a folder that was moved is looked for by its name and used
-                // where it is now (see [movedFolder]). The Mac app's clean library (/Biblioteca)
+                // where it is now (see [movedFolder]). The Mac app's clean library (LibraryRoot)
                 // is never listed nor written to: the phone leaves it alone until it is finished.
                 val known = musicRootsFromLastListing().map { movedRoots[it] ?: it }
                 if (known.isEmpty()) {

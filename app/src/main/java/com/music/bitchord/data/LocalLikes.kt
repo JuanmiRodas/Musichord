@@ -538,10 +538,11 @@ object LocalLikes {
         val files = songs.filter { it.videoId.startsWith("webdav:") }
         if (files.isEmpty()) return
         val here = files.mapTo(HashSet()) { dec(it.videoId) }
-        // The series' top folders in the library ("…/Biblioteca/Pokémon/").
+        // The series' top folders in the library ("…/<library>/Pokémon/").
+        val mark = "/" + com.music.bitchord.data.library.LibraryRoot.name + "/"
         val roots = here.mapNotNull { p ->
-            val i = p.indexOf("/Biblioteca/")
-            if (i < 0) null else p.substring(0, p.indexOf('/', i + "/Biblioteca/".length).takeIf { it > 0 } ?: return@mapNotNull null) + "/"
+            val i = p.indexOf(mark, ignoreCase = true)
+            if (i < 0) null else p.substring(0, p.indexOf('/', i + mark.length).takeIf { it > 0 } ?: return@mapNotNull null) + "/"
         }.toSet()
         val candidates = _liked.value.values.filter { s ->
             val d = dec(s.videoId)
@@ -619,7 +620,7 @@ object LocalLikes {
             if (!WebDavConfig.isWebDavId(s.videoId)) continue
             val path = runCatching {
                 java.net.URLDecoder.decode(WebDavConfig.fileUrlOf(s.videoId).orEmpty().replace("+", "%2B"), "UTF-8")
-            }.getOrNull()?.substringAfter("/Biblioteca/", "") ?: continue
+            }.getOrNull()?.let { com.music.bitchord.data.library.LibraryRoot.relative(it) }.orEmpty()
             if (path.isEmpty()) continue
             val folders = path.split('/').dropLast(1).map(::plain)
             val base = path.substringAfterLast('/').substringBeforeLast('.')

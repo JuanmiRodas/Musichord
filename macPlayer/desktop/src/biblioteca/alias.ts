@@ -3,7 +3,7 @@ import { nfc } from './paths';
 /**
  * BitChord Audio: where a Finder alias (`.alias`, a bookmark: "book…mark…")
  * points, as a path relative to Biblioteca. The bookmark keeps the target's
- * path as a run of UTF-8 string records (type 0x0101): Users, juanmi,
+ * path as a run of UTF-8 string records (type 0x0101): Users, ana,
  * pCloud Drive, Biblioteca, …, file name. Null when it isn't one, or points
  * outside Biblioteca.
  */

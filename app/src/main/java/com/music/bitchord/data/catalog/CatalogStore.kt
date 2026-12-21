@@ -85,6 +85,8 @@ object CatalogStore {
         if (checkedAt != 0L && System.currentTimeMillis() - checkedAt < every && files.isNotEmpty()) return@withContext
         lock.withLock {
             if (checkedAt != 0L && System.currentTimeMillis() - checkedAt < every && files.isNotEmpty()) return@withLock
+            // BitChord Audio: which folder is the library (weekly; one request when it hasn't moved).
+            runCatching { com.music.bitchord.data.library.LibraryRoot.refresh() }
             val root = SeriesCatalog.rootUrl() ?: return@withLock
             checkedAt = System.currentTimeMillis()
             val text = read(root + "manifest.json") ?: run { diagnose(root); return@withLock }
@@ -204,7 +206,7 @@ object CatalogStore {
 
     /**
      * BitChord Audio: the manifest couldn't be read — what WebDAV shows on the way to it (the
-     * drive's top, Biblioteca, .bitchord-library), once per run, so the log says where the
+     * drive's top, the library, .bitchord-library), once per run, so the log says where the
      * path stops matching what pCloud has.
      */
     private suspend fun diagnose(root: String) {
@@ -212,14 +214,15 @@ object CatalogStore {
         diagnosed = true
         val user = AppSettings.webdavUsername.value
         val pass = AppSettings.webdavPassword.value
-        val top = root.substringBefore("/Biblioteca/") + "/"
-        for (dir in listOf(top, "${top}Biblioteca/", "${top}Biblioteca/.bitchord-library/", root)) {
+        val lib = root.substringBeforeLast(".bitchord-library/")
+        val top = lib.trimEnd('/').substringBeforeLast('/') + "/"
+        for (dir in listOf(top, lib, "$lib.bitchord-library/", root)) {
             val folders = WebDavClient.listFolders(dir, user, pass)
             val files = WebDavClient.listFiles(dir, user, pass)
             val f = folders.getOrNull()
             val shown = f?.map { it.displayName }?.let { names ->
                 val dots = names.filter { it.startsWith(".") }
-                val wanted = names.filter { it.equals("Biblioteca", true) || it.equals(".bitchord-library", true) || it.equals("catalog", true) }
+                val wanted = names.filter { com.music.bitchord.data.library.LibraryRoot.isRoot(it) || it.equals(".bitchord-library", true) || it.equals("catalog", true) }
                 "${names.size} folders (dot ones: ${dots.joinToString().ifEmpty { "none" }}; looked for: ${wanted.joinToString().ifEmpty { "none" }})"
             } ?: "folders: ${folders.exceptionOrNull()?.message}"
             val fileNote = files.getOrNull()?.let { list -> "${list.size} files${list.take(4).joinToString(prefix = " (", postfix = ")") { it.displayName }.takeIf { list.isNotEmpty() }.orEmpty()}" }

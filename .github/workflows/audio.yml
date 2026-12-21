@@ -1,6 +1,6 @@
 name: BitChord Audio APK
 
-# Respaldo manual. El APK se compila y publica en el Mac de Juanmi
+# Respaldo manual. El APK se compila y publica en un Mac
 # (~/BitChordBuild, LaunchAgent com.bitchord.build) a los pocos minutos de cada
 # push a main. Este workflow ya no corre en cada push: lánzalo a mano cuando el
 # Mac esté apagado con  gh workflow run audio.yml  (o desde la pestaña Actions).

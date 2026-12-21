@@ -387,9 +387,8 @@ object Releases {
         val url = fileId.removePrefix("webdav:")
         val decoded = runCatching { java.net.URLDecoder.decode(url.replace("+", "%2B"), "UTF-8") }.getOrDefault(url)
         val path = java.text.Normalizer.normalize(decoded.substringAfter("://").substringAfter('/'), java.text.Normalizer.Form.NFC)
-        val i = path.indexOf("Biblioteca/")
-        if (i < 0) return null
-        return path.substring(i + "Biblioteca/".length).substringBeforeLast('/', "").takeIf { it.isNotBlank() }
+        val rel = LibraryRoot.relative("/$path") ?: return null
+        return rel.substringBeforeLast('/', "").takeIf { it.isNotBlank() }
     }
 
     /** The album the Mac linked the folder most of [songs] are in to — this phone's copy only. */

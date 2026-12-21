@@ -534,7 +534,9 @@ object Builder {
 
     /** "Believe (Opening 2)", "Kokoro no Chizu-OP", "OP-Op2-Believe", "(Ending 16) - Dear Friends": the marks of an opening or ending. */
     /** Names of channels, labels and placeholders, not of anyone who sings. */
-    private val CHANNEL = Regex("(?iu)^(j-?pop|opening theme.*|various artists.*|banda sonora|radio song|realaudio|creacionesjuanmi|cover nation|impact vocals|multi interpr.*|nuevo interprete|late motiv.*|听动漫|群星|tv (ver|size).*|.*\\b(records|music channel|channel|vevo|- topic)|.*\\bexitos music|omegamusic|sonmay.*|nbcuniversal.*)$|^[^(（]*[)）]$")
+    private val CHANNEL by lazy { channelRegex() }
+    private fun channelRegex() = Regex("(?iu)^(j-?pop|opening theme.*|various artists.*|banda sonora|radio song|realaudio|" +
+        MacConfig.channels.joinToString("") { java.util.regex.Pattern.quote(it) + "|" } + "cover nation|impact vocals|multi interpr.*|nuevo interprete|late motiv.*|听动漫|群星|tv (ver|size).*|.*\\b(records|music channel|channel|vevo|- topic)|.*\\bexitos music|omegamusic|sonmay.*|nbcuniversal.*)$|^[^(（]*[)）]$")
     private val THEME_MARK = Regex("(?i)[(\\[]\\s*(opening|ending|op|ed)\\s*\\d*\\s*[)\\]]|^\\s*(op|ed)\\s*-\\s*(op|ed)\\s*\\d+\\s*-|-\\s*(op|ed)\\s*$|^\\s*-\\s*")
     private val THEME_BAG = Regex("(?iu)\\b(openings?|endings?|op\\s*(&|y|and|/)\\s*ed|themes?|tv size|主題歌|テーマ)\\b")
     private val YT_JUNK = Regex("(?iu)[(\\[{]\\s*(official\\s*(music\\s*)?(video|audio|videoclip|lyric video)|lyrics?|hq( lyrics)?|hd|4k|1080p|720p|320\\s?kbps|audio|video|mv|pv|full( song| ver\\.?| version)?( \\(with lyrics\\))?|with lyrics|letra|subtitulad[oa]|sub español|español sub|visualizer|explicit|original song|mp3juices\\.com|[\\w.-]+\\.(com|net|org))\\s*[)\\]}]|\\blyrics in description!?|\\bofficial video\\b|\\bfull song\\b|\\[mp3juices\\.com\\]|\\b4k\\b")

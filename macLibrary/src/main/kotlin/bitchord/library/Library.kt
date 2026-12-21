@@ -25,7 +25,7 @@ object Store {
      * read only (see sources.json for their rules).
      */
     data class Settings(
-        val root: String = File(System.getProperty("user.home"), "pCloud Drive/Biblioteca").path,
+        val root: String = MacConfig.defaultRoot,
         val extra: List<String> = Sources.load().map { it.path },
         val phoneTodo: String = File(System.getProperty("user.home"), "pCloud Drive/.bitchord-audio/todo-phone.json").path,
     )

@@ -280,7 +280,7 @@ object LibraryLinks {
         return "w:" + Normalizer.normalize(path, Normalizer.Form.NFC)
     }
 
-    private fun fileKeyOf(path: String): String? = "w:" + Normalizer.normalize("Biblioteca/" + path.trimStart('/'), Normalizer.Form.NFC)
+    private fun fileKeyOf(path: String): String? = "w:" + Normalizer.normalize(LibraryRoot.name + "/" + path.trimStart('/'), Normalizer.Form.NFC)
 
     /** The library file's id for [path] (relative to Biblioteca), as the series pages build it. */
     fun fileIdOf(path: String): String? = SeriesCatalog.libraryFileUrl(path)?.let(WebDavConfig::idFor)

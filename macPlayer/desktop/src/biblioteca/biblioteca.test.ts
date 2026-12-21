@@ -38,7 +38,7 @@ describe('diffEntries', () => {
 
 describe('aliasTarget', () => {
   it('finds the path after Biblioteca', () => {
-    const parts = ['Users', 'juanmi', 'pCloud Drive', 'Biblioteca', 'Zatch Bell', 'Singles', 'x.mp3'];
+    const parts = ['Users', 'ana', 'pCloud Drive', 'Biblioteca', 'Zatch Bell', 'Singles', 'x.mp3'];
     const records = parts.map((p) => {
       const data = Buffer.from(p, 'utf8');
       const padded = Buffer.alloc((data.length + 3) & ~3);

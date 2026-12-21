@@ -64,36 +64,9 @@ data class Source(
             vocalOnly = o.optString("vocalOnly").ifBlank { null }?.let { Regex(it, RegexOption.IGNORE_CASE) },
         )
 
-        /** The sources agreed on 21 Nov 2026 (editable in sources.json). */
-        fun defaults(): List<Source> {
-            val home = System.getProperty("user.home")
-            return listOf(
-                Source("Escritorio · Música", "$home/Documents/Backup desktop/Música"),
-                Source("Música(1)", "$home/Music/Música(1)"),
-                Source("Discografías", "$home/Downloads/Discografías"),
-                Source("BitChord (descargas del móvil)", "$home/pCloud Drive/Music/BitChord"),
-                Source("Sobrantes de la Biblioteca", "$home/pCloud Drive/Sobrantes de la Biblioteca"),
-                Source(
-                    name = "Yuki Kajiura (carpeta compartida)",
-                    path = "$home/pCloud Drive/OnlineOnly/Yuki Kajiura",
-                    mode = "rules",
-                    target = "Yuki Kajiura",
-                    mainArtist = "Yuki Kajiura",
-                    include = listOf(
-                        // Her groups and singers, each in its own folder.
-                        Regex("^(FictionJunction(?: YUUKA| ASUKA)?|Kalafina|See-Saw|Saeko Chiba)/", RegexOption.IGNORE_CASE) to "$1",
-                        // FICTION, The Works, every LIVE and concert, and every single ("Title [Singer]").
-                        Regex("^\\d{4}/(FICTION|The Works)", RegexOption.IGNORE_CASE) to "",
-                        Regex("^\\d{4}/.*(LIVE|Concert)", RegexOption.IGNORE_CASE) to "Directos",
-                        Regex("^\\d{4}/.*\\[[^\\]]+\\]\\s*/?$", RegexOption.IGNORE_CASE) to "Singles",
-                        // Soundtracks: only their sung tracks (see vocalOnly).
-                        Regex("^\\d{4}/.*(Soundtrack|O\\.?S\\.?T|SONG TRACK|Image Album|Sound Art|Drama|SUIT CD|Best Collection|Vocal)", RegexOption.IGNORE_CASE) to "Bandas sonoras",
-                    ),
-                    exclude = listOf(Regex("^0000/(?!.*\\[)", RegexOption.IGNORE_CASE), Regex("Instrumental|Karaoke|Edits|Mixes|DEMO", RegexOption.IGNORE_CASE)),
-                    vocalOnly = Regex("Soundtrack|O\\.?S\\.?T|SONG TRACK|Image|Sound Art|Drama|SUIT CD|BGM", RegexOption.IGNORE_CASE),
-                ),
-            )
-        }
+        /** First-run sources: from the library's config (MacConfig), else the Music folder (editable in sources-v2.json). */
+        fun defaults(): List<Source> =
+            MacConfig.sources ?: listOf(Source("Música", System.getProperty("user.home") + "/Music"))
     }
 }
 
@@ -101,9 +74,7 @@ object Sources {
     private val file get() = File(Store.dir, "sources-v2.json")
 
     /** Sources the user moved (old → new): followed by the sources, the manifest and the quarantine. */
-    val MOVES = listOf(
-        "/Users/juanmi/Desktop/Música" to "/Users/juanmi/Documents/Backup desktop/Música",
-    )
+    val MOVES get() = MacConfig.moves
 
     /** [path] under a moved source, where it is now. */
     fun moved(path: String): String {

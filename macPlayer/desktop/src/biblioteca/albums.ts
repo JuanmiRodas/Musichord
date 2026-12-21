@@ -386,7 +386,7 @@ export function writeAlbums(root: string, runs: { artist: string; albums: AlbumE
   const issues = [...audit.issues.filter((i) => !done.has(i.artist)), ...runs.flatMap((r) => r.issues)];
   atomic(auditFile, JSON.stringify({ updated: Date.now(), issues }, null, 1));
   // BitChord Audio: a readable record, one line per artist mapped, so whoever continues
-  // (Juanmi, another assistant) sees exactly how far the mapping got.
+  // (the owner, another assistant) sees exactly how far the mapping got.
   const lines = runs.map((r) => {
     const own = r.albums.filter((a) => a.folders.length).length;
     const yt = r.albums.filter((a) => a.id.startsWith('MPREb_')).length;

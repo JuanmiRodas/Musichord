@@ -1,7 +1,7 @@
 # BitChord desktop: Windows (NSIS installer), macOS (DMG, Apple silicon and
 # Intel) and Linux (AppImage and .deb). Built in CI by
 # .github/workflows/desktop.yml, one runner per OS.
-# BitChord Audio (Juanmi's fork): its own id and name, so it never replaces upstream's BitChord.
+# BitChord Audio (this fork): its own id and name, so it never replaces upstream's BitChord.
 appId: com.music.bitchord.audio.mac
 productName: BitChord Audio
 copyright: Copyright © Kushagra Singh

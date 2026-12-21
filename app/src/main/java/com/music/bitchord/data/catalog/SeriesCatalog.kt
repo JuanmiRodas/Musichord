@@ -65,14 +65,14 @@ object SeriesCatalog {
     fun entryOf(browseId: String): Entry? = entries.firstOrNull { it.browseId == browseId }
         ?: browseId.removePrefix(PREFIX).split('/', limit = 2).takeIf { it.size == 2 }?.let { (k, id) -> v3Entry(k, id) }
 
-    /** The catalog's folder in pCloud: `Biblioteca/.bitchord-library/catalog/` at the top of the drive. */
+    /** The catalog's folder in pCloud: `<library>/.bitchord-library/catalog/` at the top of the drive ([LibraryRoot]). */
     fun rootUrl(): String? {
         val base = AppSettings.webdavUrl.value
         if (!WebDavConfig.isConfigured(base)) return null
         val top = runCatching {
             java.net.URI(WebDavConfig.normalizeUrl(base)).let { "${it.scheme}://${it.host}" }
         }.getOrNull() ?: return null
-        return "$top/Biblioteca/.bitchord-library/catalog/"
+        return "$top/${android.net.Uri.encode(com.music.bitchord.data.library.LibraryRoot.name)}/.bitchord-library/catalog/"
     }
 
     /** The library's top in pCloud (where the pages' song paths start). */
@@ -105,7 +105,7 @@ object SeriesCatalog {
         return when {
             clean.startsWith("assets/") -> root + encodePath(clean)
             clean.startsWith("covers/") || clean.startsWith("catalog/") -> root.removeSuffix("catalog/") + encodePath(clean)
-            p.startsWith("PCLOUD:") || clean.startsWith("OnlineOnly/") -> root.removeSuffix("Biblioteca/.bitchord-library/catalog/") + encodePath(clean)
+            p.startsWith("PCLOUD:") || clean.startsWith("OnlineOnly/") -> root.substringBeforeLast(".bitchord-library/catalog/").trimEnd('/').substringBeforeLast('/') + "/" + encodePath(clean)
             else -> libraryFileUrl(clean)
         }
     }

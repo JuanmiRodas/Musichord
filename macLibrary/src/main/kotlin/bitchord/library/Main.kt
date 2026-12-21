@@ -582,8 +582,7 @@ private fun CoverImage(f: File?) {
 /** Source folders whose every song is already in the library, at least as good: archived online, then off the Mac. */
 @Composable
 private fun FreeSpacePane(state: LibraryState, scope: kotlinx.coroutines.CoroutineScope) {
-    val home = System.getProperty("user.home")
-    var archive by remember { mutableStateOf("$home/pCloud Drive/OnlineOnly/Antigua biblioteca de música") }
+    var archive by remember { mutableStateOf(MacConfig.archive) }
     val folders = remember(state.tracks) { FreeSpace.scan(Sources.load(), state.tracks, state.settings.root) }
     val ready = folders.filter { it.covered == it.files }
     var chosen by remember(folders) { mutableStateOf(ready.map { it.path }.toSet()) }

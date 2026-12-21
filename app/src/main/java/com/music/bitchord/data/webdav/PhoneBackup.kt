@@ -136,7 +136,7 @@ object PhoneBackup {
             for (dir in level.take(120)) {
                 for (e in WebDavClient.listFolders(dir, user, pass).getOrNull().orEmpty()) {
                     val url = e.url.trimEnd('/') + "/"
-                    if (e.displayName.equals("Biblioteca", true)) continue
+                    if (com.music.bitchord.data.library.LibraryRoot.isRoot(e.displayName)) continue
                     if (e.displayName.equals("BitChord", true)) {
                         val found = dir.trimEnd('/') + "/"
                         TrackLog.d(TAG, "phone backup: the mirror is now at ${android.net.Uri.decode(found)}")

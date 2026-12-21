@@ -54,7 +54,7 @@ object PcloudPreset {
      * A folder typed on the phone and the same folder made on a Mac can differ
      * in ways that don't show: macOS stores "Música" with the accent as a
      * separate character, and pCloud Backup names a computer folder its own
-     * way ("MacBook Air de Juanmi" for "MacBookAirdeJuanmi"). Each level is
+     * way ("MacBook Air de Ana" for "MacBookAirdeAna"). Each level is
      * listed and the child whose name matches as letters and digits is taken,
      * so whatever was typed lands on the folder that is there.
      */
