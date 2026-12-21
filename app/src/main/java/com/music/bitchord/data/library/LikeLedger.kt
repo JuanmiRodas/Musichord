@@ -1,0 +1,415 @@
+package com.music.bitchord.data.library
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
+import kotlinx.serialization.json.longOrNull
+import java.io.File
+import java.io.FileOutputStream
+
+/**
+ * BitChord Audio: the one list of likes — one entry per recording, whatever copies of it there
+ * are (YouTube songs, your files), with when it was liked or un-liked and by whom. The rules,
+ * without Android, so they can be tested whole (LikeLedgerTest); [LikeBook] feeds it.
+ *
+ * - The latest change wins, wherever it comes from and in whatever order they arrive. At the
+ *   same instant, the un-like does.
+ * - YouTube Music is a copy of this list. It gives no dates, so listing a song un-liked here
+ *   doesn't bring it back; a song it had and no longer lists was un-liked there — only when its
+ *   whole list was read, and never many at once ([youtubeListed]).
+ * - An id belongs to one entry. Two entries found to be the same recording become one, unless
+ *   [separate] says they are not (a live and its studio song).
+ *
+ * On disk: a line for each change, added at the end. One cut short by a crash is left out, so
+ * a change is there whole or not at all; the file is rewritten aside and renamed now and then.
+ */
+class LikeLedger(
+    private val file: File?,
+    /** Whether two entries must stay apart even if something ties them. */
+    private val separate: (Entry, Entry) -> Boolean = { _, _ -> false },
+    /** Whether a song YouTube lists under an id never seen is this entry's recording. */
+    private val sameSong: (Entry, Info) -> Boolean = { _, _ -> false },
+) {
+    /** What a copy is called: enough to show it, and to know it under another id. */
+    data class Info(
+        val title: String = "",
+        val artist: String = "",
+        val album: String? = null,
+        val seconds: Int? = null,
+        val thumb: String? = null,
+    )
+
+    data class Entry(
+        val key: String,
+        /** Every id known for the recording. */
+        val ids: Set<String>,
+        /** The copies that hold the like; none when it is un-liked. */
+        val on: Set<String>,
+        /** YouTube songs of it that must not be liked there (another version replaced them). */
+        val off: Set<String>,
+        /** Its ids YouTube listed when last read. */
+        val seen: Set<String>,
+        val liked: Boolean,
+        /** When it was liked or un-liked; 0 when that isn't known. */
+        val at: Long,
+        val by: String,
+        val info: Info,
+    )
+
+    private val entries = LinkedHashMap<String, Entry>()
+    private val index = HashMap<String, String>()
+    private val changed = LinkedHashSet<String>()
+    private var lines = 0
+    private var mustRewrite = false
+
+    /** When YouTube's whole list was last read; 0 before the first time. */
+    var walkedAt = 0L
+        private set
+    private var metaChanged = false
+
+    /** Lines of the file that couldn't be read (one, the last, after a crash mid-write). */
+    var unreadable = 0
+        private set
+
+    init { load() }
+
+    @Synchronized fun all(): List<Entry> = entries.values.toList()
+    @Synchronized fun entryOf(id: String): Entry? = index[id]?.let(entries::get)
+    @Synchronized fun isLiked(id: String): Boolean = entryOf(id)?.liked == true
+
+    // ── Changes ────────────────────────────────────────────────────────────
+
+    /**
+     * The recording of [ids] (the copy it was done on first) liked or un-liked at [at].
+     * @return its entry when that changed whether it is liked, or since when.
+     */
+    @Synchronized
+    fun change(like: Boolean, at: Long, by: String, ids: Collection<String>, info: Info = Info(), key: String? = null): Entry? {
+        val main = ids.firstOrNull() ?: return null
+        val e = gather(ids, info, key)
+        val wins = at > e.at || e.by.isEmpty() || (at == e.at && !like && e.liked)
+        if (wins) {
+            put(e.copy(
+                liked = like, at = at, by = by,
+                on = if (like) e.on + main else emptySet(),
+                off = if (like) e.off - main else e.off,
+            ))
+        } else if (like && e.liked && main !in e.on) {
+            put(e.copy(on = e.on + main)) // Liked already, and later: one more copy of it.
+        }
+        write()
+        return entryOf(main).takeIf { wins }
+    }
+
+    /** [a] and [b] are the same recording. */
+    @Synchronized
+    fun link(a: String, b: String) {
+        if (a == b || (index[a] == null && index[b] == null)) return
+        gather(listOf(a, b), Info(), null)
+        write()
+    }
+
+    /** The like of [from] is held by [to] now: a file that moved, a video changed for its song. */
+    @Synchronized
+    fun move(from: String, to: String, info: Info = Info(), refused: Boolean = false) {
+        val old = entryOf(from) ?: return
+        val there = entryOf(to)
+        // Said outright, so they are joined whatever their names say.
+        val e = if (there == null || there.key == old.key) old else merged(old, there)
+        put(e.copy(
+            ids = e.ids + to,
+            on = if (e.liked) e.on - from + to else emptySet(),
+            off = (if (refused) e.off + from else e.off) - to,
+            info = e.info.or(info),
+        ))
+        write()
+    }
+
+    /** Only this copy loses the like (a duplicate cleaned, a version replaced); the last one, all of it. */
+    @Synchronized
+    fun drop(id: String, at: Long, by: String, info: Info = Info()): Entry? {
+        val e = entryOf(id)
+        if (e == null || !e.liked || (e.on - id).isEmpty()) return change(false, at, by, listOf(id), info)
+        put(e.copy(on = e.on - id, off = e.off + id))
+        write()
+        return null
+    }
+
+    // ── YouTube Music ──────────────────────────────────────────────────────
+
+    /** What reading YouTube's list changed: [likes] and [unlikes] made there; [held] un-likes too many to believe. */
+    class Listed(val likes: List<Entry>, val unlikes: List<Entry>, val held: List<Entry>)
+
+    /**
+     * YouTube lists [songs]; [whole]: that is all of its list, asked for at [since] (a like made
+     * while it was being read isn't missing from it).
+     */
+    @Synchronized
+    fun youtubeListed(songs: List<Pair<String, Info>>, whole: Boolean, since: Long, by: String = "youtube"): Listed {
+        val likes = ArrayList<Entry>()
+        val listed = songs.mapTo(HashSet(songs.size * 2)) { it.first }
+        for ((id, info) in songs) {
+            val known = entryOf(id)
+                // A song whose YouTube id changed: the same recording, not a new like.
+                ?: entries.values.firstOrNull { sameSong(it, info) }?.also { put(it.copy(ids = it.ids + id)) }?.let { entryOf(id) }
+            if (known == null) {
+                val e = Entry(freeKey(id), setOf(id), setOf(id), emptySet(), setOf(id), true, since, by, info)
+                put(e)
+                likes += e
+            } else if (id !in known.seen || (known.liked && id !in known.on && id !in known.off)) {
+                put(known.copy(
+                    seen = known.seen + id,
+                    on = if (known.liked && id !in known.off) known.on + id else known.on,
+                    info = known.info.or(info),
+                ))
+            }
+        }
+        val gone = ArrayList<Entry>()
+        val held = ArrayList<Entry>()
+        if (whole) {
+            val before = entries.values.count { it.liked && it.seen.isNotEmpty() }
+            val missing = entries.values.filter { it.liked && it.at < since && it.seen.isNotEmpty() && it.seen.none(listed::contains) }
+            if (missing.size > maxOf(MOST_AT_ONCE, before / 50)) held += missing
+            else for (e in missing) {
+                val now = e.copy(liked = false, on = emptySet(), seen = emptySet(), at = since, by = by)
+                put(now)
+                gone += now
+            }
+            if (held.isEmpty()) {
+                for (e in entries.values.toList()) {
+                    val left = e.seen.filterTo(LinkedHashSet(), listed::contains)
+                    if (left.size != e.seen.size) put(e.copy(seen = left))
+                }
+                walkedAt = since
+                metaChanged = true
+            }
+        }
+        write()
+        return Listed(likes, gone, held)
+    }
+
+    /**
+     * What YouTube still has to be told: id → liked or not. Nothing until its whole list was
+     * read once (what it already has isn't known before).
+     */
+    @Synchronized
+    fun forYouTube(isYouTube: (String) -> Boolean): Map<String, Boolean> {
+        if (walkedAt == 0L) return emptyMap()
+        val out = LinkedHashMap<String, Boolean>()
+        for (e in entries.values) {
+            for (id in e.seen) if (!e.liked || id in e.off) out[id] = false
+            if (e.liked && e.seen.none { it !in e.off }) {
+                (e.on.lastOrNull { isYouTube(it) && it !in e.off } ?: e.ids.lastOrNull { isYouTube(it) && it !in e.off })?.let { out[it] = true }
+            }
+        }
+        return out
+    }
+
+    /** YouTube took [id]'s like, or its un-like. */
+    @Synchronized
+    fun youtubeTold(id: String, like: Boolean) {
+        val e = entryOf(id) ?: return
+        put(e.copy(seen = if (like) e.seen + id else e.seen - id))
+        write()
+    }
+
+    // ── The likes there were before ────────────────────────────────────────
+
+    class Seed(val ids: List<String>, val at: Long, val info: Info, val key: String? = null)
+
+    /**
+     * The likes kept until now, written in one go. [liked] is liked whatever its dates say; an
+     * un-like of another copy of one of them only keeps that copy out of YouTube.
+     */
+    @Synchronized
+    fun begin(liked: List<Seed>, unliked: List<Seed>) {
+        for (s in liked) {
+            val id = s.ids.firstOrNull() ?: continue
+            val e = gather(s.ids, s.info, s.key, byName = false)
+            put(e.copy(liked = true, on = e.on + id, at = maxOf(e.at, s.at), by = BEFORE))
+        }
+        for (s in unliked) {
+            val id = s.ids.firstOrNull() ?: continue
+            val tied = s.ids.firstNotNullOfOrNull { i -> entryOf(i)?.takeIf { it.liked } }
+            when {
+                tied == null -> {
+                    val e = gather(s.ids, s.info, s.key, byName = false)
+                    put(e.copy(at = maxOf(e.at, s.at), by = BEFORE))
+                }
+                index[id] == tied.key && id !in tied.on -> put(tied.copy(off = tied.off + id))
+                index[id] == null -> put(tied.copy(ids = tied.ids + id, off = tied.off + id))
+            }
+        }
+        rewrite()
+    }
+
+    // ── Entries ────────────────────────────────────────────────────────────
+
+    private fun freeKey(wanted: String): String {
+        var k = wanted
+        var n = 2
+        while (k in entries) k = wanted + "#" + n++
+        return k
+    }
+
+    /** The one entry of [ids], joined from those that had some of them; a new one when none did. */
+    private fun gather(ids: Collection<String>, info: Info, key: String?, byName: Boolean = true): Entry {
+        val main = ids.first()
+        val hits = ids.mapNotNullTo(LinkedHashSet()) { index[it] }.mapNotNull(entries::get)
+        val fresh = Entry(freeKey(key ?: main), linkedSetOf(main), emptySet(), emptySet(), emptySet(), false, 0L, "", info)
+        // The copy's own entry; else one that shares an id, when it can be the same recording.
+        var e = entryOf(main) ?: hits.firstOrNull { !separate(it, fresh) }
+            // No id in common: the same song by its name and length (YouTube had given it another id).
+            ?: (if (byName) entries.values.firstOrNull { sameSong(it, info) && !separate(it, fresh) } else null)
+            ?: fresh
+        for (h in hits) if (h.key != e.key && !separate(e, h)) e = merged(e, h)
+        val free = ids.filter { val k = index[it]; k == null || k == e.key }
+        e = e.copy(ids = e.ids + free, info = e.info.or(info))
+        put(e)
+        return e
+    }
+
+    /** Two entries of one recording: what was last done to either. */
+    private fun merged(a: Entry, b: Entry): Entry {
+        val aLast = when {
+            a.by.isEmpty() -> false
+            b.by.isEmpty() -> true
+            a.at != b.at -> a.at > b.at
+            else -> !a.liked || b.liked
+        }
+        val last = if (aLast) a else b
+        val other = if (aLast) b else a
+        val on = if (last.liked) last.on + other.on else emptySet()
+        remove(b.key)
+        val e = last.copy(
+            key = a.key,
+            ids = a.ids + b.ids,
+            on = on,
+            off = a.off + b.off - last.on,
+            seen = a.seen + b.seen,
+            info = a.info.or(b.info),
+        )
+        put(e)
+        return e
+    }
+
+    private fun Info.or(o: Info) = Info(
+        title.ifBlank { o.title }, artist.ifBlank { o.artist }, album ?: o.album, seconds ?: o.seconds, thumb ?: o.thumb,
+    )
+
+    private fun put(e: Entry) {
+        if (entries[e.key] == e) return
+        entries[e.key] = e
+        for (id in e.ids) index[id] = e.key
+        changed += e.key
+    }
+
+    private fun remove(key: String) {
+        val e = entries.remove(key) ?: return
+        for (id in e.ids) if (index[id] == key) index.remove(id)
+        changed += key
+    }
+
+    // ── On disk ────────────────────────────────────────────────────────────
+
+    private fun load() {
+        val f = file ?: return
+        if (!f.isFile) return
+        val text = f.readText()
+        // Without its line end, the last one was being written when the app was killed.
+        val whole = text.substring(0, text.lastIndexOf('\n') + 1)
+        if (whole.length != text.length) { unreadable++; mustRewrite = true }
+        for (line in whole.lineSequence()) {
+            if (line.isEmpty()) continue
+            lines++
+            val o = runCatching { Json.parseToJsonElement(line) as JsonObject }.getOrNull()
+            if (o == null) { unreadable++; mustRewrite = true; continue }
+            (o["del"] as? JsonArray)?.forEach { remove((it as JsonPrimitive).content) }
+            (o["put"] as? JsonArray)?.forEach { put(read(it as JsonObject)) }
+            (o["walked"] as? JsonPrimitive)?.longOrNull?.let { walkedAt = it }
+        }
+        changed.clear()
+        if (mustRewrite) rewrite()
+    }
+
+    /** Everything changed since the last line, as one line: a change is kept whole or not at all. */
+    private fun write() {
+        if (changed.isEmpty() && !metaChanged) return
+        val f = file
+        if (f == null) { changed.clear(); metaChanged = false; return }
+        if (mustRewrite || lines > entries.size + 2_000) { rewrite(); return }
+        val line = line(changed.mapNotNull(entries::get), changed.filter { it !in entries })
+        val done = runCatching {
+            f.parentFile?.mkdirs()
+            FileOutputStream(f, true).use { it.write(line.toByteArray()); it.fd.sync() }
+        }.isSuccess
+        // Not written whole (no space left): the next change writes the file again.
+        if (done) lines++ else mustRewrite = true
+        changed.clear()
+        metaChanged = false
+    }
+
+    private fun rewrite() {
+        changed.clear()
+        metaChanged = false
+        val f = file ?: return
+        val done = runCatching {
+            f.parentFile?.mkdirs()
+            val tmp = File(f.parentFile, f.name + ".tmp")
+            FileOutputStream(tmp).use { out ->
+                val w = out.bufferedWriter()
+                w.write(line(emptyList(), emptyList()))
+                entries.values.forEach { w.write(line(listOf(it), emptyList())) }
+                w.flush()
+                out.fd.sync()
+            }
+            check(tmp.renameTo(f))
+        }.isSuccess
+        mustRewrite = !done
+        if (done) lines = entries.size + 1
+    }
+
+    private fun line(put: List<Entry>, del: List<String>): String = buildJsonObject {
+        if (del.isNotEmpty()) put("del", array(del))
+        if (put.isNotEmpty()) put("put", JsonArray(put.map(::json)))
+        if (put.isEmpty() || metaChanged) put("walked", JsonPrimitive(walkedAt))
+    }.toString() + "\n"
+
+    private fun array(ids: Collection<String>) = JsonArray(ids.map(::JsonPrimitive))
+
+    private fun json(e: Entry) = buildJsonObject {
+        put("k", JsonPrimitive(e.key))
+        put("ids", array(e.ids))
+        if (e.on.isNotEmpty()) put("on", array(e.on))
+        if (e.off.isNotEmpty()) put("off", array(e.off))
+        if (e.seen.isNotEmpty()) put("yt", array(e.seen))
+        put("like", JsonPrimitive(e.liked))
+        put("at", JsonPrimitive(e.at))
+        put("by", JsonPrimitive(e.by))
+        if (e.info.title.isNotEmpty()) put("t", JsonPrimitive(e.info.title))
+        if (e.info.artist.isNotEmpty()) put("a", JsonPrimitive(e.info.artist))
+        e.info.album?.let { put("l", JsonPrimitive(it)) }
+        e.info.seconds?.let { put("s", JsonPrimitive(it)) }
+        e.info.thumb?.let { put("c", JsonPrimitive(it)) }
+    }
+
+    private fun read(o: JsonObject): Entry {
+        fun str(k: String) = (o[k] as? JsonPrimitive)?.contentOrNull
+        fun set(k: String) = (o[k] as? JsonArray)?.mapTo(LinkedHashSet<String>()) { (it as JsonPrimitive).content } ?: emptySet()
+        return Entry(
+            key = str("k")!!, ids = set("ids"), on = set("on"), off = set("off"), seen = set("yt"),
+            liked = str("like") == "true", at = str("at")?.toLongOrNull() ?: 0L, by = str("by").orEmpty(),
+            info = Info(str("t").orEmpty(), str("a").orEmpty(), str("l"), (o["s"] as? JsonPrimitive)?.intOrNull, str("c")),
+        )
+    }
+
+    companion object {
+        /** Un-likes YouTube's list may show at once (or 2 % of it): more is YouTube failing, not you. */
+        const val MOST_AT_ONCE = 25
+        const val BEFORE = "before"
+    }
+}

@@ -1178,6 +1178,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             ?: local.seenSong(videoId)
             ?: local.liked.value[videoId]
         targetSong?.let(local::saw)
+        com.music.bitchord.data.library.LikeBook.tap(videoId, targetSong, status == LikeStatus.LIKE)
         val previous = shown ?: likeStatusOf(videoId)
         // BitChord Audio: an un-like takes the song out everywhere it is liked — every copy of
         // it (your file, its YouTube upload, a local like) — and stays (see LikedMusicCache.alive).
@@ -1192,6 +1193,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             LikedMusicCache.markUnliked(same)
             same.forEach { id ->
                 if (id != videoId) {
+                    com.music.bitchord.data.library.LikeBook.tap(id, null, false)
                     local.liked.value[id]?.let { local.setLocal(it, false) }
                     LikeState.set(id, status)
                     dropFromLikedLists(id)
@@ -1210,6 +1212,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId — also its copies in Liked Music: ${twins.joinToString()}")
                 LikedMusicCache.markUnliked(twins)
                 twins.forEach { id ->
+                    com.music.bitchord.data.library.LikeBook.tap(id, null, false)
                     LikeState.set(id, status)
                     dropFromLikedLists(id)
                     viewModelScope.launch { YtMusicRepository.rate(id, LikeStatus.INDIFFERENT) }
@@ -1257,6 +1260,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (status == LikeStatus.LIKE || !wasInLikedCache) {
             local.youTubeOf(videoId)?.takeIf { it != videoId }?.let { liked ->
                 LikeState.set(videoId, status)
+                com.music.bitchord.data.library.LikeBook.link(liked, videoId)
                 setLike(liked, status, previous)
                 return
             }
@@ -1377,6 +1381,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val local = com.music.bitchord.data.LocalLikes
         local.youTubeOf(id)?.let { yt ->
             LikeState.set(id, status)
+            com.music.bitchord.data.library.LikeBook.link(yt, id)
             setLike(yt, status, shown)
             return
         }
@@ -1393,6 +1398,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val yt = if (_signedIn.value) runCatching { local.findOnYouTube(song) }.getOrNull() else null
             if (yt != null) {
                 local.link(song, yt)
+                com.music.bitchord.data.library.LikeBook.link(yt.videoId, id)
                 setLike(yt.videoId, status, shown)
             } else {
                 local.setLocal(song, status == LikeStatus.LIKE)
@@ -1416,6 +1422,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 LikeState.set(id, LikeStatus.INDIFFERENT)
                 if (YtMusicRepository.rate(id, LikeStatus.INDIFFERENT).isSuccess) {
                     ok++
+                    com.music.bitchord.data.library.LikeBook.dropCopy(id)
                     dropFromLikedLists(id)
                     runCatching { forgetFromLibrary(id) }
                 } else {
@@ -1424,6 +1431,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             } else {
                 com.music.bitchord.data.LocalLikes.liked.value[id]?.let { com.music.bitchord.data.LocalLikes.setLocal(it, false) }
                 LikeState.set(id, LikeStatus.INDIFFERENT)
+                com.music.bitchord.data.library.LikeBook.dropCopy(id)
                 dropFromLikedLists(id)
                 ok++
             }
@@ -1456,6 +1464,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (LikedMusicCache.isUnliked(song.videoId)) return null
         if (YtMusicRepository.rate(song.videoId, LikeStatus.LIKE).isFailure) return null
         LikeState.set(song.videoId, LikeStatus.LIKE)
+        com.music.bitchord.data.library.LikeBook.move(video.videoId, song, refused = true)
         if (YtMusicRepository.rate(video.videoId, LikeStatus.INDIFFERENT).isSuccess) {
             LikeState.set(video.videoId, LikeStatus.INDIFFERENT)
         }

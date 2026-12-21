@@ -58,6 +58,7 @@ object LikeLinker {
                     prefs?.edit()?.putLong(song.videoId, System.currentTimeMillis())?.apply()
                 } else if (YtMusicRepository.rate(yt.videoId, LikeStatus.LIKE).isSuccess) {
                     LocalLikes.link(song, yt)
+                    com.music.bitchord.data.library.LikeBook.move(song.videoId, yt)
                     LocalLikes.setLocal(song, false)
                     linked++
                 } else {

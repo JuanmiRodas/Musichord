@@ -40,8 +40,13 @@ object LocalLikes {
         prefs?.contains(GONE + id) == true || LikedMusicCache.wasUnliked(id)
 
     /** BitChord Audio: when the like of [id] here was made (0 when not known). */
-    private fun likedTime(id: String): Long =
+    fun likedTime(id: String): Long =
         runCatching { prefs?.getString(LIKED + id, null)?.let { JSONObject(it).optLong("at", 0L) } }.getOrNull() ?: 0L
+
+    /** BitChord Audio: every like taken away here, with its time. */
+    fun unlikes(): Map<String, Long> = prefs?.all.orEmpty().mapNotNull { (k, v) ->
+        if (k.startsWith(GONE)) k.removePrefix(GONE) to ((v as? Long) ?: 0L) else null
+    }.toMap()
 
     private var prefs: SharedPreferences? = null
 
@@ -209,6 +214,7 @@ object LocalLikes {
             ?.remove(LIKED + oldId)
             ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
             ?.apply()
+        com.music.bitchord.data.library.LikeBook.move(oldId, kept)
         TrackLog.d("BitChord", "likes: '${old.title}' — the like moves to $why (${runCatching { java.net.URLDecoder.decode(kept.videoId.substringAfterLast('/'), "UTF-8") }.getOrDefault(kept.videoId)})")
         CloudBackup.soon(PREFS)
         return true
@@ -472,6 +478,7 @@ object LocalLikes {
             val loser = if (rank(twin) >= rank(s)) s else twin
             if (isYouTubeId(loser.videoId) || loser.videoId !in _liked.value) continue
             gone += loser.videoId
+            com.music.bitchord.data.library.LikeBook.move(loser.videoId, if (loser === s) twin else s)
             TrackLog.d("BitChord", "likes: '${loser.title}' liked twice — kept '${(if (loser === s) twin else s).title}', removed the other copy")
         }
         gone.forEach { id -> _liked.value[id]?.let { setLocal(it, false) } }
@@ -516,6 +523,7 @@ object LocalLikes {
                 ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
                 ?.apply()
             taken += dec(kept.videoId)
+            com.music.bitchord.data.library.LikeBook.move(old.videoId, kept)
             moved++
             TrackLog.d("BitChord", "likes: '${old.title}' moved in pCloud — the like follows it to ${dec(kept.videoId).substringAfterLast('/')}")
         }
@@ -569,6 +577,7 @@ object LocalLikes {
                 ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
                 ?.apply()
             taken += dec(kept.videoId)
+            com.music.bitchord.data.library.LikeBook.move(old.videoId, kept)
             moved++
             TrackLog.d("BitChord", "likes: '${old.title}' renamed in pCloud — the like follows it to ${dec(kept.videoId).substringAfterLast('/')}")
         }

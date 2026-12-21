@@ -221,6 +221,7 @@ object LikesImport {
                     val ok = YtMusicRepository.rate(yt, LikeStatus.LIKE).isSuccess
                     if (!ok) { failed++; delay(YT_PAUSE_MS); continue }
                     onYouTube++
+                    LikeBook.imported(songOf(o, yt), o.optLong("at", 0L))
                     LikeHistory.add(LikeHistory.Op.LIKE, o.optString("t"), o.optString("a"), LikeHistory.From.IMPORT, o.optString("from").takeIf { it.isNotBlank() })
                     file?.let { LocalLikes.link(it, songOf(o, yt)) }
                     delay(YT_PAUSE_MS)
@@ -228,6 +229,7 @@ object LikesImport {
                 file != null -> {
                     if (LocalLikes.liked.value.containsKey(file.videoId)) already++ else {
                         LocalLikes.setLocal(plainNamed(o, file), true); local++
+                        LikeBook.imported(plainNamed(o, file), o.optLong("at", 0L))
                         LikeHistory.add(LikeHistory.Op.LIKE, o.optString("t"), o.optString("a"), LikeHistory.From.IMPORT, o.optString("from").takeIf { it.isNotBlank() })
                     }
                 }
@@ -337,7 +339,7 @@ object LikesImport {
         val old = o.optString("y").takeIf { it.length == 11 } ?: likedMatch(o, named, emptyList())
         // A like kept only here (a file, a download) under that name.
         val mine = LocalLikes.liked.value.values.filter { named.isNotEmpty() && letters(it.title + it.artist) == named }
-        mine.forEach { LocalLikes.setLocal(it, false) }
+        mine.forEach { LocalLikes.setLocal(it, false); LikeBook.importedAway(it) }
         if (old == null) {
             TrackLog.d(TAG, "likes import: '${o.optString("t")}' · ${o.optString("a")} to take away" + if (mine.isEmpty()) " isn't liked" else " un-liked here")
             return if (mine.isEmpty()) Outcome.KEPT else Outcome.REPLACED
@@ -347,6 +349,7 @@ object LikesImport {
             if (YtMusicRepository.rate(old, LikeStatus.INDIFFERENT).isFailure) return Outcome.FAILED
         }
         LikedMusicCache.markReplaced(listOf(old))
+        LikeBook.importedAway(songOf(o, old))
         LocalLikes.liked.value[old]?.let { LocalLikes.setLocal(it, false) }
         runCatching { BitChordLikes.record(songOf(o, old), false) }
         TrackLog.d(TAG, "likes import: '${o.optString("t")}' · ${o.optString("a")} ($old) taken away")
@@ -379,7 +382,7 @@ object LikesImport {
             com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(file.artist, o.optString("a"))
         if (old == null || sameRecording) {
             if (old != null) LocalLikes.link(file, songOf(o, old))
-            else if (!LocalLikes.liked.value.containsKey(file.videoId)) LocalLikes.setLocal(file, true)
+            else if (!LocalLikes.liked.value.containsKey(file.videoId)) { LocalLikes.setLocal(file, true); LikeBook.imported(file, o.optLong("at", 0L)) }
             return Outcome.KEPT
         }
         if (AppSettings.meteredConnection.value != false) return Outcome.WAIT
@@ -393,10 +396,12 @@ object LikesImport {
         } else if (!LocalLikes.liked.value.containsKey(file.videoId)) {
             LocalLikes.setLocal(file, true)
         }
+        LikeBook.imported(if (target == null) file else file.copy(videoId = target), o.optLong("at", 0L))
         if (old in liked || !LikedMusicCache.wasUnliked(old)) {
             if (YtMusicRepository.rate(old, LikeStatus.INDIFFERENT).isFailure) return Outcome.FAILED
         }
         LikedMusicCache.markReplaced(listOf(old))
+        LikeBook.importedAway(songOf(o, old))
         runCatching { BitChordLikes.record(songOf(o, old), false) }
         TrackLog.d(TAG, "likes import: '${o.optString("t")}' ($old) replaced by your file '${file.title}'" + (target?.let { " (liked as $it)" } ?: " (liked here)"))
         return Outcome.REPLACED

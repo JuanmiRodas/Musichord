@@ -1,0 +1,286 @@
+package com.music.bitchord
+
+import com.music.bitchord.data.library.LikeLedger
+import com.music.bitchord.data.library.LikeLedger.Entry
+import com.music.bitchord.data.library.LikeLedger.Info
+import com.music.bitchord.data.library.LikeLedger.Seed
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import kotlin.random.Random
+
+/** BitChord Audio: the one list of likes — nothing un-liked comes back and nothing liked is lost. */
+class LikeLedgerTest {
+    @get:Rule val tmp = TemporaryFolder()
+
+    private fun sep(a: Entry, b: Entry) = a.info.title.isNotEmpty() && b.info.title.isNotEmpty() && ("live" in a.info.title) != ("live" in b.info.title)
+    private fun same(e: Entry, i: Info) = e.info.title == i.title && e.info.seconds != null && e.info.seconds == i.seconds
+    private fun ledger(f: File? = null) = LikeLedger(f, ::sep, ::same)
+    private fun yt(id: String) = id.startsWith("y")
+
+    @Test fun `the latest change wins in any order`() {
+        val ops = listOf(Triple(true, 10L, "phone"), Triple(false, 20L, "mac"), Triple(true, 30L, "phone"), Triple(false, 25L, "mac"))
+        repeat(24) { seed ->
+            val l = ledger()
+            ops.shuffled(Random(seed)).forEach { (like, at, by) -> l.change(like, at, by, listOf("f1", "y1")) }
+            assertTrue(l.isLiked("y1")); assertEquals(30L, l.entryOf("f1")!!.at)
+        }
+    }
+
+    @Test fun `an old un-like that arrives late doesn't undo a later like`() {
+        val l = ledger()
+        l.change(true, 100, "phone", listOf("f1"))
+        assertNull(l.change(false, 50, "mac", listOf("f1")))
+        assertTrue(l.isLiked("f1"))
+        // And a like from another device keeps its own date.
+        l.change(true, 40, "mac", listOf("f2"))
+        assertEquals(40L, l.entryOf("f2")!!.at)
+    }
+
+    @Test fun `a like without connection waits for YouTube, and so does an un-like`() {
+        val l = ledger()
+        l.youtubeListed(listOf("y1" to Info("a")), whole = true, since = 5)
+        l.change(true, 10, "phone", listOf("y2"))
+        l.change(false, 11, "phone", listOf("y1"))
+        assertEquals(mapOf("y1" to false, "y2" to true), l.forYouTube(::yt))
+        l.youtubeTold("y2", true); l.youtubeTold("y1", false)
+        assertTrue(l.forYouTube(::yt).isEmpty())
+    }
+
+    @Test fun `YouTube listing an un-liked song doesn't bring it back, and it is told again`() {
+        val l = ledger()
+        l.change(false, 10, "phone", listOf("y1"))
+        l.youtubeListed(listOf("y1" to Info("a")), whole = true, since = 99)
+        assertFalse(l.isLiked("y1"))
+        assertEquals(mapOf("y1" to false), l.forYouTube(::yt))
+    }
+
+    @Test fun `un-liked on YouTube counts only from its whole list, once it had it`() {
+        val l = ledger()
+        val all = (1..60).map { "y$it" to Info("s$it") }
+        l.change(true, 1, "phone", listOf("f0"))
+        l.change(true, 1, "phone", listOf("y100"))
+        l.youtubeListed(all, whole = true, since = 10)
+        l.youtubeListed(all.take(5), whole = false, since = 20)
+        assertTrue(l.isLiked("y60"))
+        l.change(true, 31, "phone", listOf("y200")) // Liked while the list was being read.
+        val r = l.youtubeListed(all.drop(1), whole = true, since = 30)
+        assertEquals(listOf("y1"), r.unlikes.map { it.key })
+        assertTrue(l.isLiked("f0") && l.isLiked("y100") && l.isLiked("y200") && l.isLiked("y2"))
+    }
+
+    @Test fun `half the list missing is YouTube failing, not you`() {
+        val l = ledger()
+        val all = (1..200).map { "y$it" to Info("s$it") }
+        l.youtubeListed(all, whole = true, since = 10)
+        val r = l.youtubeListed(all.take(100), whole = true, since = 20)
+        assertEquals(100, r.held.size)
+        assertEquals(200, l.all().count { it.liked })
+        // Read whole again, nothing had happened.
+        assertTrue(l.youtubeListed(all, whole = true, since = 30).let { it.unlikes.isEmpty() && it.held.isEmpty() && it.likes.isEmpty() })
+        assertTrue(l.forYouTube(::yt).isEmpty())
+    }
+
+    @Test fun `a YouTube id that changed is the same song, liked or not`() {
+        val l = ledger()
+        l.change(true, 10, "phone", listOf("y1"), Info("a", seconds = 100))
+        l.change(false, 10, "phone", listOf("y2"), Info("b", seconds = 200))
+        val r = l.youtubeListed(listOf("y1new" to Info("a", seconds = 100), "y2new" to Info("b", seconds = 200)), whole = true, since = 50)
+        assertTrue(r.likes.isEmpty() && r.unlikes.isEmpty())
+        assertEquals(2, l.all().size)
+        assertTrue(l.isLiked("y1new")); assertFalse(l.isLiked("y2new"))
+        assertEquals(mapOf("y2new" to false), l.forYouTube(::yt))
+    }
+
+    @Test fun `your file liked after YouTube's new id of it is the same song`() {
+        val l = ledger()
+        l.youtubeListed(listOf("y1new" to Info("a", seconds = 100)), whole = true, since = 5)
+        l.change(false, 10, "phone", listOf("f1", "y1"), Info("a", seconds = 100))
+        assertEquals(1, l.all().size)
+        assertEquals(mapOf("y1new" to false), l.forYouTube(::yt))
+    }
+
+    @Test fun `a live one stays apart from the studio song, whatever ties them`() {
+        val l = ledger()
+        l.change(true, 10, "phone", listOf("y1", "f1"), Info("a"))
+        l.change(true, 11, "phone", listOf("y2", "f1"), Info("a live"))
+        l.link("y1", "y2")
+        l.change(false, 12, "phone", listOf("y2"))
+        assertTrue(l.isLiked("y1") && l.isLiked("f1")); assertFalse(l.isLiked("y2"))
+    }
+
+    @Test fun `a version replaced by your file is taken off YouTube, the song stays liked`() {
+        val l = ledger()
+        l.youtubeListed(listOf("y1" to Info("a")), whole = true, since = 5)
+        l.link("y1", "f1")
+        l.change(true, 10, "import", listOf("f1"))
+        l.drop("y1", 11, "import")
+        assertTrue(l.isLiked("f1"))
+        assertEquals(mapOf("y1" to false), l.forYouTube(::yt))
+        // The only copy of its song: the like goes.
+        l.change(true, 10, "phone", listOf("y9")); l.drop("y9", 12, "phone")
+        assertFalse(l.isLiked("y9"))
+    }
+
+    @Test fun `a file that moved keeps its like, its date and its un-like`() {
+        val l = ledger()
+        l.change(true, 10, "phone", listOf("f1")); l.move("f1", "f2")
+        assertEquals(setOf("f2"), l.entryOf("f2")!!.on); assertEquals(10L, l.entryOf("f2")!!.at)
+        l.change(false, 20, "phone", listOf("f2")); l.move("f2", "f3")
+        assertFalse(l.isLiked("f3"))
+    }
+
+    @Test fun `the likes there were are taken as they were`() {
+        val f = File(tmp.root, "likes.jsonl")
+        ledger(f).begin(
+            liked = listOf(Seed(listOf("y1", "f1"), 0, Info("a")), Seed(listOf("f1", "y1"), 7, Info("a")), Seed(listOf("f2", "y2"), 5, Info("b"))),
+            // y2 un-liked later than f2 was liked: replaced by it, not the song un-liked.
+            unliked = listOf(Seed(listOf("y2", "f2"), 900, Info("b")), Seed(listOf("y3"), 800, Info())),
+        )
+        val l = ledger(f)
+        assertEquals(3, l.all().size)
+        assertTrue(l.isLiked("y1") && l.isLiked("f2")); assertFalse(l.isLiked("y3"))
+        assertEquals(setOf("y2"), l.entryOf("f2")!!.off)
+        assertEquals(setOf("y1", "f1"), l.entryOf("y1")!!.on)
+    }
+
+    @Test fun `killed at any point of a write, only that change is missing`() {
+        val f = File(tmp.root, "likes.jsonl")
+        val rnd = Random(4)
+        val l = ledger(f)
+        val at = ArrayList<Long>(); val states = ArrayList<Set<Entry>>()
+        at += 0L; states += emptySet<Entry>()
+        for (i in 1..120) {
+            val n = rnd.nextInt(12)
+            when (rnd.nextInt(4)) {
+                0 -> l.link("f$n", "y$n")
+                1 -> l.move("f$n", "g$n")
+                else -> l.change(rnd.nextBoolean(), i.toLong(), "phone", listOf(if (rnd.nextBoolean()) "f$n" else "y$n"), Info("ñ日本 $n"))
+            }
+            if (f.length() == at.last()) continue
+            at += f.length(); states += l.all().toSet()
+        }
+        val bytes = f.readBytes()
+        for (k in 0 until at.size - 1) for (cut in listOf(at[k], at[k] + 1, (at[k] + at[k + 1]) / 2, at[k + 1] - 1)) {
+            val broken = File(tmp.root, "broken.jsonl").apply { writeBytes(bytes.copyOf(cut.toInt())) }
+            val back = ledger(broken)
+            assertEquals(states[k], back.all().toSet())
+            // And what is done next is kept, not glued to the broken line.
+            back.change(true, 9_999, "phone", listOf("new"))
+            assertEquals(back.all().toSet(), ledger(broken).all().toSet())
+        }
+        // Killed while rewriting: the copy aside is ignored.
+        File(tmp.root, "likes.jsonl.tmp").writeText("{\"put\":[{\"k\"")
+        assertEquals(states.last(), ledger(f).all().toSet())
+    }
+
+    @Test fun `the file is rewritten before it grows for ever`() {
+        val f = File(tmp.root, "likes.jsonl")
+        val l = ledger(f)
+        for (i in 1..2_500) l.change(i % 2 == 0, i.toLong(), "phone", listOf("y1"))
+        assertTrue(f.readLines().size < 2_100)
+        assertEquals(l.all(), ledger(f).all())
+    }
+
+    // ── Phone, Mac, server and YouTube, each on and off as it likes ─────────
+
+    private class Op(val like: Boolean, val at: Long, val by: String, val ids: List<String>, val info: Info)
+
+    private inner class Device(val name: String, val file: File) {
+        var ledger = ledger(file)
+        val pending = ArrayList<Op>()
+        var cursor = 0
+        fun note(e: Entry, by: String = name) { pending += Op(e.liked, e.at, by, (e.on + e.ids).toList(), e.info) }
+        fun sync(server: ArrayList<Op>) {
+            server += pending; pending.clear()
+            // Now and then the same page twice, or a page out of order.
+            server.subList(cursor, server.size).toList().shuffled(Random(server.size)).forEach { ledger.change(it.like, it.at, it.by, it.ids, it.info) }
+            cursor = maxOf(0, server.size - 3)
+        }
+    }
+
+    @Test fun `phone and Mac on and off, crossed changes and new YouTube ids`() {
+        for (seed in 1..150) run(seed)
+    }
+
+    private fun run(seed: Int) {
+        val rnd = Random(seed)
+        val dir = tmp.newFolder("run$seed")
+        val songs = 25
+        // Each recording: a file of yours, a YouTube song, or both.
+        val fileOf = (0 until songs).associateWith { if (it % 3 != 0) "f$it" else null }
+        val ytOf = HashMap<Int, String?>().apply { for (i in 0 until songs) put(i, if (i % 3 != 1) "y$i" else null) }
+        fun links(i: Int) = listOfNotNull(fileOf[i], if (i % 3 != 1) "y$i" else null)
+        fun info(i: Int) = Info("song$i", "x", seconds = 100 + i)
+        val phone = Device("phone", File(dir, "phone")); val mac = Device("mac", File(dir, "mac"))
+        val server = ArrayList<Op>()
+        val youtube = LinkedHashSet<String>() // What YouTube lists as liked.
+        val truth = HashMap<Int, Pair<Long, Boolean>>()
+        var clock = 1_000L
+        fun recOf(id: String) = id.drop(1).substringBefore('v').toInt()
+
+        fun readYouTube() {
+            val r = phone.ledger.youtubeListed(youtube.map { it to info(recOf(it)) }, whole = true, since = ++clock)
+            r.likes.forEach { truth[recOf(it.key)] = it.at to true; phone.note(it, "youtube") }
+            r.unlikes.forEach { truth[recOf(it.ids.first())] = it.at to false; phone.note(it, "youtube") }
+        }
+        fun tellYouTube() = phone.ledger.forYouTube(::yt).forEach { (id, like) ->
+            // An id YouTube no longer uses goes to the one it has now.
+            val now = ytOf[recOf(id)]!!
+            if (like) youtube += now else youtube -= now
+            phone.ledger.youtubeTold(id, like)
+        }
+        fun allInStep() { repeat(3) { phone.sync(server); mac.sync(server); readYouTube(); tellYouTube() }; phone.sync(server); mac.sync(server) }
+
+        repeat(160) {
+            clock += rnd.nextLong(1, 50)
+            val i = rnd.nextInt(songs)
+            when (rnd.nextInt(12)) {
+                in 0..5 -> { // A tap on either, connected or not.
+                    val d = if (rnd.nextInt(3) == 0) mac else phone
+                    val like = rnd.nextBoolean()
+                    d.ledger.change(like, clock, d.name, links(i).shuffled(rnd), info(i))?.let(d::note)
+                    if ((truth[i]?.first ?: 0) < clock) truth[i] = clock to like
+                }
+                6 -> phone.sync(server)
+                7 -> mac.sync(server)
+                8 -> { readYouTube(); tellYouTube() }
+                9 -> { // Killed: whatever was written is all there is.
+                    val d = if (rnd.nextBoolean()) mac else phone
+                    if (rnd.nextBoolean()) d.file.appendText("{\"put\":[{\"k\":\"y1\",\"ids")
+                    val before = d.ledger.all().toSet()
+                    d.ledger = ledger(d.file)
+                    assertEquals("seed $seed", before, d.ledger.all().toSet())
+                }
+                10 -> ytOf[i]?.let { old -> // YouTube gives the song another id.
+                    val new = "y${i}v$clock"
+                    ytOf[i] = new
+                    if (youtube.remove(old)) youtube += new
+                }
+                11 -> { // Done in the YouTube Music app, with all in step.
+                    allInStep()
+                    clock++
+                    val id = ytOf[i]
+                    if (id != null) { if (id in youtube) youtube -= id else youtube += id }
+                    readYouTube()
+                }
+            }
+        }
+        allInStep()
+        val want = truth.filterValues { it.second }.keys
+        for (d in listOf(phone, mac)) {
+            val liked = d.ledger.all().filter { it.liked }
+            val recs = liked.map { recOf(it.ids.first()) }
+            assertEquals("seed $seed: ${d.name}", want, recs.toSet())
+            assertEquals("seed $seed: twice on ${d.name}", recs.size, recs.toSet().size)
+            d.ledger.all().forEach { e -> assertEquals("seed $seed: mixed", 1, e.ids.map(::recOf).toSet().size) }
+        }
+        assertEquals("seed $seed: YouTube", want.filter { ytOf[it] != null }.toSet(), youtube.map(::recOf).toSet())
+    }
+}

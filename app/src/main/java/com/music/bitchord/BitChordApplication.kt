@@ -203,6 +203,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         }
         AppSettings.init(this, authStore)
         com.music.bitchord.data.LikedMusicCache.init(this)
+        com.music.bitchord.data.library.LikeBook.init(this)
         com.music.bitchord.data.PlaylistPageCache.init(this)
         com.music.bitchord.data.covers.OfflineCovers.init(this)
         com.music.bitchord.data.SongVersions.init(this)

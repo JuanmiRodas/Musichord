@@ -110,6 +110,7 @@ object LikedMusicCache {
             TrackLog.d("BitChord", "liked music: whole list to be walked tonight ($reason)")
             NightShift.work("liked music list") {
             val profile = lastProfile
+            val since = System.currentTimeMillis()
             val first = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull() ?: return@work
             val seen = HashSet<String>()
             val all = ArrayList<Song>(4500)
@@ -123,6 +124,7 @@ object LikedMusicCache {
                 page.songs.filterTo(all) { seen.add(it.videoId) }
                 next = page.continuation
             }
+            com.music.bitchord.data.library.LikeBook.youtubeListed(all, whole = true, since = since)
             val kept = alive(all)
             save(profile, kept)
             walkedWhole()
@@ -214,6 +216,11 @@ object LikedMusicCache {
         TrackLog.d("BitChord", "liked music: ${back.joinToString()} liked again ($why), later than their un-like")
         return back
     }
+
+    /** When [id] was last liked in the app, 0 when not known; and every un-like with its time (for [com.music.bitchord.data.library.LikeBook]). */
+    fun likedTime(id: String): Long = likedAt?.getLong(id, 0L) ?: 0L
+    fun unlikes(): Map<String, Long> = unliked?.all.orEmpty().mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
+    fun titleOf(id: String): String? = _likedSongs.value.firstOrNull { it.videoId == id }?.title
 
     private val unlikedAgain = java.util.Collections.synchronizedSet(HashSet<String>())
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
@@ -446,6 +453,7 @@ object LikedMusicCache {
      * after it is kept as it was.
      */
     fun merge(fresh0: List<Song>, saved: List<Song>): List<Song>? {
+        com.music.bitchord.data.library.LikeBook.youtubeListed(fresh0, whole = false)
         val fresh = alive(fresh0)
         if (fresh.isEmpty()) return null
         val savedIndex = HashMap<String, Int>(saved.size * 2)

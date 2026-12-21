@@ -4417,6 +4417,7 @@ class PlaybackService : MediaLibraryService() {
         // Match the player UI: update both surfaces immediately, then reconcile
         // the optimistic state with YouTube in the background.
         LikeState.set(videoId, target)
+        com.music.bitchord.data.library.LikeBook.tap(videoId, com.music.bitchord.data.LocalLikes.songFor(videoId), target == LikeStatus.LIKE)
         refreshCustomLayouts()
         favoriteActionJob = scope.launch {
             YtMusicRepository.rate(videoId, target)
