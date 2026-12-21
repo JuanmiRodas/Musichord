@@ -202,7 +202,7 @@ object CloudBackup {
         }
         // BitChord Audio: Liked Music's un-likes and likes-again, merged the same way.
         run {
-            fun times(name: String): Map<String, Long>? {
+            suspend fun times(name: String): Map<String, Long>? {
                 val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull() ?: return null
                 val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
                 val out = HashMap<String, Long>()
