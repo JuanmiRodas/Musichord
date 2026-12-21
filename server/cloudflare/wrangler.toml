@@ -1,7 +1,7 @@
 # BitChord Audio: el servidor de sincronización en Cloudflare (plan gratuito).
 # Lo despliega Cloudflare (Workers Builds) en cada push que toque server/cloudflare/.
 # La clave de acceso es un secreto del Worker (BITCHORD_TOKEN), escrito en el panel de Cloudflare.
-name = "bitchord-sync"
+name = "musicchord-sync"
 main = "src/index.js"
 compatibility_date = "2026-12-01"
 workers_dev = true
