@@ -5,6 +5,8 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.SourceMap
+import com.music.bitchord.data.library.CloudDocs
+import com.music.bitchord.data.library.CloudFiles
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.CoroutineScope
@@ -29,6 +31,9 @@ object EditedLyrics {
     private const val REMOTE_DIR = ".bitchord-audio/lyrics/"
 
     private var dir: File? = null
+
+    /** BitChord Audio: on the sync server; pCloud is only asked for what was kept there before. */
+    @Volatile private var cloud: CloudFiles? = null
     private val WORD_STAMP = Regex("""<\d{1,2}:\d{2}""")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val _version = MutableStateFlow(0)
@@ -38,6 +43,7 @@ object EditedLyrics {
 
     fun init(context: Context) {
         dir = File(context.filesDir, "edited_lyrics").apply { mkdirs() }
+            .also { cloud = CloudFiles("lyrics", it, binary = false) { n -> n.endsWith(".lrc") } }
     }
 
     private fun name(videoId: String) = videoId.hashCode().toUInt().toString(16) + "_" +
@@ -49,13 +55,16 @@ object EditedLyrics {
         return WebDavConfig.normalizeUrl(base).trimEnd('/') + "/" + REMOTE_DIR
     }
 
-    /** The timed lyrics saved for [videoId]: on the phone, else from pCloud. */
+    /** The timed lyrics saved for [videoId]: on the phone, else from the sync server or pCloud. */
     private val misses: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     suspend fun get(videoId: String): List<LyricLine>? {
         val f = dir?.let { File(it, name(videoId)) }
+        val known = if (f == null || f.isFile || videoId in misses) null
+            else kotlinx.coroutines.withContext(Dispatchers.IO) { cloud?.fetch(f.name, f) }
         val text = f?.takeIf { it.isFile }?.readText()
-            ?: if (videoId in misses) null else remoteDir()?.let { d ->
+            // Known there and still not here: removed.
+            ?: if (known == true) null else if (videoId in misses) null else remoteDir()?.let { d ->
                 WebDavClient.readText(d + name(videoId), AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 512 * 1024)
                     .getOrNull()?.takeIf { it.isNotBlank() }?.also { runCatching { f?.writeText(it) } }
             }
@@ -117,6 +126,7 @@ object EditedLyrics {
         misses += videoId
         _version.value += 1
         scope.launch {
+            cloud?.remove(name(videoId))
             remoteDir()?.let { d ->
                 // Emptied rather than deleted: an empty file reads as none.
                 runCatching {
@@ -157,7 +167,10 @@ object EditedLyrics {
             val bytes = text.toByteArray(Charsets.UTF_8)
             val plainBytes = plain.toByteArray(Charsets.UTF_8)
             runCatching {
-                remoteDir()?.let { d ->
+                val kept = dir?.let { File(it, name(song.videoId)) }?.takeIf { it.isFile }
+                val sent = kept != null && cloud?.send(kept) == true
+                // With a server set up, one that couldn't be sent goes up at night.
+                if (!sent && !CloudDocs.ready()) remoteDir()?.let { d ->
                     WebDavClient.ensureCollection(d, u, p)
                     WebDavClient.putFile(d + name(song.videoId), bytes.inputStream(), bytes.size.toLong(), "text/plain", u, p, overwrite = true)
                 }

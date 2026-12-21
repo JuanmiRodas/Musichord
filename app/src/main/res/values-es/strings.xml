@@ -2184,7 +2184,7 @@
     <string name="service_keys_discogs_use">Datos del álbum y de recopilatorios en la información de la canción cuando MusicBrainz y VGMdb no los tienen. Token personal en discogs.com › Settings › Developers.</string>
     <string name="service_keys_fanart_use">Fotos, logos y fondos en la página de artista cuando Apple Music no los tiene. Clave personal de fanart.tv.</string>
     <string name="sync_server_name">Servidor de sincronización de BitChord</string>
-    <string name="sync_server_use">Los Me gusta se comparten al momento con el Mac a través de tu propio servidor (Cloudflare). Su dirección llega desde pCloud; la clave de acceso es la que pusiste en el servidor.</string>
+    <string name="sync_server_use">Los Me gusta se comparten al momento con el Mac a través de tu propio servidor (Cloudflare), que guarda también tus portadas, correcciones y letras. Su dirección llega desde pCloud; la clave de acceso es la que pusiste en el servidor.</string>
     <string name="service_keys_api_key">Clave de la API</string>
     <string name="service_keys_secret">Secreto compartido</string>
     <string name="service_keys_token">Token personal</string>

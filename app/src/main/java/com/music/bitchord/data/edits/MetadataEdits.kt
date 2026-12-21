@@ -1,6 +1,7 @@
 package com.music.bitchord.data.edits
 
 import android.content.Context
+import com.music.bitchord.data.library.CloudDocs
 import com.music.bitchord.data.model.ArtworkOverrides
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -27,8 +28,8 @@ import java.util.concurrent.ConcurrentHashMap
  *
  * Found by the song's id, and by its original title and artist (exactly, live
  * and other versions included) so the same song from another source shows the
- * same correction. Kept on the phone and in pCloud
- * (`.bitchord-audio/metadata.json`), so another install has them.
+ * same correction. Kept on the phone and on the sync server ([CloudDocs]; without
+ * one, in pCloud's `.bitchord-audio/metadata.json`), so another install has them.
  */
 object MetadataEdits {
 
@@ -83,6 +84,7 @@ object MetadataEdits {
     }
 
     private const val FILE = "metadata.json"
+    private const val DOC = "metadata"
     private const val REMOTE_DIR = ".bitchord-audio"
 
     private val edits = ConcurrentHashMap<String, Edit>()
@@ -101,11 +103,12 @@ object MetadataEdits {
         ArtworkOverrides.edited = { song -> if (edits.isEmpty()) null else applied(song) }
         scope.launch {
             runCatching { local?.takeIf { it.isFile }?.readText() }.getOrNull()?.let { read(it, replace = true) }
-            remoteUrl()?.let { url ->
+            if (!CloudDocs.active(DOC)) remoteUrl()?.let { url ->
                 WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 4 * 1024 * 1024)
                     .getOrNull()?.let { read(it, replace = false) }
             }
             _version.value++
+            CloudDocs.register(DOC, doc)
             android.os.Handler(android.os.Looper.getMainLooper()).post {
                 com.music.bitchord.ui.components.ShownSongs.bump()
             }
@@ -219,13 +222,28 @@ object MetadataEdits {
         changed()
     }
 
+    private val doc = object : CloudDocs.Store {
+        override fun snapshot(): Map<String, String> = edits.mapValues { it.value.toJson().toString() }
+        override fun apply(changes: Map<String, String?>) {
+            changes.forEach { (k, v) ->
+                if (v == null) edits.remove(k) else runCatching { edits[k] = Edit.from(JSONObject(v)) }
+            }
+            _version.value++
+            runCatching { com.music.bitchord.ui.components.ShownSongs.bump() }
+            local?.let { f -> runCatching { f.writeText(text()) } }
+        }
+    }
+
+    private fun text(): String = JSONObject().apply { edits.forEach { (k, v) -> put(k, v.toJson()) } }.toString()
+
     private fun changed() {
+        CloudDocs.changed(DOC)
         _version.value++
         runCatching { com.music.bitchord.ui.components.ShownSongs.bump() }
         val f = local
-        val dir = remoteDir()
+        val dir = if (CloudDocs.active(DOC)) null else remoteDir()
         if (f == null && dir == null) return
-        val text = runCatching { JSONObject().apply { edits.forEach { (k, v) -> put(k, v.toJson()) } }.toString() }.getOrNull() ?: return
+        val text = runCatching { text() }.getOrNull() ?: return
         f?.let { runCatching { it.writeText(text) } }
         if (dir == null) return
         scope.launch {

@@ -4,6 +4,8 @@ import android.content.Context
 import com.music.bitchord.data.BackgroundHours
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.library.CloudDocs
+import com.music.bitchord.data.library.CloudFiles
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.CoroutineScope
@@ -11,11 +13,13 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 
 /**
  * BitChord Audio: lyric translations (and romaji) kept for good — in the app's own files on
- * the phone, and in pCloud under `.bitchord-audio/lyrics-translations/` — so no song is
+ * the phone, and on the sync server ([CloudFiles]; without one, in pCloud under
+ * `.bitchord-audio/lyrics-translations/`) — so no song is
  * translated twice, on this phone or after a reinstall or on another device. Each is one
  * small gzip file named after the song's lines and the target language.
  *
@@ -33,6 +37,9 @@ object TranslationMirror : LyricsTranslation.Mirror {
     private val sent = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile private var sentFile: File? = null
 
+    /** On the sync server; pCloud is only asked for the ones kept there before. */
+    @Volatile private var cloud: CloudFiles? = null
+
     /** Called once at start: moves the old cache in, and hooks the mirror up. */
     fun init(context: Context) {
         val app = context.applicationContext
@@ -48,6 +55,7 @@ object TranslationMirror : LyricsTranslation.Mirror {
             old.delete()
             sentFile = File(now, SENT).also { s -> if (s.isFile) sent.addAll(s.readLines()) }
         }
+        cloud = CloudFiles("translations", File(app.filesDir, "lyrics_translation_v3"), binary = true) { n -> n.endsWith(".json.gz") }
         LyricsTranslation.cacheDir = app.filesDir
         LyricsHealth.dir = app.filesDir
         LyricsTranslation.mirror = this
@@ -62,6 +70,7 @@ object TranslationMirror : LyricsTranslation.Mirror {
     }
 
     override suspend fun fetch(name: String, into: File): Boolean {
+        if (withContext(Dispatchers.IO) { cloud?.fetch(name, into) } == true && into.isFile) return true
         val (dir, user, pass) = base() ?: return false
         val ok = WebDavClient.download(dir + name, user, pass, into).isSuccess
         if (ok) markSent(name) else into.delete()
@@ -69,6 +78,7 @@ object TranslationMirror : LyricsTranslation.Mirror {
     }
 
     override suspend fun send(name: String, file: File) {
+        if (CloudDocs.ready()) { withContext(Dispatchers.IO) { cloud?.send(file) }; return }
         val (dir, user, pass) = base() ?: return
         if (!dirReady) {
             WebDavClient.ensureCollection(dir.removeSuffix("lyrics-translations/"), user, pass)
@@ -89,6 +99,8 @@ object TranslationMirror : LyricsTranslation.Mirror {
     private suspend fun catchUp() {
         while (true) {
             BackgroundHours.await()
+            // With a server, [CloudFiles.catchUp] does this.
+            if (CloudDocs.ready()) { delay(6 * 60 * 60_000L); continue }
             val dir = LyricsTranslation.keptDirectory()
             val todo = dir?.listFiles { f -> f.name.endsWith(".json.gz") && f.name !in sent }.orEmpty()
             if (todo.isNotEmpty() && base() != null) {

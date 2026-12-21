@@ -5,6 +5,7 @@ import com.music.bitchord.data.LikedMusicCache
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.library.CloudDocs
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
@@ -34,6 +35,7 @@ object SourceMap {
 
     private const val TAG = "BitChord"
     private const val FILE = "source_map.json"
+    private const val DOC = "source-map"
     private const val REMOTE_DIR = ".bitchord-audio"
 
     /**
@@ -154,7 +156,11 @@ object SourceMap {
         scope.launch {
             val loaded = runCatching { local?.takeIf { it.isFile }?.readText() }.getOrNull()
             if (loaded != null) read(loaded)
-            // Nothing here yet: the copy in pCloud, from another install.
+            // Nothing here yet: the copy on the sync server, or in pCloud, from another install.
+            if (entries.isEmpty() && CloudDocs.ready()) CloudDocs.blob(DOC)?.let {
+                read(it)
+                TrackLog.d(TAG, "source map: ${entries.size} songs from the sync server")
+            }
             if (entries.isEmpty()) remoteUrl()?.let { url ->
                 WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 16 * 1024 * 1024)
                     .getOrNull()?.let {
@@ -643,6 +649,7 @@ object SourceMap {
     private fun remoteUrl(): String? = remoteDir()?.let { it + FILE }
 
     private suspend fun upload() {
+        if (CloudDocs.ready() && CloudDocs.putBlob(DOC, text())) return
         val dir = remoteDir() ?: return
         val u = AppSettings.webdavUsername.value
         val p = AppSettings.webdavPassword.value

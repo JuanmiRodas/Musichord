@@ -1,6 +1,7 @@
 package com.music.bitchord.data.covers
 
 import android.content.Context
+import com.music.bitchord.data.library.CloudDocs
 import com.music.bitchord.data.model.ArtworkOverrides
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -21,12 +22,14 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * BitChord Audio: the cover you picked for a song, by its title and artist —
  * so the YouTube song, your file and JioSaavn's copy all show it, in lists,
- * the player and the lock screen. Kept on the phone and in pCloud
- * (`.bitchord-audio/covers.json`), so another install has them too.
+ * the player and the lock screen. Kept on the phone and on the sync server
+ * ([com.music.bitchord.data.library.CloudDocs]; without one, in pCloud's
+ * `.bitchord-audio/covers.json`), so another install has them too.
  */
 object CoverOverrides {
 
     private const val FILE = "covers.json"
+    private const val DOC = "covers"
     private const val SAVED_AT = "_savedAt"
     private const val REMOTE_DIR = ".bitchord-audio"
 
@@ -47,7 +50,7 @@ object CoverOverrides {
         scope.launch {
             val localText = runCatching { local?.takeIf { it.isFile }?.readText() }.getOrNull()
             localText?.let { read(it, replace = true) }
-            val remoteText = remoteUrl()?.let { url ->
+            val remoteText = if (CloudDocs.active(DOC)) null else remoteUrl()?.let { url ->
                 WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 4 * 1024 * 1024).getOrNull()
             }
             // BitChord Audio: the newer copy wins whole. Merging the pCloud copy in name by name
@@ -63,6 +66,7 @@ object CoverOverrides {
             }
             initialized = true
             _version.value++
+            CloudDocs.register(DOC, doc)
         }
     }
 
@@ -162,7 +166,21 @@ object CoverOverrides {
         push(text)
     }
 
+    private val doc = object : CloudDocs.Store {
+        override fun snapshot(): Map<String, String> = HashMap(covers)
+        override fun apply(changes: Map<String, String?>) {
+            changes.forEach { (k, v) -> if (v == null) covers.remove(k) else covers[k] = v }
+            answers.clear()
+            scopedBases = null
+            _version.value++
+            lastSaved = System.currentTimeMillis()
+            local?.let { f -> runCatching { f.writeText(text()) } }
+        }
+    }
+
     private fun push(text: String = text()) {
+        CloudDocs.changed(DOC)
+        if (CloudDocs.active(DOC)) return
         scope.launch {
             val dir = remoteDir() ?: return@launch
             val u = AppSettings.webdavUsername.value

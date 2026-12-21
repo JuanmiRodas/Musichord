@@ -109,6 +109,9 @@ object WebDavRepository {
         com.music.bitchord.data.sources.PreferredSource.init(context)
         com.music.bitchord.data.sources.ArtistLinks.init(context)
         com.music.bitchord.data.sources.NotSame.init(context)
+        // BitChord Audio: first, the stores below ask whether their data lives on the server.
+        com.music.bitchord.data.library.SyncServer.init(context)
+        com.music.bitchord.data.library.CloudDocs.init(context)
         com.music.bitchord.data.LocalLikes.init(context)
         com.music.bitchord.data.sources.SourceMap.init(context)
         // BitChord Audio: one reference per recording across likes, downloads and the Mac's library.
@@ -119,7 +122,6 @@ object WebDavRepository {
         com.music.bitchord.data.library.LibraryCovers.init(context)
         com.music.bitchord.data.library.LikesImport.init(context)
         com.music.bitchord.data.library.BitChordLikes.init(context)
-        com.music.bitchord.data.library.SyncServer.init(context)
         com.music.bitchord.data.sources.JapaneseNames.init(context)
         com.music.bitchord.data.covers.CoverOverrides.init(context)
         com.music.bitchord.data.edits.MetadataEdits.init(context)
@@ -153,11 +155,45 @@ object WebDavRepository {
             while (true) {
                 com.music.bitchord.data.BackgroundHours.await()
                 val listed = startPrefs?.getLong("listed_at", 0L) ?: 0L
-                if (System.currentTimeMillis() - listed > STARTUP_REFRESH_EVERY_MS) runCatching { getSongs() }
+                if (System.currentTimeMillis() - listed > STARTUP_REFRESH_EVERY_MS) runCatching { refreshAtNight() }
                 kotlinx.coroutines.delay(60 * 60_000L)
             }
         }
     }
+
+    @Volatile private var lastComplete = false
+
+    /** The folders listed and how: another choice of them is another listing. */
+    private fun listingKey(): String = AppSettings.webdavUrl.value + "|" +
+        LibraryFolders.folders.value.filter { it.enabled }.joinToString("|") { it.url + ":" + it.kind }
+
+    /**
+     * BitChord Audio: the library walked (thousands of folders, one request each) only when
+     * pCloud says music, covers or lyrics changed since the last whole walk; once a week anyway.
+     */
+    private suspend fun refreshAtNight() {
+        val p = startPrefs ?: return
+        val since = p.getLong("diff_id", 0L).takeIf { it > 0L && p.getString("diff_key", null) == listingKey() }
+        val changes = PcloudApiBridge.changes(com.music.bitchord.data.Http.client, since)
+        val now = System.currentTimeMillis()
+        val rested = since != null && LibraryIndex.count() > 0 && !p.getBoolean("tags_pending", false) &&
+            now - p.getLong("walked_at", 0L) < WALK_ANYWAY_MS
+        if (rested && changes?.music == false) {
+            TrackLog.d(TAG, "library: nothing changed in pCloud since the last listing; not listed again")
+            p.edit().putLong("listed_at", now).putLong("diff_id", changes.diffId).apply()
+            com.music.bitchord.data.sources.SourceMap.fill()
+            return
+        }
+        lastComplete = false
+        val before = p.getLong("listed_at", 0L)
+        getSongs()
+        // From where the history was before the walk: what changed during it is seen next time.
+        if (changes != null && lastComplete && p.getLong("listed_at", 0L) != before) {
+            p.edit().putLong("diff_id", changes.diffId).putString("diff_key", listingKey()).putLong("walked_at", now).apply()
+        }
+    }
+
+    private const val WALK_ANYWAY_MS = 7 * 24 * 60 * 60_000L
 
     /**
      * A pCloud folder that didn't answer, found again by name level by level
@@ -521,6 +557,7 @@ object WebDavRepository {
         // BitChord Audio: likes of files that have moved or been renamed, moved to them.
         // Only over a listing that reached every folder and stopped at no file limit.
         val complete = listed.size == folders.size && music.all { it.audio.size < 50_000 }
+        lastComplete = complete
         runCatching { com.music.bitchord.data.LocalLikes.relink(songs, complete) }
             .onFailure { TrackLog.w(TAG, "likes: relinking failed: ${it.message}") }
         readMissingTags(listing.audio, username, password)
@@ -672,6 +709,7 @@ object WebDavRepository {
      */
     private fun readMissingTags(audio: List<WebDavClient.Entry>, username: String, password: String) {
         val missing = audio.filter { RemoteTagStore.get(it.url, stamp(it)) == null }
+        startPrefs?.edit()?.putBoolean("tags_pending", missing.isNotEmpty())?.apply()
         if (missing.isEmpty()) return
         tagJob?.cancel()
         tagJob = scope.launch {
@@ -712,6 +750,7 @@ object WebDavRepository {
             }
             jobs.forEach { it.join() }
             RemoteTagStore.flush()
+            startPrefs?.edit()?.putBoolean("tags_pending", false)?.apply()
             _tagProgress.value = null
             // The library rows carry the new tags (bitrates) without a page
             // having to be opened for it.

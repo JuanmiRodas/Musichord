@@ -81,6 +81,7 @@ object SyncServer {
                 }
                 val ready = config() != null && token().isNotEmpty() && AppSettings.meteredConnection.value != null
                 if (!ready) { delay(60_000); continue }
+                CloudDocs.tick()
                 runCatching { send() }.onFailure { note("sending", it) }
                 val waited = runCatching { receive(wait = foreground) }.onFailure { note("receiving", it) }.isSuccess
                 if (!waited) delay(60_000) else if (!foreground) delay(15 * 60_000L)
@@ -172,6 +173,21 @@ object SyncServer {
         Request.Builder().url(c.url + path)
             .header("Authorization", "Bearer " + token())
             .header("X-BitChord-Device", device)
+
+    /** BitChord Audio: whether there is a server and a key for it. */
+    internal fun ready(): Boolean = config() != null && token().isNotEmpty()
+
+    /** A request of [CloudDocs]: a GET, or a POST of [body]. [quick]: something is waiting on it. */
+    internal fun call(path: String, body: JSONObject? = null, quick: Boolean = false): JSONObject {
+        val c = config() ?: error("no server")
+        val http = client(c).newBuilder().callTimeout(if (quick) 6 else 60, TimeUnit.SECONDS).build()
+        val request = request(c, path)
+        if (body != null) request.post(body.toString().toRequestBody("application/json".toMediaType()))
+        return http.newCall(request.build()).execute().use { r ->
+            if (!r.isSuccessful) error("HTTP ${r.code}")
+            JSONObject(r.body?.string().orEmpty())
+        }
+    }
 
     // ---- Sending ----
 

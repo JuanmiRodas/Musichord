@@ -339,7 +339,7 @@ object PcloudApiBridge {
             }
         }
         xml.append("</D:multistatus>\n")
-        com.music.bitchord.data.TrackLog.d("BitChord", "pCloud: WebDAV refused $path; listed it through pCloud's API instead")
+        com.music.bitchord.data.DebugLog.d("BitChord", "pCloud: $path listed through its API")
         return synthetic(request, 207, "Multi-Status", xml.toString(), "application/xml; charset=utf-8", base)
     }
 
@@ -471,6 +471,53 @@ object PcloudApiBridge {
         }
         Unit
     }.onFailure { lastError = it.message }
+
+    // ---- BitChord Audio: what changed in pCloud ---------------------------------------------
+
+    /** [diffId]: where the account's history is now; [music]: whether something a music listing shows changed. */
+    data class Changes(val diffId: Long, val music: Boolean)
+
+    /**
+     * BitChord Audio: whether music, covers, lyrics or folders changed in pCloud since [since]
+     * (`diff`, the account's history), so a library that hasn't changed isn't walked folder by
+     * folder every night (4,973 requests). [since] null: only where the history is now. Null
+     * when pCloud can't say — then the library must be listed as always.
+     */
+    fun changes(client: okhttp3.OkHttpClient, since: Long?): Changes? = runCatching {
+        val bearer = oauthToken?.takeIf { it.isNotBlank() } ?: return null
+        val api = oauthApi ?: preferredApi ?: return null
+        var at = since
+        repeat(MAX_DIFF_PAGES) {
+            val from = if (at == null) "&last=0" else "&diffid=$at&limit=$DIFF_PAGE"
+            val request = Request.Builder().url("https://$api/diff?" + authParam("", bearer) + from).build()
+            val o = client.newCall(request).execute().use { r -> json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject }
+            if (o["result"]?.jsonPrimitive?.intOrNull != 0) return null
+            val now = o["diffid"]?.jsonPrimitive?.longOrNull ?: return null
+            if (at == null) return Changes(now, false)
+            val entries = (o["entries"] as? JsonArray).orEmpty()
+            if (entries.any { musicEvent(it.jsonObject) }) return Changes(now, true)
+            if (entries.size < DIFF_PAGE || now == at) return Changes(now, false)
+            at = now
+        }
+        // Too much history to read: taken as changed.
+        Changes(at ?: return null, true)
+    }.getOrNull()
+
+    private const val DIFF_PAGE = 1000
+    private const val MAX_DIFF_PAGES = 10
+
+    /** Files the app itself or the Mac writes all day, which a music listing never shows. */
+    private val NOT_LISTED = setOf("json", "jsonl", "log", "gz", "tmp", "ds_store", "md")
+
+    /** Whether a `diff` event may change a music listing. When in doubt, yes. */
+    internal fun musicEvent(event: JsonObject): Boolean {
+        val kind = event["event"]?.jsonPrimitive?.content.orEmpty()
+        if (kind == "reset") return true
+        if (!kind.endsWith("file") && !kind.endsWith("folder")) return false
+        val name = (event["metadata"] as? JsonObject)?.get("name")?.jsonPrimitive?.content ?: return true
+        if (name.startsWith(".")) return false
+        return kind.endsWith("folder") || name.substringAfterLast('.', "").lowercase() !in NOT_LISTED
+    }
 
     private fun notFound(request: Request): Response =
         synthetic(request, 404, "Not Found", "", "text/plain", null)

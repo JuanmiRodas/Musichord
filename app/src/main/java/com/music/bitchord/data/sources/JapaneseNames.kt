@@ -11,6 +11,7 @@ import com.music.bitchord.data.lyrics.SidecarLyrics
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.FileName
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.library.CloudDocs
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
@@ -69,6 +70,7 @@ object JapaneseNames {
 
     private const val TAG = "BitChord"
     private const val FILE = "japanese_names.json"
+    private const val DOC = "japanese-names"
     private const val REMOTE_DIR = ".bitchord-audio"
 
     data class Names(val titles: List<String>, val artists: List<String>) {
@@ -102,10 +104,26 @@ object JapaneseNames {
         local = File(context.filesDir, FILE)
         scope.launch {
             runCatching { local?.takeIf { it.isFile }?.readText() }.getOrNull()?.let(::read)
-            remoteUrl()?.let { url ->
+            if (!CloudDocs.active(DOC)) remoteUrl()?.let { url ->
                 WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 4 * 1024 * 1024)
                     .getOrNull()?.let(::read)
             }
+            CloudDocs.register(DOC, doc)
+        }
+    }
+
+    /** On the sync server a name each: `t:` a title's, `a:` an artist's. */
+    private val doc = object : CloudDocs.Store {
+        override fun snapshot(): Map<String, String> = HashMap<String, String>().apply {
+            titles.forEach { (k, v) -> put("t:$k", JSONArray(v).toString()) }
+            artists.forEach { (k, v) -> put("a:$k", JSONArray(v).toString()) }
+        }
+        override fun apply(changes: Map<String, String?>) {
+            changes.forEach { (k, v) ->
+                val map = if (k.startsWith("t:")) titles else artists
+                if (v == null) map.remove(k.drop(2)) else runCatching { map[k.drop(2)] = JSONArray(v).toList() }
+            }
+            writeLocal()
         }
     }
 
@@ -686,13 +704,20 @@ object JapaneseNames {
     @Volatile
     private var uploadPending = false
 
-    private fun persist() {
+    private fun writeLocal() {
         val f = local ?: return
         runCatching {
             val tmp = File(f.parentFile, f.name + ".tmp")
             tmp.writeText(text())
             if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
         }
+    }
+
+    private fun persist() {
+        if (local == null) return
+        writeLocal()
+        CloudDocs.changed(DOC, 20_000)
+        if (CloudDocs.active(DOC)) return
         if (uploadPending) return
         uploadPending = true
         scope.launch {
