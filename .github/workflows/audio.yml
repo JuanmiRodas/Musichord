@@ -12,6 +12,8 @@ on:
       - 'macPlayer/**'
       - '.github/workflows/mac-player.yml'
       - 'LIBRARY_PLAN.md'
+      # BitChord Audio: the sync server (Oracle Cloud) updates itself from GitHub.
+      - 'server/**'
   workflow_dispatch:
 
 permissions:

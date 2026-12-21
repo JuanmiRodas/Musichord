@@ -413,6 +413,9 @@ fun AccountAndScrobblingScreen(
             com.music.bitchord.ui.components.ServiceKeyFields(com.music.bitchord.data.ServiceKeys.Service.DISCOGS)
             RowDivider()
             com.music.bitchord.ui.components.ServiceKeyFields(com.music.bitchord.data.ServiceKeys.Service.FANART)
+            RowDivider()
+            // BitChord Audio: the sync server's access key (likes shared with the Mac).
+            com.music.bitchord.ui.components.ServiceKeyFields(com.music.bitchord.data.ServiceKeys.Service.SYNC_SERVER)
         }
 
         Spacer(Modifier.height(24.dp))

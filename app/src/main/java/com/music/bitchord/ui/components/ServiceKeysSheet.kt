@@ -59,6 +59,7 @@ fun ServiceKeysSheet(onDismiss: () -> Unit) {
     val lastSecret by AppSettings.lastfmSecret.collectAsStateWithLifecycle()
     val discogs by AppSettings.discogsToken.collectAsStateWithLifecycle()
     val fanart by AppSettings.fanartKey.collectAsStateWithLifecycle()
+    val syncToken by AppSettings.syncServerToken.collectAsStateWithLifecycle()
     ModalBottomSheet(onDismissRequest = onDismiss, sheetState = sheet) {
         Column(
             Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp).navigationBarsPadding(),
@@ -91,6 +92,13 @@ fun ServiceKeysSheet(onDismiss: () -> Unit) {
                 fields = listOf(Field(stringResource(R.string.service_keys_api_key), fanart) { AppSettings.setFanartKey(it) }),
                 test = { ServiceKeys.test(ServiceKeys.Service.FANART, fanart) },
             )
+            HorizontalDivider(Modifier.padding(vertical = 8.dp))
+            ServiceBlock(
+                name = stringResource(R.string.sync_server_name),
+                use = stringResource(R.string.sync_server_use),
+                fields = listOf(Field(stringResource(R.string.service_keys_token), syncToken) { AppSettings.setSyncServerToken(it) }),
+                test = { ServiceKeys.test(ServiceKeys.Service.SYNC_SERVER, syncToken) },
+            )
             Spacer(Modifier.height(16.dp))
         }
     }
@@ -108,6 +116,7 @@ fun ServiceKeyFields(service: ServiceKeys.Service) {
     val lastSecret by AppSettings.lastfmSecret.collectAsStateWithLifecycle()
     val discogs by AppSettings.discogsToken.collectAsStateWithLifecycle()
     val fanart by AppSettings.fanartKey.collectAsStateWithLifecycle()
+    val syncToken by AppSettings.syncServerToken.collectAsStateWithLifecycle()
     Column(
         Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -133,6 +142,12 @@ fun ServiceKeyFields(service: ServiceKeys.Service) {
                 use = stringResource(R.string.service_keys_fanart_use),
                 fields = listOf(Field(stringResource(R.string.service_keys_api_key), fanart) { AppSettings.setFanartKey(it) }),
                 test = { ServiceKeys.test(ServiceKeys.Service.FANART, fanart) },
+            )
+            ServiceKeys.Service.SYNC_SERVER -> ServiceBlock(
+                name = stringResource(R.string.sync_server_name),
+                use = stringResource(R.string.sync_server_use),
+                fields = listOf(Field(stringResource(R.string.service_keys_token), syncToken) { AppSettings.setSyncServerToken(it) }),
+                test = { ServiceKeys.test(ServiceKeys.Service.SYNC_SERVER, syncToken) },
             )
         }
     }

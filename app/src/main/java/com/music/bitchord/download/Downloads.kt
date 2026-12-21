@@ -486,10 +486,54 @@ object Downloads {
     }
 
     private fun forget(videoId: String) {
+        // BitChord Audio: every download that goes is logged with what let it go (sprinter's,
+        // downloaded on 16 Dec, was gone by the 21st without a trace).
+        if (videoId in _saved.value) {
+            val title = _savedMetadata.value[videoId]?.title ?: "?"
+            Log.d(TAG, "download forgotten: $videoId '$title' — by ${caller()}")
+        }
         record(saved = { it - videoId }, meta = { it - videoId })
     }
 
+    /** BitChord Audio: the first two places outside this file that led here. */
+    private fun caller(): String = Throwable().stackTrace.asSequence()
+        .filter { !it.className.startsWith("com.music.bitchord.download.Downloads") && it.className.startsWith("com.music.bitchord") }
+        .take(2)
+        .joinToString(" < ") { "${it.className.substringAfterLast('.').substringBefore('$')}.${it.methodName}:${it.lineNumber}" }
+        .ifEmpty { "Downloads" }
+
     private val KBPS_BADGE = Regex("""(\d{2,4})\s*kbps""", RegexOption.IGNORE_CASE)
+
+    private fun plainName(s: String): String = s.lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+
+    private fun seconds(text: String?): Int? {
+        val parts = text?.trim()?.split(':')?.map { it.toIntOrNull() ?: return null } ?: return null
+        return when (parts.size) {
+            2 -> parts[0] * 60 + parts[1]
+            3 -> parts[0] * 3600 + parts[1] * 60 + parts[2]
+            else -> null
+        }
+    }
+
+    /**
+     * BitChord Audio: a download of [song] under another id — the same title and artist, and
+     * a length within 3 s. When YouTube gives a liked song a new id (a release published
+     * again), the download already on the phone is that song's: not fetched a second time.
+     * @return the id the copy was saved under, or null.
+     */
+    fun copyOfSameSong(song: Song): String? {
+        val title = plainName(song.title)
+        if (title.length < 2) return null
+        val length = seconds(song.durationText) ?: return null
+        val artist = plainName(song.artist.substringBefore(',').substringBefore('&').substringBefore(" feat"))
+        return _savedMetadata.value.values.firstOrNull { m ->
+            if (m.videoId == song.videoId || plainName(m.title) != title) return@firstOrNull false
+            val other = plainName(m.artist)
+            val sameArtist = artist.isEmpty() || other.isEmpty() || other.contains(artist) || artist.contains(other)
+            sameArtist && seconds(m.durationText)?.let { kotlin.math.abs(it - length) <= 3 } == true &&
+                !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, m.videoId)
+        }?.videoId
+    }
 
     /**
      * BitChord Audio: the same recording downloaded more than once under different ids

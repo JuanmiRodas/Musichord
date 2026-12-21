@@ -870,6 +870,9 @@ object AppSettings {
     /** BitChord Audio: your own keys for other services (Settings › Services), kept encrypted. */
     val discogsToken = MutableStateFlow("")
     val fanartKey = MutableStateFlow("")
+
+    /** BitChord Audio: the sync server's access key (Settings › Services), kept encrypted. */
+    val syncServerToken = MutableStateFlow("")
     /** BitChord Audio: the artist's logo (Apple, fanart.tv) instead of the name in the player. */
     val artistLogoInPlayer = MutableStateFlow(true)
     /** BitChord Audio: the edge-to-edge video's corners rounded. */
@@ -1307,6 +1310,7 @@ object AppSettings {
         lastfmSecret.value = secret(KEY_LASTFM_SECRET).ifBlank { BuildConfig.LASTFM_SECRET }
         discogsToken.value = secret(KEY_DISCOGS_TOKEN)
         fanartKey.value = secret(KEY_FANART_KEY)
+        syncServerToken.value = secret(KEY_SYNC_SERVER_TOKEN)
         artistLogoInPlayer.value = prefs.getBoolean(KEY_ARTIST_LOGO_IN_PLAYER, true)
         lastfmEndpoint.value = prefs.getString(KEY_LASTFM_ENDPOINT, "").orEmpty()
         lastfmScrobbleEnabled.value = prefs.getBoolean(KEY_LASTFM_SCROBBLE_ENABLED, false)
@@ -2172,6 +2176,11 @@ object AppSettings {
         putSecret(KEY_DISCOGS_TOKEN, value.trim())
     }
 
+    fun setSyncServerToken(value: String) {
+        syncServerToken.value = value.trim()
+        putSecret(KEY_SYNC_SERVER_TOKEN, value.trim())
+    }
+
     fun setFanartKey(value: String) {
         fanartKey.value = value.trim()
         putSecret(KEY_FANART_KEY, value.trim())
@@ -2832,6 +2841,7 @@ object AppSettings {
     private const val KEY_LASTFM_API_KEY = "lastfm_api_key"
     private const val KEY_DISCOGS_TOKEN = "discogs_token"
     private const val KEY_FANART_KEY = "fanart_key"
+    private const val KEY_SYNC_SERVER_TOKEN = "sync_server_token"
     private const val KEY_ARTIST_LOGO_IN_PLAYER = "artist_logo_in_player"
     private const val KEY_LASTFM_SECRET = "lastfm_secret"
     private const val KEY_LASTFM_ENDPOINT = "lastfm_endpoint"

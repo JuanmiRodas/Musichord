@@ -1214,7 +1214,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // other copy of the same recording brings it back. Only those YouTube still has
             // liked are asked of YouTube, 4 s apart.
             val linked = runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }
-                .getOrDefault(emptySet()) - same - twins - videoId
+                .getOrDefault(emptySet()).filterNot { UUID_LIKE.matches(it) }.toSet() - same - twins - videoId
             if (linked.isNotEmpty()) {
                 com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId — also the recording's other ids in song-links: ${linked.joinToString()}")
                 LikedMusicCache.markUnliked(linked)
@@ -5640,3 +5640,6 @@ private fun sameTrack(a: Song, b: Song): Boolean {
         val wb = words(b.title) + com.music.bitchord.data.sources.OwnFileMatcher.allKeys(b.title)
         return wa.any { it in wb }
     }
+
+/** BitChord Audio: a BITCHORD_ID (the recording's own reference in song-links), not a song's id. */
+private val UUID_LIKE = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

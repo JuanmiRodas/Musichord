@@ -117,6 +117,7 @@ object WebDavRepository {
         com.music.bitchord.data.library.LibraryCovers.init(context)
         com.music.bitchord.data.library.LikesImport.init(context)
         com.music.bitchord.data.library.BitChordLikes.init(context)
+        com.music.bitchord.data.library.SyncServer.init(context)
         com.music.bitchord.data.sources.JapaneseNames.init(context)
         com.music.bitchord.data.covers.CoverOverrides.init(context)
         com.music.bitchord.data.edits.MetadataEdits.init(context)

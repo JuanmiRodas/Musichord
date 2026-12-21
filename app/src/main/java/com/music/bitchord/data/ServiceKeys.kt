@@ -16,7 +16,7 @@ import java.util.concurrent.TimeUnit
  * the Mac library app asks (`Keys.test`), so both say the same about a key.
  */
 object ServiceKeys {
-    enum class Service { LASTFM, DISCOGS, FANART }
+    enum class Service { LASTFM, DISCOGS, FANART, SYNC_SERVER }
 
     sealed interface Check {
         data object Works : Check
@@ -47,6 +47,8 @@ object ServiceKeys {
             Service.LASTFM -> call("https://ws.audioscrobbler.com/2.0/?method=artist.getinfo&artist=Cher&api_key=${enc(k)}&format=json")
             Service.DISCOGS -> call("https://api.discogs.com/oauth/identity?token=${enc(k)}")
             Service.FANART -> call("https://webservice.fanart.tv/v3/music/cc197bad-dc9c-440d-a5b5-d52ba2e14234?api_key=${enc(k)}")
+            // BitChord Audio: the sync server checks the key itself (its address comes from pCloud).
+            Service.SYNC_SERVER -> com.music.bitchord.data.library.SyncServer.check(k)
         }
         if (code == -1) return@withContext Check.Offline(body)
         val bad = when (service) {

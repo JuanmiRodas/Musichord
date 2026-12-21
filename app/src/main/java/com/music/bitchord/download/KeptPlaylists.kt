@@ -110,11 +110,23 @@ object KeptPlaylists {
             owners.filterValues { k in it }.keys.filter { it !in ids }.forEach { disown(it, k) }
         }
         val newOwned = ArrayList<String>()
+        val ownedBefore = HashSet(owners.keys)
         val missing = songs.filter { s ->
             val id = s.videoId
             if (id.startsWith("content:") || id.startsWith("file:")) return@filter false
             pendingRemoval.remove(id)?.cancel()
-            val have = runCatching { Downloads.localCopyOf(id) }.getOrNull() != null
+            // BitChord Audio: also a download of the same song under another id (YouTube gave a
+            // liked song a new one) — logged, kept as this list's, not downloaded again.
+            val copy = runCatching { Downloads.localCopyOf(id) }.getOrNull()
+            val sameSong = if (copy == null) runCatching { Downloads.copyOfSameSong(s) }.getOrNull() else null
+            if (sameSong != null && reported.add(id)) {
+                TrackLog.d(TAG, "kept downloaded: '${s.title}' · ${s.artist} ($id) is the download of $sameSong under a new id — not downloaded again")
+                com.music.bitchord.data.library.LikeHistory.add(
+                    com.music.bitchord.data.library.LikeHistory.Op.LIKE, s,
+                    com.music.bitchord.data.library.LikeHistory.From.YOUTUBE, "new id $id for $sameSong",
+                )
+            }
+            val have = copy != null || sameSong != null
             val active = Downloads.active.value[id]
             val inFlight = active is DownloadState.Queued || active is DownloadState.Running
             // Owned only when downloaded for this list, never what you saved yourself.
@@ -145,8 +157,16 @@ object KeptPlaylists {
             return
         }
         TrackLog.d(TAG, "kept downloaded: ${missing.size} songs of '${title ?: k}' to download")
+        // BitChord Audio: why each — a new id in the list, or a download that was there and went.
+        missing.forEach { s ->
+            val why = if (s.videoId in ownedBefore) "already this list's: its download went missing or never finished" else "new to this list under this id"
+            TrackLog.d(TAG, "kept downloaded: '${s.title}' · ${s.artist} (${s.videoId}) — $why")
+        }
         Downloads.enqueueAll(ctx, missing, title)
     }
+
+    /** BitChord Audio: songs already reported as a download under a new id (once per run). */
+    private val reported = ConcurrentHashMap.newKeySet<String>()
 
     /** BitChord Audio: more new songs than this at once wait for the night. */
     private const val BULK = 10
