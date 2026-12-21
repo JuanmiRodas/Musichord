@@ -1,19 +1,11 @@
 name: BitChord Audio APK
 
-# Every push to main builds the phone app, signs it, and publishes it as a
-# GitHub release named v1.9.<run number>, which the in-app updater picks up.
+# Respaldo manual. El APK se compila y publica en el Mac de Juanmi
+# (~/BitChordBuild, LaunchAgent com.bitchord.build) a los pocos minutos de cada
+# push a main. Este workflow ya no corre en cada push: lánzalo a mano cuando el
+# Mac esté apagado con  gh workflow run audio.yml  (o desde la pestaña Actions).
+# Publica una release v1.9.N que el actualizador de la app recoge.
 on:
-  push:
-    branches: [main]
-    # BitChord Audio: the Mac app has its own workflow (mac.yml).
-    paths-ignore:
-      - 'macLibrary/**'
-      - '.github/workflows/mac.yml'
-      - 'macPlayer/**'
-      - '.github/workflows/mac-player.yml'
-      - 'LIBRARY_PLAN.md'
-      # BitChord Audio: the sync server (Oracle Cloud) updates itself from GitHub.
-      - 'server/**'
   workflow_dispatch:
 
 permissions:
@@ -48,6 +40,8 @@ jobs:
           v=$(( last + 1 > run ? last + 1 : run ))
           echo "Newest v1.9 tag: $last, run number: $run, building 1.9.$v"
           echo "AUDIO_BUILD_NUMBER=$v" >> "$GITHUB_ENV"
+          # Lanzado a mano no hay head_commit: las notas salen del propio commit.
+          git log -1 --format=%B > release-notes.txt
 
       - uses: actions/setup-java@v4
         with:
@@ -170,7 +164,7 @@ jobs:
           tag_name: v1.9.${{ env.AUDIO_BUILD_NUMBER }}
           name: BitChord Audio 1.9.${{ env.AUDIO_BUILD_NUMBER }}
           target_commitish: ${{ github.sha }}
-          body: ${{ github.event.head_commit.message }}
+          body_path: release-notes.txt
           files: |
             out/*.apk
             out/*.sha256
