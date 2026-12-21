@@ -157,6 +157,7 @@ object BitChordLikes {
      */
     internal fun applyOther(o: JSONObject, at: Long, source: String): Applied {
         LikeBook.other(o, at, source)
+        if (LikeBook.leads) return Applied.NOTHING // It decides, by the dates.
         var result = Applied.NOTHING
         // A like made there later than an un-like made here brings the song back here — every
         // id it names, and every id of its recording. Not a `via: "ytm"` line: that only

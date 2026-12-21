@@ -1,6 +1,7 @@
 package com.music.bitchord.data
 
 import android.content.Context
+import com.music.bitchord.data.library.LikeBook
 import com.music.bitchord.data.model.Song
 import java.io.File
 import kotlinx.coroutines.launch
@@ -94,7 +95,9 @@ object LikedMusicCache {
     fun walkDue(): Boolean {
         if (resyncDue) return true
         val at = placements?.getString(WALKED_KEY, null)?.toLongOrNull() ?: return true
-        return System.currentTimeMillis() - at > FULL_REFRESH_MS
+        // A copy of the likes kept here ([com.music.bitchord.data.library.LikeBook]): read each night,
+        // so what is done in YouTube Music's own app is known the next day.
+        return System.currentTimeMillis() - at > if (LikeBook.leads) 20 * 60 * 60_000L else FULL_REFRESH_MS
     }
 
     @Volatile private var walkJob: kotlinx.coroutines.Job? = null
@@ -108,29 +111,32 @@ object LikedMusicCache {
         if (!walkDue() || walkJob?.isActive == true) return
         walkJob = scope.launch {
             TrackLog.d("BitChord", "liked music: whole list to be walked tonight ($reason)")
-            NightShift.work("liked music list") {
-            val profile = lastProfile
-            val since = System.currentTimeMillis()
-            val first = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull() ?: return@work
-            val seen = HashSet<String>()
-            val all = ArrayList<Song>(4500)
-            first.songs.filterTo(all) { seen.add(it.videoId) }
-            val tokens = HashSet<String>()
-            var next = first.continuation
-            while (next != null && tokens.add(next)) {
-                kotlinx.coroutines.delay(3_000)
-                if (!NightShift.breathe()) return@work
-                val page = YtMusicRepository.moreSongs(next).getOrNull() ?: return@work
-                page.songs.filterTo(all) { seen.add(it.videoId) }
-                next = page.continuation
-            }
-            com.music.bitchord.data.library.LikeBook.youtubeListed(all, whole = true, since = since)
-            val kept = alive(all)
-            save(profile, kept)
-            walkedWhole()
-            TrackLog.d("BitChord", "liked music: whole list walked at night — ${kept.size} songs saved (${all.size - kept.size} un-liked here left out)")
-            }
+            NightShift.work("liked music list") { walk { kotlinx.coroutines.delay(3_000); NightShift.breathe() } }
         }
+    }
+
+    /** All of it, a page at a time, while [goOn] (asked before each) says so. True when read to its end. */
+    suspend fun walk(goOn: suspend () -> Boolean): Boolean {
+        val profile = lastProfile
+        val since = System.currentTimeMillis()
+        val first = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull() ?: return false
+        val seen = HashSet<String>()
+        val all = ArrayList<Song>(4500)
+        first.songs.filterTo(all) { seen.add(it.videoId) }
+        val tokens = HashSet<String>()
+        var next = first.continuation
+        while (next != null && tokens.add(next)) {
+            if (!goOn()) return false
+            val page = YtMusicRepository.moreSongs(next).getOrNull() ?: return false
+            page.songs.filterTo(all) { seen.add(it.videoId) }
+            next = page.continuation
+        }
+        LikeBook.youtubeListed(all, whole = true, since = since)
+        val kept = alive(all)
+        save(profile, kept)
+        walkedWhole()
+        TrackLog.d("BitChord", "liked music: whole list walked — ${kept.size} songs saved (${all.size - kept.size} un-liked here left out)")
+        return true
     }
 
     // ── BitChord Audio: un-likes that stay un-liked ──────────────────────
@@ -199,7 +205,7 @@ object LikedMusicCache {
      * BitChord Audio: when [id] was un-liked here (Long.MAX_VALUE for a «sustituir»/«quitar» of
      * the reviewer and for un-likes from before times were kept), or null when it isn't.
      */
-    fun unlikedAt(id: String): Long? = unliked?.getLong(id, 0L)?.takeIf { it > 0L && unliked?.contains(id) == true }
+    fun unlikedAt(id: String): Long? = LikeBook.unliked?.let { return it[id] } ?: unliked?.getLong(id, 0L)?.takeIf { it > 0L && unliked?.contains(id) == true }
 
     /**
      * BitChord Audio: a like made at [at] somewhere else (BitChord Likes, a reviewer's import
@@ -245,7 +251,13 @@ object LikedMusicCache {
         }
     }
 
-    private fun dropFromSaved(ids: Set<String>) {
+    /** BitChord Audio: [songs] liked elsewhere, on top until YouTube lists them itself. */
+    fun add(songs: List<Song>) {
+        if (songs.isEmpty() || _likedSongs.value.isEmpty()) return
+        save(lastProfile, songs + _likedSongs.value)
+    }
+
+    internal fun dropFromSaved(ids: Set<String>) {
         if (ids.isEmpty()) return
         val cur = _likedSongs.value
         if (cur.any { it.videoId in ids }) {
@@ -273,7 +285,7 @@ object LikedMusicCache {
     }
 
     /** BitChord Audio: un-liked here and not liked again since — for good (see [markUnliked]). */
-    fun isUnliked(id: String): Boolean = unliked?.contains(id) == true
+    fun isUnliked(id: String): Boolean = LikeBook.unliked?.containsKey(id) ?: (unliked?.contains(id) == true)
 
     /**
      * BitChord Audio: un-liked here at some point and not liked again since — kept until a
@@ -281,7 +293,7 @@ object LikedMusicCache {
      * heart of a Liked Music queue song goes by: a list saved before the un-like still holds
      * the song, and showed it liked again.
      */
-    fun wasUnliked(id: String): Boolean = unliked?.contains(id) == true
+    fun wasUnliked(id: String): Boolean = isUnliked(id)
 
     /**
      * [songs] — a list YouTube itself just returned — without the ones un-liked here; those
@@ -289,15 +301,15 @@ object LikedMusicCache {
      * taken as a like made elsewhere: that is what brought un-liked songs back.
      */
     fun alive(songs: List<Song>): List<Song> {
-        if (unliked?.all.isNullOrEmpty()) return songs
+        if (LikeBook.unliked?.isEmpty() ?: unliked?.all.isNullOrEmpty()) return songs
         val (gone, kept) = songs.partition { isUnliked(it.videoId) }
-        if (gone.isNotEmpty()) { onStillLiked?.invoke(gone); unlikeAgain(gone) }
+        if (gone.isNotEmpty()) { onStillLiked?.invoke(gone); if (!LikeBook.leads) unlikeAgain(gone) }
         return kept
     }
 
     /** BitChord Audio: [songs] without any song un-liked here and not liked again since. */
     fun starred(songs: List<Song>): List<Song> {
-        if (unliked?.all.isNullOrEmpty()) return songs
+        if (LikeBook.unliked?.isEmpty() ?: unliked?.all.isNullOrEmpty()) return songs
         return songs.filterNot { wasUnliked(it.videoId) }
     }
 
@@ -453,7 +465,7 @@ object LikedMusicCache {
      * after it is kept as it was.
      */
     fun merge(fresh0: List<Song>, saved: List<Song>): List<Song>? {
-        com.music.bitchord.data.library.LikeBook.youtubeListed(fresh0, whole = false)
+        LikeBook.youtubeListed(fresh0, whole = false)
         val fresh = alive(fresh0)
         if (fresh.isEmpty()) return null
         val savedIndex = HashMap<String, Int>(saved.size * 2)

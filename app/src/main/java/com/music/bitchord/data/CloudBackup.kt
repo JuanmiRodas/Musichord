@@ -146,7 +146,9 @@ object CloudBackup {
             }
             if (localPairs.any { it !in remotePairs }) soon(name)
         }
-        for (name in MERGED) {
+        // Once the one list of likes leads, an old copy has nothing to add to it.
+        val merge = !com.music.bitchord.data.library.LikeBook.leads
+        if (merge) for (name in MERGED) {
             // Added from pCloud: what another phone (or an old install) liked or un-liked.
             // BitChord Audio: for each song the latest of the two wins — a like here and an
             // un-like there (or the reverse) by their times; marks without a time count as 0.
@@ -201,7 +203,7 @@ object CloudBackup {
             soon(name)
         }
         // BitChord Audio: Liked Music's un-likes and likes-again, merged the same way.
-        run {
+        if (merge) run {
             suspend fun times(name: String): Map<String, Long>? {
                 val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull() ?: return null
                 val o = runCatching { JSONObject(text) }.getOrNull() ?: return null

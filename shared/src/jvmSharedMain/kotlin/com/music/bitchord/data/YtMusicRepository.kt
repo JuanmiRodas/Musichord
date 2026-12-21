@@ -1012,7 +1012,10 @@ object YtMusicRepository {
     }
 
     suspend fun rate(videoId: String, status: LikeStatus): Result<Unit> =
-        call("rate:$videoId") { Innertube.rate(videoId, status) }
+        call("rate:$videoId") { Innertube.rate(videoId, status) }.onSuccess { onRated?.invoke(videoId, status) }
+
+    /** BitChord Audio: told of every rating YouTube took. */
+    @Volatile var onRated: ((String, LikeStatus) -> Unit)? = null
 
     /** Adds or removes a track from the library; [token] says which. */
     suspend fun setLibraryStatus(token: String): Result<Unit> =

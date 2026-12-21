@@ -59,7 +59,7 @@ object LikeLinker {
                 } else if (YtMusicRepository.rate(yt.videoId, LikeStatus.LIKE).isSuccess) {
                     LocalLikes.link(song, yt)
                     com.music.bitchord.data.library.LikeBook.move(song.videoId, yt)
-                    LocalLikes.setLocal(song, false)
+                    LocalLikes.setLocal(song, false, share = false)
                     linked++
                 } else {
                     break // not signed in, or YouTube refusing: next time

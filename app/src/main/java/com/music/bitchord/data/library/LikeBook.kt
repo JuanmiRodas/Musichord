@@ -1,81 +1,279 @@
 package com.music.bitchord.data.library
 
 import android.content.Context
+import com.music.bitchord.data.LikeState
 import com.music.bitchord.data.LikedMusicCache
 import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.NightShift
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.NotSame
 import com.music.bitchord.data.sources.OwnFileMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 
 /**
- * BitChord Audio: the one list of likes ([LikeLedger]) kept up to date with everything that
- * likes or un-likes here: a tap, another device, the reviewer's import, YouTube Music.
+ * BitChord Audio: the one list of likes ([LikeLedger]), fed by everything that likes or un-likes:
+ * a tap, another device, the reviewer's import, YouTube Music.
  *
- * FOR NOW IT ONLY WATCHES. Nothing in the app reads it: the likes shown, and what YouTube,
- * pCloud and the server are told, come from where they always did ([LikedMusicCache],
- * [LocalLikes], [BitChordLikes]). Each night the two are compared and the differences named in
- * the log ("like book: …"); once they agree it takes over. The likes there were are copied into
- * it once ([begin]); none of the earlier data is touched.
+ * It leads: what it says goes to the rest, never the other way round.
+ * - The lists the app shows ([LikedMusicCache], [LocalLikes]) are put right from it ([settle]).
+ * - YouTube Music is told what it lacks, and told again until it takes it ([tellYouTube]).
+ * - The sync server keeps all of it, an entry per song (document "likes").
+ * - Each change made here goes to the Mac as before ([BitChordLikes]: pCloud and the server).
+ *
+ * The likes there were are copied once ([begin]); their stores stay where they were and go on
+ * being written, so [LEADS] false is the way back.
  */
 object LikeBook {
     private const val TAG = "BitChord"
-    private const val FILE = "like_book.jsonl"
+    private const val FILE = "like_book_2.jsonl"
+    private const val PREFS = "bitchord_like_book"
+    private const val PROFILE = "profile"
+    private const val DOC = "likes"
     private const val PHONE = "phone"
+    private const val LEADS = true
+    private const val YOUTUBE = "youtube"
+    private const val IMPORT = "import"
 
     // One at a time and in order: what is done here is written as it was done.
     private val line = Dispatchers.IO.limitedParallelism(1)
     private val scope = CoroutineScope(SupervisorJob() + line)
+    private val outside = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var book: LikeLedger? = null
+    @Volatile private var prefs: android.content.SharedPreferences? = null
+
+    /** Whether the app goes by this list: once the likes are in it, and for the YouTube profile they are of. */
+    val leads: Boolean get() = LEADS && book != null && unlikedIds != null && mine()
+
+    /** Every id un-liked here (or kept off YouTube) and since when; null while it doesn't lead. */
+    val unliked: Map<String, Long>? get() = if (leads) unlikedIds else null
+    @Volatile private var unlikedIds: Map<String, Long>? = null
+
+    private fun mine(): Boolean {
+        val now = LikedMusicCache.lastProfile ?: return true // Not read yet.
+        return now == (prefs?.getString(PROFILE, null) ?: return true)
+    }
 
     fun init(context: Context) {
         val file = File(context.filesDir, FILE)
+        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        File(context.filesDir, "like_book.jsonl").delete() // The first version's, which only watched.
         fun open() = LikeLedger(file, ::separate, ::sameSong)
+        YtMusicRepository.onRated = { id, status -> later(settle = false) { it.youtubeTold(id, status == LikeStatus.LIKE) } }
         scope.launch {
             if (!file.isFile) return@launch
             runCatching { open() }.onSuccess {
-                book = it
+                started(it)
                 if (it.unreadable > 0) TrackLog.w(TAG, "like book: ${it.unreadable} line(s) cut short left out")
             }.onFailure { TrackLog.w(TAG, "like book: not read: ${it.message}") }
         }
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        outside.launch {
             // The library's links and the likes read from disk, and the start left in peace.
-            delay(120_000)
+            delay(60_000)
             LikedMusicCache.likedSongs.first { it.isNotEmpty() }
             withContext(line) {
                 if (book == null && !file.isFile) runCatching {
                     val b = open()
                     begin(b)
                     // Without it on disk it isn't used: tried again on the next start.
-                    if (file.isFile) book = b
+                    if (file.isFile) started(b)
                 }.onFailure { TrackLog.w(TAG, "like book: the likes not copied: ${it.message}") }
             }
+            val b = book ?: return@launch
+            CloudDocs.register(DOC, object : CloudDocs.Store {
+                override val dated get() = true
+                override fun snapshot() = b.document()
+                override fun apply(changes: Map<String, String?>) {
+                    b.takeDocument(changes.values.filterNotNull())
+                    after(b)
+                }
+            })
+            // What YouTube has, read once in full now: until then it isn't known what it lacks.
+            while (b.walkedAt == 0L) {
+                val read = mine() && AppSettings.meteredConnection.value == false &&
+                    runCatching { LikedMusicCache.walk { delay(3_000); true } }.getOrDefault(false)
+                delay(20_000)
+                // Read whole and still not believed: too much was missing. Not asked again at once.
+                if (b.walkedAt == 0L) delay(if (read) 12 * 60 * 60_000L else 30 * 60_000L)
+            }
+        }
+        // Connected again: what YouTube wasn't told.
+        outside.launch { AppSettings.meteredConnection.collect { if (it != null) tellSoon(10_000) } }
+        outside.launch {
+            delay(180_000)
             while (true) {
-                NightShift.work("likes compared", quiet = true) { onBook { compare(it) } }
-                delay(20 * 60 * 60_000L)
+                LikedMusicCache.walkAtNight("a copy of your likes")
+                NightShift.work("likes compared", quiet = true) {
+                    book?.let { b -> withContext(line) { runCatching { compare(b) } } }
+                    tellYouTube(all = true)
+                }
+                delay(60 * 60_000L)
             }
         }
     }
 
-    private suspend fun onBook(block: (LikeLedger) -> Unit) {
-        val b = book ?: return
-        withContext(line) {
-            runCatching { block(b) }.onFailure { TrackLog.w(TAG, "like book: ${it.message}") }
+    private fun started(b: LikeLedger) {
+        book = b
+        after(b)
+    }
+
+    private fun later(settle: Boolean = true, block: (LikeLedger) -> Unit) {
+        if (!mine()) return
+        scope.launch {
+            val b = book ?: return@launch
+            runCatching { block(b); if (settle) after(b) }.onFailure { TrackLog.w(TAG, "like book: ${it.message}") }
         }
     }
 
-    private fun later(block: (LikeLedger) -> Unit) {
-        scope.launch { book?.let { b -> runCatching { block(b) }.onFailure { TrackLog.w(TAG, "like book: ${it.message}") } } }
+    // ── What follows a change ──────────────────────────────────────────────
+
+    private var settling: Job? = null
+    private var telling: Job? = null
+
+    /** The app's lists, YouTube and the server follow; several changes together. */
+    @Synchronized
+    private fun after(b: LikeLedger) {
+        val gone = HashMap<String, Long>()
+        for (e in b.all()) if (!e.liked) e.ids.forEach { gone[it] = e.at } else e.off.forEach { gone[it] = Long.MAX_VALUE }
+        unlikedIds = gone
+        if (!LEADS) return
+        settling?.cancel()
+        settling = scope.launch {
+            delay(1_500)
+            if (leads) runCatching { settle(b) }.onFailure { TrackLog.w(TAG, "like book: not settled: ${it.message}") }
+        }
+        CloudDocs.changed(DOC)
+        tellSoon(15_000)
+    }
+
+    @Synchronized
+    private fun tellSoon(ms: Long) {
+        telling?.cancel()
+        telling = outside.launch { delay(ms); tellYouTube(all = false) }
+    }
+
+    /** The lists the app shows, as the book has them. */
+    private fun settle(b: LikeLedger) {
+        val listed = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
+        if (listed.isEmpty()) return // Not read yet, or signed out.
+        val local = LocalLikes.liked.value
+        val add = ArrayList<Song>()
+        val drop = HashSet<String>()
+        val take = HashSet<String>()
+        var here = 0
+        for (id in listed.keys + local.keys) if (b.entryOf(id) == null) {
+            // Liked some way that didn't say so: kept, never lost.
+            val s = listed[id] ?: local.getValue(id)
+            b.change(true, maxOf(LikedMusicCache.likedTime(id), LocalLikes.likedTime(id)), "app", idsOf(id, s), infoOf(s))
+        }
+        for (e in b.all()) {
+            val l = e.ids.filter(listed::containsKey)
+            val m = e.ids.filter(local::containsKey)
+            if (!e.liked) { drop += l; take += m; continue }
+            drop += l.filter { it in e.off }
+            val stays = l.filter { it !in e.off }
+            when {
+                stays.isNotEmpty() -> m.forEach { id ->
+                    // One row for the song: YouTube's, which your file plays for.
+                    LocalLikes.link(local.getValue(id), listed.getValue(stays.first()))
+                    take += id
+                }
+                m.size > 1 -> take += m.sortedByDescending { LocalLikes.rank(local.getValue(it)) }.drop(1)
+                m.isEmpty() -> {
+                    val id = e.on.lastOrNull { LocalLikes.isYouTubeId(it) && it !in e.off } ?: e.on.firstOrNull() ?: continue
+                    val song = LocalLikes.songFor(id) ?: songOf(id, e.info)
+                    if (song.title.isBlank()) continue
+                    if (LocalLikes.isYouTubeId(id)) add += song else { LocalLikes.put(song, e.at); here++ }
+                    if (id in LikeState.overrides.value) LikeState.set(id, LikeStatus.LIKE)
+                }
+            }
+        }
+        val unliked = (drop + take).count { !b.isLiked(it) }
+        if (unliked > MOST_TAKEN) {
+            TrackLog.w(TAG, "like book: $unliked songs to take out of your likes at once; left as they are")
+            return
+        }
+        for (id in drop + take) if (b.isLiked(id).not() && LikeState.overrides.value[id] == LikeStatus.LIKE) LikeState.set(id, LikeStatus.INDIFFERENT)
+        LocalLikes.take(take)
+        LikedMusicCache.dropFromSaved(drop)
+        LikedMusicCache.add(add)
+        if (add.size + here + drop.size + take.size > 0) TrackLog.d(
+            TAG,
+            "like book: lists put right — ${add.size} added to Liked Music, $here of your files; ${drop.size} and ${take.size} taken out" +
+                (add.map { it.title } + (drop + take).mapNotNull { (listed[it] ?: local[it])?.title }).take(SHOWN).joinToString(prefix = ": ") { "'$it'" },
+        )
+    }
+
+    private const val MOST_TAKEN = 150
+
+    private val tellLock = Mutex()
+    /** Songs YouTube refused, left alone for a day. */
+    private val refused = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    /**
+     * YouTube Music told what it lacks. What you just did goes at once; many together (the
+     * likes that were only here, the first time) wait for the night and Wi-Fi ([all]).
+     */
+    private suspend fun tellYouTube(all: Boolean) = tellLock.withLock {
+        val b = book ?: return@withLock
+        if (!leads || AppSettings.meteredConnection.value == null) return@withLock
+        val now = System.currentTimeMillis()
+        val waiting = b.forYouTube(LocalLikes::isYouTubeId).filter { (id, _) -> now - (refused[id] ?: 0L) > 24 * 60 * 60_000L }
+        // Un-likes in bulk from the copy of the old likes would be a mistake of it, not yours.
+        val old = waiting.filter { (id, like) -> !like && b.entryOf(id)?.by == LikeLedger.BEFORE }
+        if (old.size > LikeLedger.MOST_AT_ONCE) TrackLog.w(TAG, "like book: ${old.size} old un-likes YouTube still lists; not touched")
+        val todo = if (old.size > LikeLedger.MOST_AT_ONCE) waiting - old.keys else waiting
+        if (todo.isEmpty()) return@withLock
+        if (!all && todo.size > AT_ONCE) {
+            TrackLog.d(TAG, "like book: ${todo.size} songs to tell YouTube Music about, tonight")
+            return@withLock
+        }
+        var likes = 0; var unlikes = 0; var inARow = 0
+        val failed = ArrayList<String>()
+        for ((id, like) in todo) {
+            if (all && (AppSettings.meteredConnection.value != false || !NightShift.breathe())) break
+            // Changed its mind meanwhile.
+            if (b.isLiked(id) != like && id !in b.entryOf(id)?.off.orEmpty()) continue
+            if (YtMusicRepository.rate(id, if (like) LikeStatus.LIKE else LikeStatus.INDIFFERENT).isSuccess) {
+                b.youtubeTold(id, like)
+                if (like) likes++ else unlikes++
+                inARow = 0
+            } else {
+                failed += id
+                // One song it won't take, or YouTube not answering at all.
+                if (++inARow >= 3) break
+                delay(2_000)
+                if (AppSettings.meteredConnection.value == null) break
+            }
+            delay(YT_PAUSE_MS)
+        }
+        // YouTube was answering: those songs are what it won't take.
+        if (likes + unlikes > 0) failed.forEach { refused[it] = now }
+        TrackLog.d(TAG, "like book: YouTube Music told of $likes likes and $unlikes un-likes" + if (failed.isNotEmpty()) "; ${failed.size} not taken, tried again later" else "")
+        if (failed.isNotEmpty() && !all) tellSoon(30 * 60_000L)
+    }
+
+    private const val AT_ONCE = 10
+    private const val YT_PAUSE_MS = 4_000L
+
+    /** A change made here, told to the Mac. */
+    private fun share(e: LikeLedger.Entry?, id: String, song: Song?) {
+        if (e == null || !leads) return
+        BitChordLikes.record(song?.takeIf { it.title.isNotBlank() } ?: songOf(id, e.info), e.liked)
     }
 
     // ── What happens to a like ─────────────────────────────────────────────
@@ -83,27 +281,40 @@ object LikeBook {
     /** Liked or un-liked by you on this phone — whether or not YouTube can be told now. */
     fun tap(id: String, song: Song?, like: Boolean) {
         val at = System.currentTimeMillis()
-        later { it.change(like, at, PHONE, idsOf(id, song), infoOf(song), LibraryLinks.referenceOf(id)) }
+        later { b ->
+            val was = b.isLiked(id)
+            val e = b.change(like, at, PHONE, idsOf(id, song), infoOf(song), LibraryLinks.referenceOf(id))
+            if (was != like) share(e, id, song)
+        }
     }
 
     /** Only this copy un-liked: a duplicate cleaned. */
     fun dropCopy(id: String) {
         val at = System.currentTimeMillis()
-        later { it.drop(id, at, PHONE) }
+        later { b -> share(b.drop(id, at, PHONE), id, null) }
     }
 
     /** The like of [from] is held by [to] now; [refused]: [from] must not stay liked on YouTube. */
     fun move(from: String, to: Song, refused: Boolean = false) = later { it.move(from, to.videoId, infoOf(to), refused) }
 
+    /** [id] was replaced by another version and is put back: it may be liked again. */
+    suspend fun allow(id: String) = withContext(line) { book?.let { it.allow(id); after(it) } }
+
+    /** [a] and [b] are the same recording. */
     fun link(a: String, b: String) = later { it.link(a, b) }
 
     /** A like of the reviewer's import, dated [at] (0: not dated — it never undoes an un-like). */
-    fun imported(song: Song, at: Long) = later { it.change(true, at, "import", idsOf(song.videoId, song), infoOf(song), LibraryLinks.referenceOf(song.videoId)) }
+    fun imported(song: Song, at: Long) = later { b ->
+        val was = b.isLiked(song.videoId)
+        val e = b.change(true, at, IMPORT, idsOf(song.videoId, song), infoOf(song), LibraryLinks.referenceOf(song.videoId))
+        // As before: only what lives on the phone; the Mac likes the others on YouTube itself.
+        if (!was && !LocalLikes.isYouTubeId(song.videoId)) share(e, song.videoId, song)
+    }
 
     /** The reviewer took [song] away, or put your file in its place: that version only. */
     fun importedAway(song: Song) {
         val at = System.currentTimeMillis()
-        later { it.drop(song.videoId, at, "import", infoOf(song)) }
+        later { it.drop(song.videoId, at, IMPORT, infoOf(song)) }
     }
 
     /** A change made on another device (see [BitChordLikes.applyOther]). */
@@ -119,13 +330,20 @@ object LikeBook {
         later { b ->
             if (path.isNotBlank()) LibraryLinks.fileIdOf(path)?.let(ids::add)
             ids += named.filter { it.isNotBlank() && !UUID.matches(it) }
-            ids.firstOrNull()?.let { main -> b.change(like, at, source.removeSuffix(".jsonl"), ids + idsOf(main, null), info, LibraryLinks.referenceOf(main)) }
+            ids.firstOrNull()?.let { main ->
+                val was = b.isLiked(main)
+                val e = b.change(like, at, source.removeSuffix(".jsonl"), ids + idsOf(main, null), info, LibraryLinks.referenceOf(main))
+                if (e != null && was != like) LikeHistory.add(
+                    if (like) LikeHistory.Op.LIKE else LikeHistory.Op.UNLIKE, e.info.title, e.info.artist, LikeHistory.From.of(o.optString("via"), source),
+                )
+            }
         }
     }
 
     /** What YouTube Music lists as liked, just read; [whole]: all of it, asked for at [since]. */
     fun youtubeListed(songs: List<Song>, whole: Boolean, since: Long = System.currentTimeMillis()) = later { b ->
-        val r = b.youtubeListed(songs.filter { LocalLikes.isYouTubeId(it.videoId) }.map { it.videoId to infoOf(it) }, whole, since)
+        val r = b.youtubeListed(songs.filter { LocalLikes.isYouTubeId(it.videoId) }.map { it.videoId to infoOf(it) }, whole, since, YOUTUBE)
+        r.unlikes.forEach { LikeHistory.add(LikeHistory.Op.UNLIKE, it.info.title, it.info.artist, LikeHistory.From.YOUTUBE) }
         if (r.likes.isNotEmpty()) TrackLog.d(TAG, "like book: ${r.likes.size} liked on YouTube Music: ${named(r.likes)}")
         if (r.unlikes.isNotEmpty()) TrackLog.d(TAG, "like book: ${r.unlikes.size} no longer liked on YouTube Music: ${named(r.unlikes)}")
         if (r.held.isNotEmpty()) TrackLog.w(TAG, "like book: ${r.held.size} missing from YouTube Music's list at once; none taken as un-liked")
@@ -135,11 +353,12 @@ object LikeBook {
 
     private fun begin(b: LikeLedger) {
         val start = System.currentTimeMillis()
+        LikedMusicCache.lastProfile?.let { prefs?.edit()?.putString(PROFILE, it)?.apply() }
         val local = LocalLikes.liked.value
         val songs = (LikedMusicCache.starred(LikedMusicCache.likedSongs.value) + local.values).distinctBy { it.videoId }
         val liked = songs.map { s ->
             val at = if (s.videoId in local) LocalLikes.likedTime(s.videoId) else LikedMusicCache.likedTime(s.videoId)
-            LikeLedger.Seed(idsOf(s.videoId, s), at, infoOf(s), LibraryLinks.referenceOf(s.videoId))
+            LikeLedger.Seed(idsOf(s.videoId, s), at, infoOf(s), LibraryLinks.referenceOf(s.videoId), listed = s.videoId !in local)
         }
         val here = songs.mapTo(HashSet()) { it.videoId }
         val unliked = (LikedMusicCache.unlikes().toList() + LocalLikes.unlikes().toList())
@@ -161,7 +380,7 @@ object LikeBook {
 
     private fun compare(b: LikeLedger) {
         val app = LinkedHashSet<String>()
-        LikedMusicCache.starred(LikedMusicCache.likedSongs.value).mapTo(app) { it.videoId }
+        LikedMusicCache.likedSongs.value.mapTo(app) { it.videoId }
         app += LocalLikes.liked.value.keys
         if (app.isEmpty()) return
         val all = b.all()
@@ -202,7 +421,7 @@ object LikeBook {
     )
 
     private fun songOf(id: String, i: LikeLedger.Info) = Song(
-        videoId = id, title = i.title, artist = i.artist, thumbnailUrl = null, albumName = i.album,
+        videoId = id, title = i.title, artist = i.artist, thumbnailUrl = i.thumb, albumName = i.album,
         durationText = i.seconds?.let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" },
     )
 

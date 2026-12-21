@@ -105,6 +105,15 @@ class LikeLedger(
         return entryOf(main).takeIf { wins }
     }
 
+    /** Several changes written as one. */
+    @Synchronized
+    fun together(block: () -> Unit) {
+        holding = true
+        try { block() } finally { holding = false; write() }
+    }
+
+    private var holding = false
+
     /** [a] and [b] are the same recording. */
     @Synchronized
     fun link(a: String, b: String) {
@@ -126,6 +135,14 @@ class LikeLedger(
             off = (if (refused) e.off + from else e.off) - to,
             info = e.info.or(info),
         ))
+        write()
+    }
+
+    /** [id] may be liked again (a version put back). */
+    @Synchronized
+    fun allow(id: String) {
+        val e = entryOf(id) ?: return
+        put(e.copy(off = e.off - id))
         write()
     }
 
@@ -193,16 +210,15 @@ class LikeLedger(
     }
 
     /**
-     * What YouTube still has to be told: id → liked or not. Nothing until its whole list was
-     * read once (what it already has isn't known before).
+     * What YouTube still has to be told: id → liked or not. The likes from before, only once its
+     * whole list was read (what it already has isn't known until then).
      */
     @Synchronized
     fun forYouTube(isYouTube: (String) -> Boolean): Map<String, Boolean> {
-        if (walkedAt == 0L) return emptyMap()
         val out = LinkedHashMap<String, Boolean>()
         for (e in entries.values) {
             for (id in e.seen) if (!e.liked || id in e.off) out[id] = false
-            if (e.liked && e.seen.none { it !in e.off }) {
+            if (e.liked && (walkedAt > 0L || e.by != BEFORE) && e.seen.none { it !in e.off }) {
                 (e.on.lastOrNull { isYouTube(it) && it !in e.off } ?: e.ids.lastOrNull { isYouTube(it) && it !in e.off })?.let { out[it] = true }
             }
         }
@@ -219,7 +235,8 @@ class LikeLedger(
 
     // ── The likes there were before ────────────────────────────────────────
 
-    class Seed(val ids: List<String>, val at: Long, val info: Info, val key: String? = null)
+    /** [listed]: it comes from YouTube's list as last read. */
+    class Seed(val ids: List<String>, val at: Long, val info: Info, val key: String? = null, val listed: Boolean = false)
 
     /**
      * The likes kept until now, written in one go. [liked] is liked whatever its dates say; an
@@ -230,7 +247,7 @@ class LikeLedger(
         for (s in liked) {
             val id = s.ids.firstOrNull() ?: continue
             val e = gather(s.ids, s.info, s.key, byName = false)
-            put(e.copy(liked = true, on = e.on + id, at = maxOf(e.at, s.at), by = BEFORE))
+            put(e.copy(liked = true, on = e.on + id, seen = if (s.listed) e.seen + id else e.seen, at = maxOf(e.at, s.at), by = BEFORE))
         }
         for (s in unliked) {
             val id = s.ids.firstOrNull() ?: continue
@@ -245,6 +262,36 @@ class LikeLedger(
             }
         }
         rewrite()
+    }
+
+    // ── As a document on the sync server ───────────────────────────────────
+
+    /** Every entry as text, for another device: all but what only this one knows (YouTube's list). */
+    @Synchronized
+    fun document(): Map<String, String> = entries.values.associate { e ->
+        // In one order, so two devices that know the same say the same.
+        e.key to json(e.copy(ids = e.ids.toSortedSet(), on = e.on.toSortedSet(), off = e.off.toSortedSet(), seen = emptySet())).toString()
+    }
+
+    /** Entries from another device's [document]: each by its date, whatever the order. */
+    @Synchronized
+    fun takeDocument(values: Collection<String>) = together {
+        for (v in values) {
+            val e = runCatching { read(Json.parseToJsonElement(v) as JsonObject) }.getOrNull() ?: continue
+            val main = e.on.firstOrNull() ?: e.ids.firstOrNull() ?: continue
+            val won = change(e.liked, e.at, e.by, listOf(main) + (e.ids - main), e.info, e.key)
+            val now = entryOf(main) ?: continue
+            // The same change, or a later one: its copies too.
+            if (won != null || (now.at == e.at && now.liked == e.liked)) {
+                val mine = { id: String -> index[id] == now.key }
+                put(now.copy(
+                    // One of the two, the same one on every device.
+                    info = maxOf(now.info, e.info, compareBy { it.toString() }),
+                    on = if (e.liked) now.on + e.on.filter(mine) else now.on,
+                    off = now.off + e.off.filter(mine) - (if (e.liked) e.on else emptySet()),
+                ))
+            }
+        }
     }
 
     // ── Entries ────────────────────────────────────────────────────────────
@@ -338,7 +385,7 @@ class LikeLedger(
 
     /** Everything changed since the last line, as one line: a change is kept whole or not at all. */
     private fun write() {
-        if (changed.isEmpty() && !metaChanged) return
+        if (holding || (changed.isEmpty() && !metaChanged)) return
         val f = file
         if (f == null) { changed.clear(); metaChanged = false; return }
         if (mustRewrite || lines > entries.size + 2_000) { rewrite(); return }

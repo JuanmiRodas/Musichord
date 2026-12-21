@@ -4422,7 +4422,8 @@ class PlaybackService : MediaLibraryService() {
         favoriteActionJob = scope.launch {
             YtMusicRepository.rate(videoId, target)
                 .onFailure {
-                    LikeState.set(videoId, previous)
+                    // BitChord Audio: kept here all the same; YouTube is told when it can be.
+                    if (!com.music.bitchord.data.library.LikeBook.leads) LikeState.set(videoId, previous)
                     refreshCustomLayouts()
                     TrackLog.w("BitChord", "notification favorite failed: ${it.message}", about = videoId)
                 }

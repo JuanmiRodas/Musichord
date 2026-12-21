@@ -440,7 +440,7 @@ object LocalLikes {
         (LikedMusicCache.likedSongs.value + _liked.value.values).firstOrNull { it.videoId != song.videoId && sameSong(song, it) }
 
     /** Which of two copies keeps the like: the one on the phone, then the one with a cover and a length. */
-    private fun rank(s: Song): Int =
+    fun rank(s: Song): Int =
         (if (com.music.bitchord.download.Downloads.localCopyOf(s.videoId) != null) 8 else 0) +
             (if (isYouTubeId(s.videoId)) 4 else 0) +
             (if (!s.thumbnailUrl.isNullOrBlank()) 2 else 0) +
@@ -481,7 +481,7 @@ object LocalLikes {
             com.music.bitchord.data.library.LikeBook.move(loser.videoId, if (loser === s) twin else s)
             TrackLog.d("BitChord", "likes: '${loser.title}' liked twice — kept '${(if (loser === s) twin else s).title}', removed the other copy")
         }
-        gone.forEach { id -> _liked.value[id]?.let { setLocal(it, false) } }
+        gone.forEach { id -> _liked.value[id]?.let { setLocal(it, false, share = false) } }
         if (gone.isNotEmpty()) TrackLog.d("BitChord", "likes: ${gone.size} duplicate like(s) removed")
     }
 
@@ -661,7 +661,24 @@ object LocalLikes {
     internal fun fileNamed(s: Song): Boolean =
         s.artist.isBlank() || TRACK_NO.matches(s.artist.trim()) || FILE_TITLE.containsMatchIn(s.title)
 
-    fun setLocal(song: Song, like: Boolean) {
+    /** BitChord Audio: as the one list of likes has it ([com.music.bitchord.data.library.LikeBook]); nobody else is told. */
+    fun put(song: Song, at: Long) {
+        val anchor = LikedMusicCache.likedSongs.value.firstOrNull { it.videoId != song.videoId }?.videoId ?: TOP
+        anchors[song.videoId] = anchor
+        _liked.value = _liked.value + (song.videoId to song)
+        prefs?.edit()?.putString(LIKED + song.videoId, songJson(song, anchor, at))?.remove(GONE + song.videoId)?.apply()
+        CloudBackup.soon(PREFS)
+    }
+
+    fun take(ids: Collection<String>) {
+        if (ids.isEmpty()) return
+        _liked.value = _liked.value - ids.toSet()
+        prefs?.edit()?.apply { ids.forEach { remove(LIKED + it); putLong(GONE + it, System.currentTimeMillis()) } }?.apply()
+        CloudBackup.soon(PREFS)
+    }
+
+    /** [share]: false when the song goes on being liked in another copy — the others aren't told it was un-liked. */
+    fun setLocal(song: Song, like: Boolean, share: Boolean = true) {
         val id = song.videoId
         if (like) {
             // Another copy of this song is liked already (a whole folder liked, with two files
@@ -684,7 +701,8 @@ object LocalLikes {
         // BitChord Audio: these likes live nowhere else — to pCloud right away.
         CloudBackup.soon(PREFS)
         // BitChord Audio: and into BitChord Likes, shared with the Mac.
-        com.music.bitchord.data.library.BitChordLikes.record(song, like)
+        // (Once the one list leads, it tells them: [com.music.bitchord.data.library.LikeBook].)
+        if (share && !com.music.bitchord.data.library.LikeBook.leads) com.music.bitchord.data.library.BitChordLikes.record(song, like)
     }
 
     /** The YouTube song [song] is, by name, artist and length — or null. */

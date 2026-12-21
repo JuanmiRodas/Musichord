@@ -37,6 +37,9 @@ object CloudDocs {
     interface Store {
         fun snapshot(): Map<String, String>
         fun apply(changes: Map<String, String?>)
+
+        /** Its values carry their dates and it goes by them: it is given all of the server's, and sends what it ends with. */
+        val dated: Boolean get() = false
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -118,7 +121,9 @@ object CloudDocs {
                 val e = entries.getJSONObject(i)
                 remote[e.getString("key")] = if (e.isNull("value")) null else e.getString("value")
             }
-            val take = DocMerge.incoming(store.snapshot(), shadow.hashes, remote)
+            val here = store.snapshot()
+            val take = if (store.dated) remote.filter { (k, v) -> v != null && here[k] != v } else DocMerge.incoming(here, shadow.hashes, remote)
+            if (store.dated) for ((k, v) in remote) if (v != null) shadow.hashes[k] = DocMerge.hash(v)
             if (take.isNotEmpty()) store.apply(take)
             for ((k, v) in take) if (v == null) shadow.hashes.remove(k) else shadow.hashes[k] = DocMerge.hash(v)
             received += take.size
@@ -126,7 +131,8 @@ object CloudDocs {
             shadow.save(file)
         } while (page.optBoolean("more"))
 
-        val outgoing = DocMerge.outgoing(store.snapshot(), shadow.hashes)
+        // A dated store never removes: a key joined to another stays there, older than it.
+        val outgoing = DocMerge.outgoing(store.snapshot(), shadow.hashes).filter { !store.dated || it.value != null }
         for (batch in batches(outgoing.entries.map { it.key to it.value })) {
             send(doc, batch.map { (k, v) -> Entry(k, v, System.currentTimeMillis()) })
             for ((k, v) in batch) if (v == null) shadow.hashes.remove(k) else shadow.hashes[k] = DocMerge.hash(v)

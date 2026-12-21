@@ -1274,7 +1274,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     // Liked Music is now out of date either way.
                     libraryStale = true
                     // BitChord Audio: shared with the Mac through BitChord Likes (likes/phone-<model>.jsonl).
-                    if (status == LikeStatus.LIKE || previous == LikeStatus.LIKE) {
+                    if (!com.music.bitchord.data.library.LikeBook.leads && (status == LikeStatus.LIKE || previous == LikeStatus.LIKE)) {
                         val song = targetSong
                             ?: local.seenSong(videoId)
                             ?: com.music.bitchord.data.model.Song(videoId, "", "", null)
@@ -1290,7 +1290,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (unliked) forgetFromLibrary(videoId)
                 },
                 onFailure = {
-                    LikeState.set(videoId, previous)
+                    // BitChord Audio: kept here all the same; YouTube is told when it can be.
+                    if (!com.music.bitchord.data.library.LikeBook.leads || status == LikeStatus.DISLIKE) LikeState.set(videoId, previous)
                 },
             )
         }
@@ -1566,6 +1567,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 else -> if (did.startsWith("song:")) {
                     val songId = did.removePrefix("song:")
                     LikedMusicCache.clearUnliked(video.videoId)
+                    com.music.bitchord.data.library.LikeBook.allow(video.videoId)
                     val current = LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == songId } ?: song.copy(videoId = songId)
                     if (runCatching { swapLike(current, video) }.getOrNull() == null) {
                         android.widget.Toast.makeText(app, app.getString(R.string.convert_restore_failed), android.widget.Toast.LENGTH_SHORT).show()

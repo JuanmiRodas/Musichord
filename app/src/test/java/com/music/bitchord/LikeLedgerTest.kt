@@ -128,6 +128,16 @@ class LikeLedgerTest {
         assertFalse(l.isLiked("y9"))
     }
 
+    @Test fun `a video changed for its song, and put back`() {
+        val l = ledger()
+        l.youtubeListed(listOf("yv" to Info("a")), whole = true, since = 5)
+        l.move("yv", "ys", refused = true)
+        assertEquals(mapOf("yv" to false, "ys" to true), l.forYouTube(::yt))
+        l.youtubeTold("yv", false); l.youtubeTold("ys", true)
+        l.allow("yv"); l.move("ys", "yv", refused = true)
+        assertEquals(mapOf("ys" to false, "yv" to true), l.forYouTube(::yt))
+    }
+
     @Test fun `a file that moved keeps its like, its date and its un-like`() {
         val l = ledger()
         l.change(true, 10, "phone", listOf("f1")); l.move("f1", "f2")
@@ -186,6 +196,66 @@ class LikeLedgerTest {
         for (i in 1..2_500) l.change(i % 2 == 0, i.toLong(), "phone", listOf("y1"))
         assertTrue(f.readLines().size < 2_100)
         assertEquals(l.all(), ledger(f).all())
+    }
+
+    /** The server's document as CloudDocs keeps it with a dated store. */
+    private class Doc { val values = LinkedHashMap<String, Pair<Int, String>>(); var seq = 0 }
+    private class End(val ledger: LikeLedger) {
+        val agreed = HashMap<String, String>(); var cursor = 0
+        fun sync(doc: Doc): Int {
+            val remote = doc.values.filterValues { it.first > cursor }.mapValues { it.value.second }
+            cursor = doc.seq
+            val here = ledger.document()
+            agreed += remote
+            ledger.takeDocument(remote.filter { (k, v) -> here[k] != v }.values)
+            val out = ledger.document().filter { (k, v) -> agreed[k] != v }
+            for ((k, v) in out) { doc.values[k] = ++doc.seq to v; agreed[k] = v }
+            return out.size
+        }
+    }
+
+    @Test fun `through the server's document, two devices and a new one end the same`() {
+        for (seed in 1..60) {
+            val rnd = Random(seed)
+            val doc = Doc()
+            val ends = List(2) { End(ledger()) }
+            val truth = HashMap<Int, Pair<Long, Boolean>>()
+            for (at in 1L..120L) {
+                val i = rnd.nextInt(12)
+                val like = rnd.nextBoolean()
+                val end = ends[rnd.nextInt(2)]
+                val ids = listOf("f$i", "y$i").shuffled(rnd)
+                end.ledger.change(like, at, "d", ids, Info(if (rnd.nextBoolean()) "s$i" else "S$i", seconds = 100 * i))
+                truth[i] = at to like
+                if (rnd.nextInt(8) == 0) end.sync(doc)
+            }
+            repeat(4) { ends.forEach { it.sync(doc) } }
+            // Nothing left to say: they don't send each other the same for ever.
+            assertEquals("seed $seed", 0, ends.sumOf { it.sync(doc) })
+            val fresh = End(ledger()).also { it.sync(doc) }
+            for (e in ends + fresh) for ((i, t) in truth) {
+                assertEquals("seed $seed: $i", t.second, e.ledger.isLiked("f$i"))
+                assertEquals("seed $seed: $i", t.first, e.ledger.entryOf("y$i")!!.at)
+            }
+        }
+    }
+
+    @Test fun `a reinstall's undated likes give way to the server's dates`() {
+        val old = ledger().apply { change(false, 50, "phone", listOf("y1")); change(true, 60, "phone", listOf("f2")) }
+        val new = ledger().apply { begin(listOf(Seed(listOf("y1"), 0, Info("a"), listed = true)), emptyList()) }
+        new.takeDocument(old.document().values)
+        assertFalse(new.isLiked("y1")); assertTrue(new.isLiked("f2"))
+        assertEquals(mapOf("y1" to false), new.forYouTube(::yt))
+    }
+
+    @Test fun `likes of before are told to YouTube only once its list was read`() {
+        val l = ledger()
+        l.begin(listOf(Seed(listOf("f1", "y1"), 5, Info("a")), Seed(listOf("y2"), 0, Info("b"), listed = true)), emptyList())
+        assertTrue(l.forYouTube(::yt).isEmpty())
+        // y2 was un-liked on YouTube since its list was last read: it isn't liked there again.
+        l.youtubeListed(emptyList(), whole = true, since = 100)
+        assertFalse(l.isLiked("y2"))
+        assertEquals(mapOf("y1" to true), l.forYouTube(::yt))
     }
 
     // ── Phone, Mac, server and YouTube, each on and off as it likes ─────────
