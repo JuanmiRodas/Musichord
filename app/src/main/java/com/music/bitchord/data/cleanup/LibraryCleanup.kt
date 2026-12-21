@@ -101,8 +101,6 @@ object LibraryCleanup {
         val source: String,
         /** How sure the assistant is (0–1). */
         val confidence: Double = 0.5,
-        /** What it would need to know, when it is lost. */
-        val question: String? = null,
     )
 
     data class State(
@@ -144,16 +142,14 @@ object LibraryCleanup {
         app?.let { com.music.bitchord.data.sync.SettingsSync.changed(it) }
     }
 
-    /** BitChord Audio: for the assistant — folders it decided ("auto"), and the review queue it left. */
-    fun isDone(key: String) = done.containsKey(key)
+    /** For [CleanNow]: an album cleaned from its menu. */
     fun markDone(key: String, how: String) { done[key] = how; save() }
-    fun reopen(key: String) { done.remove(key); save() }
     internal fun groups(): List<Group> = buildGroups()
     internal suspend fun proposeFor(g: Group, hint: String?): Proposal? = proposalFor(g, hint)
     internal suspend fun write(g: Group, p: Proposal, convert: Boolean) = apply(g, p, convert)
 
-    /** Proposals the assistant left for you, by folder (shown first, as it left them). */
-    val waiting = java.util.concurrent.ConcurrentHashMap<String, Proposal>()
+    /** What you wrote on a folder's card, for its next proposals. */
+    private val hints = HashMap<String, String>()
 
     /** The proposal on the card, as you edited it. */
     fun edit(p: Proposal) {
@@ -194,10 +190,7 @@ object LibraryCleanup {
                 val root = rootOf(dir)
                 Group(dir, decode(if (root != null) dir.removePrefix(root) else dir).trim('/'), files, issues)
             }
-            // Not the folders you told the assistant to leave alone.
-            .filter { g -> !Assistant.excluded(g.path) }
-            // What the assistant left for you first, then the most in need.
-            .sortedWith(compareByDescending<Group> { waiting.containsKey(it.key) }.thenByDescending { it.issues.size }.thenBy { it.path })
+            .sortedWith(compareByDescending<Group> { it.issues.size }.thenBy { it.path })
     }
 
     /** Opens the review: the folders, and a proposal for the first. */
@@ -214,11 +207,7 @@ object LibraryCleanup {
     private fun next() {
         val g = _state.value.groups.firstOrNull { !done.containsKey(it.key) }
         _state.value = _state.value.copy(current = g, proposal = null, left = _state.value.groups.count { !done.containsKey(it.key) })
-        if (g == null) return
-        // The assistant's own proposal when it left one.
-        val ready = waiting[g.key]
-        if (ready != null) _state.value = _state.value.copy(proposal = ready, loading = false)
-        else propose(g, Assistant.hintFor(g.path))
+        if (g != null) propose(g, hints[g.key])
     }
 
     private fun propose(g: Group, hint: String?) {
@@ -239,8 +228,6 @@ object LibraryCleanup {
         val g = _state.value.current ?: return
         val p = _state.value.proposal ?: return
         done[g.key] = "applied"
-        waiting.remove(g.key)
-        Assistant.forget(g.key)
         save()
         queue.trySend(g to p)
         startWorker()
@@ -251,18 +238,14 @@ object LibraryCleanup {
     fun reject(hint: String?) {
         val g = _state.value.current ?: return
         _state.value.proposal?.let { rejected.getOrPut(g.key) { ArrayList() } += it }
-        waiting.remove(g.key)
-        // What you wrote is remembered for the folder (the assistant uses it too).
-        hint?.takeIf { it.isNotBlank() }?.let { Assistant.addHint(g.path, it) }
-        propose(g, Assistant.hintFor(g.path))
+        hint?.takeIf { it.isNotBlank() }?.let { hints[g.key] = listOfNotNull(hints[g.key], it).joinToString(". ") }
+        propose(g, hints[g.key])
     }
 
     /** Left as it is (and not shown again). */
     fun keep() {
         val g = _state.value.current ?: return
         done[g.key] = "kept"
-        waiting.remove(g.key)
-        Assistant.forget(g.key)
         save()
         next()
     }
@@ -434,7 +417,6 @@ Answer ONLY a JSON object:
  "coverUrl": "a direct image URL of the official cover (large) or null",
  "reason": "one short sentence, in Spanish, why",
  "confidence": 0.0-1.0 (how sure you are this is right; 0.9+ only when titles, lengths and the release all agree),
- "question": "in Spanish, what you would need the owner to tell you, when you are not sure; else null",
  "tracks": [{"i": 0, "title": "...", "artist": "...", "track": 1, "disc": null, "album": "only for loose songs, else null", "year": null, "coverUrl": null}]}
 Every file index must appear once in tracks.
 """.trimIndent()
@@ -473,7 +455,6 @@ Every file index must appear once in tracks.
             reason = o.optString("reason").takeIf { it.isNotBlank() && it != "null" } ?: "Gemini",
             source = "Gemini",
             confidence = o.optDouble("confidence", 0.5).takeIf { !it.isNaN() } ?: 0.5,
-            question = o.optString("question").takeIf { it.isNotBlank() && it != "null" },
         )
     }
 
@@ -505,7 +486,6 @@ Every file index must appear once in tracks.
     }
 
     private suspend fun apply(g: Group, p: Proposal, convert: Boolean = true) {
-        Assistant.recordUndo(g, p)
         val context = app ?: return
         val covers = HashMap<String, CoverWriter.Image?>()
         suspend fun coverAt(url: String?) = url?.let { u -> covers.getOrPut(u) { runCatching { CoverWriter.fetch(u) }.getOrNull() } }

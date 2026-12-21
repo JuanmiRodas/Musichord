@@ -13,7 +13,7 @@ import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 /**
- * BitChord Audio: other AI services for the library assistant, with your own keys, for
+ * BitChord Audio: other AI services for the library cleanup, with your own keys, for
  * when Gemini has no allowance left: Experiential Labs (its free models — DeepSeek, GPT
  * Luna, Clef) and Mistral (the free Experiment plan). Both speak the OpenAI chat format.
  * Neither searches the web the way Gemini does: they answer from what they know and what

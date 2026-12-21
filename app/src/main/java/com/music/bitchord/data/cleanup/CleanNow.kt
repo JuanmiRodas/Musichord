@@ -79,7 +79,7 @@ object CleanNow {
             if (dirs.isNotEmpty()) {
                 val groups = LibraryCleanup.groups().filter { it.key in dirs }
                 for (g in groups) {
-                    val p = runCatching { LibraryCleanup.proposeFor(g, listOfNotNull("$artist — $title", Assistant.hintFor(g.path)).joinToString(". ")) }.getOrNull() ?: continue
+                    val p = runCatching { LibraryCleanup.proposeFor(g, "$artist — $title") }.getOrNull() ?: continue
                     runCatching { LibraryCleanup.write(g, p, convert = false) }
                     LibraryCleanup.markDone(g.key, "asked")
                     done += g.files.size

@@ -17,7 +17,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * BitChord Audio: Google's Gemini, with your own free key (aistudio.google.com), as the
- * library assistant: it reads what a folder of yours holds — file names, tags, lengths,
+ * library cleanup: it reads what a folder of yours holds — file names, tags, lengths,
  * the cover — plus what YouTube Music offers and what you typed, searches the web
  * (Google Search grounding), and answers which release it is.
  *

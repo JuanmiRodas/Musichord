@@ -270,8 +270,6 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         }
         com.music.bitchord.playback.smart.AudioCheck.init(this)
         com.music.bitchord.data.cleanup.LibraryCleanup.init(this)
-        com.music.bitchord.data.cleanup.Assistant.init(this)
-        com.music.bitchord.data.cleanup.LikedVideos.init(this)
         com.music.bitchord.data.cleanup.CleanNow.init(this)
         com.music.bitchord.data.webdav.CloudCopies.init(this)
         com.music.bitchord.data.webdav.PhoneBackup.init(this)

@@ -616,7 +616,7 @@ fun SongActionsMenu(
             description = appearances.size.takeIf { it > 1 }?.let { stringResource(R.string.also_on_albums) + " · $it" },
             accent = palette.accent,
         ) { AppearsOn.show(song) }
-        // BitChord Audio: the library assistant on this song, now.
+        // BitChord Audio: this song cleaned up now.
         ActionRow(
             icon = SfIcons.Album,
             label = stringResource(R.string.clean_with_assistant),
