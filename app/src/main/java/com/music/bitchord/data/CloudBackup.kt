@@ -47,7 +47,81 @@ object CloudBackup {
         LikedMusicCache.UNLIKED_PREFS,
         LikedMusicCache.LIKED_AT_PREFS,
     )
-    private val FILES = listOf(com.music.bitchord.playback.smart.VideoAligner.FILE, com.music.bitchord.data.dna.SongDna.FILE, com.music.bitchord.data.dna.DnaPeople.FILE)
+    private val FILES = listOf(com.music.bitchord.playback.smart.VideoAligner.FILE)
+
+    /**
+     * BitChord Audio: the big databases, sent once a week at night, compressed, an entry at a
+     * time. They used to be sent whole every day, each read into memory at once (the people alone
+     * are 130 MB of text), and were too big to be read back.
+     */
+    private class Big(val file: String, val export: suspend (File) -> Boolean, val empty: () -> Boolean, val load: () -> Unit)
+    private val BIG = listOf(
+        Big(com.music.bitchord.data.dna.SongDna.FILE, { com.music.bitchord.data.dna.SongDna.export(it) }, { com.music.bitchord.data.dna.SongDna.isEmpty }, { com.music.bitchord.data.dna.SongDna.load() }),
+        Big(com.music.bitchord.data.dna.DnaPeople.FILE, { com.music.bitchord.data.dna.DnaPeople.export(it) }, { com.music.bitchord.data.dna.DnaPeople.isEmpty }, { com.music.bitchord.data.dna.DnaPeople.load() }),
+        Big(SongFamily.FILE, { SongFamily.export(it) }, { SongFamily.isEmpty }, { SongFamily.load() }),
+    )
+    private const val WEEK_MS = 7 * DAY_MS
+
+    /** Whether the sync server has [name], so pCloud needn't. */
+    private fun onServer(name: String): Boolean = when (name) {
+        "bitchord_local_likes", LikedMusicCache.UNLIKED_PREFS, LikedMusicCache.LIKED_AT_PREFS ->
+            com.music.bitchord.data.library.LikeBook.leads && com.music.bitchord.data.library.LikeBook.onServer
+        else -> com.music.bitchord.data.library.PrefsDocs.has(name)
+    }
+
+    private fun wifi() = AppSettings.meteredConnection.value == false
+
+    private suspend fun sendBig(context: Context) {
+        val dir = dir() ?: return
+        val meta = context.getSharedPreferences("bitchord_backup", Context.MODE_PRIVATE)
+        for (b in BIG) {
+            if (System.currentTimeMillis() - meta.getLong("big:" + b.file, 0L) < WEEK_MS) continue
+            if (!NightShift.breathe(::wifi)) return
+            val tmp = File(context.cacheDir, b.file + ".gz")
+            try {
+                if (!b.export(tmp)) continue
+                val sent = tmp.inputStream().use {
+                    WebDavClient.putFile("$dir${b.file}.gz", it, tmp.length(), "application/gzip", user, pass, overwrite = true)
+                }
+                if (sent.isSuccess) meta.edit().putLong("big:" + b.file, System.currentTimeMillis()).apply()
+                TrackLog.d(TAG, "backup: ${b.file} ${if (sent.isSuccess) "sent" else "not sent"} (${tmp.length() / 1024} KB)")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                TrackLog.w(TAG, "backup: ${b.file} not sent: ${e.message}")
+            } finally {
+                tmp.delete()
+            }
+        }
+    }
+
+    /** The big databases this phone has nothing of, taken from pCloud. */
+    private suspend fun restoreBig(context: Context, dir: String): Int {
+        var n = 0
+        for (b in BIG) {
+            val out = File(context.filesDir, b.file)
+            if (!wifi() || out.isFile || !b.empty()) continue
+            val gz = File(context.cacheDir, b.file + ".gz")
+            try {
+                if (WebDavClient.download("$dir${b.file}.gz", user, pass, gz).isSuccess && gz.length() > 0) {
+                    java.util.zip.GZIPInputStream(gz.inputStream().buffered()).use { i -> out.outputStream().use { i.copyTo(it) } }
+                } else if (WebDavClient.download(dir + b.file, user, pass, out).isFailure) { // As it was sent before.
+                    out.delete()
+                    continue
+                }
+                b.load()
+                n++
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                out.delete()
+                TrackLog.w(TAG, "backup: ${b.file} not restored: ${e.message}")
+            } finally {
+                gz.delete()
+            }
+        }
+        return n
+    }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -64,6 +138,7 @@ object CloudBackup {
      */
     fun soon(name: String) {
         val app = appContext ?: return
+        if (onServer(name)) return
         pending.remove(name)?.cancel()
         pending[name] = scope.launch {
             delay(8_000)
@@ -87,6 +162,14 @@ object CloudBackup {
             runCatching { restoreMissing(app, dir) }
                 .onFailure { TrackLog.w(TAG, "backup: restore failed: ${it.message}") }
             val meta = app.getSharedPreferences("bitchord_backup", Context.MODE_PRIVATE)
+            launch {
+                while (true) {
+                    if (BIG.any { System.currentTimeMillis() - meta.getLong("big:" + it.file, 0L) >= WEEK_MS }) {
+                        NightShift.work("weekly backup", ready = ::wifi) { sendBig(app) }
+                    }
+                    delay(6 * 60 * 60_000L)
+                }
+            }
             if (System.currentTimeMillis() - meta.getLong(KEY_LAST, 0L) < DAY_MS) return@launch
             if (runCatching { backUp(app, dir) }.getOrDefault(false)) {
                 meta.edit().putLong(KEY_LAST, System.currentTimeMillis()).apply()
@@ -108,12 +191,14 @@ object CloudBackup {
         WebDavClient.ensureCollection(dir, user, pass)
         var sent = 0
         for (name in PREFS) {
+            if (onServer(name)) continue
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             if (prefs.all.isEmpty()) continue
             if (put(dir + "$name.json", encode(prefs.all).toString())) sent++
         }
         for (name in FILES) {
             val f = File(context.filesDir, name).takeIf { it.isFile } ?: continue
+            if (com.music.bitchord.data.library.PrefsDocs.settingsThere) continue
             if (put(dir + name, f.readText())) sent++
         }
         TrackLog.d(TAG, "backup: $sent sets sent to pCloud")
@@ -130,7 +215,7 @@ object CloudBackup {
     private suspend fun restoreMissing(context: Context, dir: String) {
         var restored = 0
         // Merge manual unlinks ("not the same song") first so restored likes/links respect them.
-        run {
+        if (!onServer("bitchord_not_same")) run {
             val name = "bitchord_not_same"
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull()
@@ -225,7 +310,7 @@ object CloudBackup {
         }
         for (name in PREFS) {
             if (name in MERGED || name == "bitchord_not_same") continue
-            if (name == LikedMusicCache.UNLIKED_PREFS || name == LikedMusicCache.LIKED_AT_PREFS) continue
+            if (name == LikedMusicCache.UNLIKED_PREFS || name == LikedMusicCache.LIKED_AT_PREFS || onServer(name)) continue
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             if (prefs.all.isNotEmpty()) continue
             val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull() ?: continue
@@ -240,9 +325,8 @@ object CloudBackup {
         if (restored > 0) {
             TrackLog.d(TAG, "backup: $restored sets restored from pCloud")
             com.music.bitchord.playback.smart.VideoAligner.reload(context)
-            com.music.bitchord.data.dna.SongDna.load()
-            com.music.bitchord.data.dna.DnaPeople.load()
         }
+        restoreBig(context, dir).let { if (it > 0) TrackLog.d(TAG, "backup: $it databases restored from pCloud") }
     }
 
     private fun encode(all: Map<String, *>): JSONObject = JSONObject().apply {

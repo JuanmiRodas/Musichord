@@ -4,6 +4,7 @@ import android.content.Context
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.library.CloudDocs
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.OwnFileMatcher
 import kotlinx.coroutines.Dispatchers
@@ -102,6 +103,26 @@ object AlbumReference {
 
     /** pCloud's copy merged in: what this phone lacks (or only knows as a miss) taken from it. */
     private suspend fun pullFromCloud() {
+        if (!CloudDocs.active(DOC)) pullFromPcloud()
+        CloudDocs.register(DOC, store)
+    }
+
+    private const val DOC = "album-references"
+
+    /** On the sync server, an album at a time (it used to be all of them, 8 s after each change). */
+    private val store = object : CloudDocs.Store {
+        override fun snapshot(): Map<String, String> = synchronized(cache) {
+            cache.keys().asSequence().toList().mapNotNull { k -> cache.optJSONObject(k)?.let { k to it.toString() } }.toMap()
+        }
+
+        override fun apply(changes: Map<String, String?>) = synchronized(cache) {
+            for ((k, v) in changes) if (v == null) cache.remove(k) else runCatching { cache.put(k, JSONObject(v)) }
+            runCatching { file?.writeText(cache.toString()) }
+            Unit
+        }
+    }
+
+    private suspend fun pullFromPcloud() {
         val dir = cloudDir() ?: return
         val text = com.music.bitchord.data.webdav.WebDavClient.readText(dir + CLOUD_FILE, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 32 * 1024 * 1024).getOrNull()
         val remote = text?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()
@@ -123,6 +144,8 @@ object AlbumReference {
     }
 
     private fun pushSoon() {
+        CloudDocs.changed(DOC, 20_000)
+        if (CloudDocs.active(DOC)) return
         if (cloudDir() == null) return
         pushJob?.cancel()
         pushJob = syncScope.launch {

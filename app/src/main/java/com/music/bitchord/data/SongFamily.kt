@@ -121,7 +121,7 @@ object SongFamily {
     }
 
     // ── BitChord Audio: the family map — worked out in the background for your liked songs
-    // and your library, kept in song_family.json (synced with your other settings). ─────
+    // and your library, kept in a database (copied to pCloud once a week). ─────
 
     const val FILE = "song_family.json"
     // BitChord Audio: kept compressed in SQLite (see PackedMap) — 36 MB family map lives on disk.
@@ -201,6 +201,7 @@ object SongFamily {
                 },
             )
         }
+        index.dropFile(f)
         if (related.isEmpty()) {
             index.getMeta("related")?.let { raw ->
                 runCatching {
@@ -220,22 +221,26 @@ object SongFamily {
         scheduleSave()
     }
 
+    private fun relatedJson() = org.json.JSONObject().apply { related.forEach { (k, v) -> put(k, org.json.JSONArray(v.toList())) } }
+
+    /** The songs are in the database as they are learnt; the related artists, all at once shortly after. */
     private fun scheduleSave() {
         if (saveJob?.isActive == true) return
         saveJob = bg.launch {
             kotlinx.coroutines.delay(45_000)
-            val relJson = org.json.JSONObject().apply { related.forEach { (k, v) -> put(k, org.json.JSONArray(v.toList())) } }
-            index.putMeta("related", relJson.toString())
-            val top = org.json.JSONObject().put("related", relJson)
-            runCatching {
-                file?.let {
-                    com.music.bitchord.data.StreamJson.writeEntries(it, top, "songs", index.jsonEntries())
-                    index.recordFileStamp(it)
-                }
-            }
-            appContext?.let { com.music.bitchord.data.sync.SettingsSync.changed(it) }
+            runCatching { index.putMeta("related", relatedJson().toString()) }
         }
     }
+
+    /** BitChord Audio: all of it as compressed JSON, for the backup. False with nothing to send. */
+    fun export(to: java.io.File): Boolean {
+        ensureLoaded()
+        if (index.size == 0) return false
+        com.music.bitchord.data.StreamJson.writeEntries(to, org.json.JSONObject().put("related", relatedJson()), "songs", index.jsonEntries(), gzip = true)
+        return true
+    }
+
+    val isEmpty: Boolean get() = index.stored == 0
 
     /**
      * Works the family out for every liked song and every song of your library, a little at a

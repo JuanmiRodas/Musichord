@@ -89,7 +89,6 @@ object DnaPeople {
     private val inFlight = ConcurrentHashMap<String, Deferred<Person>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var file: File? = null
-    @Volatile private var saveJob: Job? = null
 
     private val _changes = MutableStateFlow(0)
     val changes: StateFlow<Int> = _changes.asStateFlow()
@@ -118,23 +117,19 @@ object DnaPeople {
         if (!ok) return
         _changes.value++
         val kb = f?.takeIf { it.isFile }?.length()?.div(1024) ?: 0L
+        cache.dropFile(f)
         com.music.bitchord.data.TrackLog.d("DnaPeople", "song dna: ${cache.size} people known · file $kb KB · memory $before → ${com.music.bitchord.data.StreamJson.usedMb()} MB")
     }
 
-    private fun scheduleSave() {
-        if (saveJob?.isActive == true || !loaded) return
-        saveJob = scope.launch {
-            delay(60_000)
-            runCatching {
-                val f = file ?: return@runCatching
-                com.music.bitchord.data.StreamJson.writeEntries(
-                    f, JSONObject(), "people",
-                    cache.jsonEntries(),
-                )
-                cache.recordFileStamp(f)
-            }
-        }
+    /** BitChord Audio: all of it as compressed JSON, for the backup. False with nothing to send. */
+    suspend fun export(to: File): Boolean {
+        ensureLoaded()
+        if (cache.size == 0) return false
+        com.music.bitchord.data.StreamJson.writeEntries(to, JSONObject(), "people", cache.jsonEntries(), gzip = true)
+        return true
     }
+
+    val isEmpty: Boolean get() = cache.stored == 0
 
     fun cached(name: String): Person? { startLoad(); return cache[SongDna.personKey(name)] }
 
@@ -197,7 +192,6 @@ object DnaPeople {
                     else -> p
                 }
                 _changes.value++
-                scheduleSave()
             }
         } finally {
             inFlight.remove(key)

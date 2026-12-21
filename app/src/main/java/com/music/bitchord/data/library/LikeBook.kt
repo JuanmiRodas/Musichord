@@ -59,6 +59,9 @@ object LikeBook {
     /** Whether the app goes by this list: once the likes are in it, and for the YouTube profile they are of. */
     val leads: Boolean get() = LEADS && book != null && unlikedIds != null && mine()
 
+    /** Whether the sync server has it. */
+    val onServer: Boolean get() = CloudDocs.active(DOC)
+
     /** Every id un-liked here (or kept off YouTube) and since when; null while it doesn't lead. */
     val unliked: Map<String, Long>? get() = if (leads) unlikedIds else null
     @Volatile private var unlikedIds: Map<String, Long>? = null

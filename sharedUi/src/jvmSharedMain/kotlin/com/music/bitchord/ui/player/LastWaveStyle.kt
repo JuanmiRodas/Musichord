@@ -11,7 +11,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
@@ -213,12 +212,10 @@ internal fun rememberLastWaveLook(enabled: Boolean, artworkUrl: String?, playing
     LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
         var last = 0L
-        while (true) {
-            withFrameNanos { now ->
-                val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.05f)
-                last = now
-                motion.step(dt)
-            }
+        pacedFrames { now ->
+            val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.05f)
+            last = now
+            motion.step(dt)
         }
     }
     // BitChord Audio: the last picture's colours kept while the next one's are read — an

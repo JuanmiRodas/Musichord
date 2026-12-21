@@ -88,10 +88,21 @@ internal class PackedMap<T : Any, S : Any>(
 
     private fun fileStamp(file: File): String = "${file.length()}|${file.lastModified()}"
 
-    /** Records [file]'s current stamp after saving JSON so the next launch skips re-importing it. */
-    fun recordFileStamp(file: File) {
-        if (helper == null || !file.isFile) return
-        putMeta("stamp", fileStamp(file))
+    /** Entries kept, asked of the database itself: nothing is loaded for it. */
+    val stored: Int get() = db()?.let(::dbCount) ?: ramMap.size
+
+    /** Whether the entries live in the database: each is there as soon as it is set. */
+    val onDisk: Boolean get() = db() != null
+
+    /**
+     * Removes [file], the JSON this store used to be, once the database holds all of it. It was
+     * written whole again (130 MB for the people) each time something was learnt.
+     */
+    fun dropFile(file: File?) {
+        val db = db() ?: return
+        if (file == null || !file.isFile || getMeta("stamp") != fileStamp(file) || dbCount(db) == 0) return
+        val kb = file.length() / 1024
+        if (file.delete()) com.music.bitchord.data.TrackLog.d("BitChord", "stores: ${file.name} ($kb KB) removed; its database has it all")
     }
 
     /**

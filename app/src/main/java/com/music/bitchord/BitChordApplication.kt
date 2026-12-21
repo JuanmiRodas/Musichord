@@ -107,6 +107,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // BitChord Audio: settings synced from pCloud last session go in
         // before anything reads them.
         com.music.bitchord.data.sync.SettingsSync.applyPending(this)
+        com.music.bitchord.data.library.PrefsDocs.applyPending(this)
         // The player is drawn by the shared UI module; this is what it reads
         // underneath — settings, the Canvas decoder, outputs, the party.
         AndroidStreamHooks.installEarly()
@@ -253,6 +254,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         com.music.bitchord.playback.YouTubeRefusals.init(this)
         com.music.bitchord.playback.VerifiedCopies.init(this)
         com.music.bitchord.data.sync.SettingsSync.start(this)
+        com.music.bitchord.data.library.PrefsDocs.start(this)
         // What's already saved to Downloads, so the song menu can say so
         // without a media-store query per row.
         Downloads.init(this)

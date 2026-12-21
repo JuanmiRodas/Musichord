@@ -78,6 +78,7 @@ object RemoteTagStore {
                     val src = f?.takeIf { it.isFile } ?: return@importIfNeeded false
                     com.music.bitchord.data.StreamJson.readRootEntries(src, onEntry)
                 }
+                entries.dropFile(f)
             }
             loaded = true
         }
@@ -128,11 +129,10 @@ object RemoteTagStore {
     /** Writes the store out; called once a batch of reads is done, not per file. */
     @Synchronized
     fun flush() {
+        // In the database already, one by one.
+        if (entries.onDisk) return
         val f = file ?: return
-        runCatching {
-            com.music.bitchord.data.StreamJson.writeRootEntries(f, entries.jsonEntries())
-            entries.recordFileStamp(f)
-        }
+        runCatching { com.music.bitchord.data.StreamJson.writeRootEntries(f, entries.jsonEntries()) }
     }
 
     private fun json(t: RemoteTags.Tags) = JSONObject().apply {

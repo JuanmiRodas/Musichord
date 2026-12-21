@@ -169,8 +169,8 @@ object CloudDocs {
     }
 
     /** One value of [doc], asked for on its own. */
-    internal fun value(doc: String, key: String): Found {
-        val o = SyncServer.call("/v1/docs/$doc?key=" + java.net.URLEncoder.encode(key, "UTF-8"), quick = true)
+    internal fun value(doc: String, key: String, quick: Boolean = true): Found {
+        val o = SyncServer.call("/v1/docs/$doc?key=" + java.net.URLEncoder.encode(key, "UTF-8"), quick = quick)
         val e = o.optJSONObject("entry") ?: return Found(false, null)
         return Found(true, if (e.isNull("value")) null else e.getString("value"))
     }
@@ -194,6 +194,84 @@ object CloudDocs {
             java.util.zip.GZIPInputStream(Base64.decode(v, Base64.NO_WRAP).inputStream()).use { String(it.readBytes()) }
         }
     }.getOrNull()
+
+    // ── A file kept whole, compressed and in parts ─────────────────────────
+
+    private const val PART_BYTES = 900_000 // As base64, under the server's limit for one value.
+
+    private fun sentFile(doc: String): File? = dir?.let { File(it, "$doc.sent") }
+
+    /** Whether [doc]'s file was sent from here, or taken, before. */
+    fun knowsFile(doc: String): Boolean = sentFile(doc)?.isFile == true
+
+    /** [file] sent if it changed since the last time. */
+    fun putFile(doc: String, file: File): Boolean {
+        val note = sentFile(doc) ?: return false
+        val stamp = "${file.length()}:${file.lastModified()}"
+        val last = note.takeIf { it.isFile }?.readText()?.split('|').orEmpty()
+        if (last.firstOrNull() == stamp) return true
+        val sum = java.util.zip.CRC32()
+        val packed = File(note.parentFile, "$doc.gz")
+        try {
+            java.util.zip.GZIPOutputStream(packed.outputStream().buffered()).use { out ->
+                java.util.zip.CheckedInputStream(file.inputStream(), sum).use { it.copyTo(out) }
+            }
+            // Written again just the same.
+            if (last.getOrNull(1) != sum.value.toString()) {
+                var n = 0
+                packed.inputStream().use { input ->
+                    while (true) {
+                        val part = readPart(input) ?: break
+                        send(doc, listOf(Entry("part$n", Base64.encodeToString(part, Base64.NO_WRAP), System.currentTimeMillis())))
+                        n++
+                    }
+                }
+                // Last: until it is there, whoever asks gets parts that don't add up, and leaves them.
+                send(doc, listOf(Entry("file", JSONObject().put("parts", n).put("sum", sum.value).toString(), System.currentTimeMillis())))
+                TrackLog.d(TAG, "$doc: ${file.length() / 1024} KB sent as ${packed.length() / 1024} KB")
+            }
+            note.writeText("$stamp|${sum.value}")
+            return true
+        } finally {
+            packed.delete()
+        }
+    }
+
+    private fun readPart(input: java.io.InputStream): ByteArray? {
+        val buf = ByteArray(PART_BYTES)
+        var n = 0
+        while (n < buf.size) {
+            val r = input.read(buf, n, buf.size - n)
+            if (r < 0) break
+            n += r
+        }
+        return if (n == 0) null else buf.copyOf(n)
+    }
+
+    /** [doc]'s file written to [into]; false when the server has none. Throws when it can't be had whole. */
+    fun fileFrom(doc: String, into: File): Boolean {
+        val about = JSONObject(value(doc, "file", quick = false).value ?: return false)
+        val packed = File(into.parentFile, into.name + ".gz")
+        val tmp = File(into.parentFile, into.name + ".tmp")
+        try {
+            packed.outputStream().use { out ->
+                for (i in 0 until about.getInt("parts")) {
+                    out.write(Base64.decode(value(doc, "part$i", quick = false).value ?: error("part $i missing"), Base64.NO_WRAP))
+                }
+            }
+            val sum = java.util.zip.CRC32()
+            tmp.outputStream().use { out ->
+                java.util.zip.CheckedInputStream(java.util.zip.GZIPInputStream(packed.inputStream().buffered()), sum).use { it.copyTo(out) }
+            }
+            if (sum.value != about.getLong("sum")) error("the parts don't add up")
+            if (!tmp.renameTo(into)) error("not written")
+            sentFile(doc)?.writeText("taken|${sum.value}")
+            return true
+        } finally {
+            packed.delete()
+            tmp.delete()
+        }
+    }
 
     private fun shadowFile(doc: String): File? = dir?.let { File(it, "$doc.json") }
 

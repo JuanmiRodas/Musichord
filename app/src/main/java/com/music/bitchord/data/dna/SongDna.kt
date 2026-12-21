@@ -203,7 +203,6 @@ object SongDna {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var file: File? = null
     @Volatile private var appContext: Context? = null
-    @Volatile private var saveJob: Job? = null
     @Volatile private var filling: Job? = null
 
     private val _changes = MutableStateFlow(0)
@@ -243,24 +242,19 @@ object SongDna {
         if (!ok) return
         _changes.value++
         val kb = f?.takeIf { it.isFile }?.length()?.div(1024) ?: 0L
+        cache.dropFile(f)
         TrackLog.d(TAG, "song dna: ${cache.size} songs known · file $kb KB · memory $before → ${com.music.bitchord.data.StreamJson.usedMb()} MB")
     }
 
-    private fun scheduleSave() {
-        if (saveJob?.isActive == true || !loaded) return
-        saveJob = scope.launch {
-            delay(45_000)
-            // Song by song: never all of them as one text in memory.
-            runCatching {
-                val f = file ?: return@runCatching
-                com.music.bitchord.data.StreamJson.writeEntries(
-                    f, JSONObject().put("version", VERSION), "songs",
-                    cache.jsonEntries(),
-                )
-                cache.recordFileStamp(f)
-            }.onFailure { TrackLog.w(TAG, "song dna: could not save: ${it.message}") }
-        }
+    /** BitChord Audio: all of it as compressed JSON, for the backup. False with nothing to send. */
+    suspend fun export(to: File): Boolean {
+        ensureLoaded()
+        if (cache.size == 0) return false
+        com.music.bitchord.data.StreamJson.writeEntries(to, JSONObject().put("version", VERSION), "songs", cache.jsonEntries(), gzip = true)
+        return true
     }
+
+    val isEmpty: Boolean get() = cache.stored == 0
 
     /**
      * BitChord Audio: a song nobody had anything to say about, looked up on the web
@@ -284,7 +278,6 @@ object SongDna {
         )
         cache[key] = updated
         _changes.value++
-        scheduleSave()
         return updated
     }
 
@@ -338,7 +331,6 @@ object SongDna {
             job.await().also { d ->
                 cache[key] = d
                 _changes.value++
-                scheduleSave()
             }
         } finally {
             inFlight.remove(key)

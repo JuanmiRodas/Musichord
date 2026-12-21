@@ -122,9 +122,10 @@ object StreamJson {
      * Writes `{ top…, "field": { entries… } }` to [file] through a temporary file, each entry
      * turned into text on its own.
      */
-    fun writeEntries(file: File, top: JSONObject, field: String, entries: Sequence<Pair<String, JSONObject>>) {
+    fun writeEntries(file: File, top: JSONObject, field: String, entries: Sequence<Pair<String, JSONObject>>, gzip: Boolean = false) {
         val tmp = File(file.parentFile, file.name + ".tmp")
-        tmp.bufferedWriter(Charsets.UTF_8, 64 * 1024).use { out ->
+        val to = tmp.outputStream().let { if (gzip) java.util.zip.GZIPOutputStream(it, 64 * 1024) else it }
+        to.bufferedWriter(Charsets.UTF_8).buffered(64 * 1024).use { out ->
             out.write("{")
             var first = true
             top.keys().forEach { k ->

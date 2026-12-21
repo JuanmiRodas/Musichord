@@ -73,7 +73,9 @@ object SettingsSync {
     )
 
     /** Files in the app's own storage that follow you. */
-    private val FILES = listOf("lyric_aliases.json", com.music.bitchord.data.names.OfficialNames.FILE, com.music.bitchord.data.SongFamily.FILE, com.music.bitchord.playback.smart.AudioCheck.FILE)
+    // BitChord Audio: not the song families any more (37 MB, sent whole each time one was learnt):
+    // CloudBackup sends them once a week.
+    internal val FILES = listOf("lyric_aliases.json", com.music.bitchord.data.names.OfficialNames.FILE, com.music.bitchord.playback.smart.AudioCheck.FILE)
 
     private val SKIP_EXACT = setOf(
         "sources", "onboarding_complete", "last_version_code", "last_player_screen",
@@ -88,7 +90,7 @@ object SettingsSync {
         "webdav_", "smb_", "spotify_", "discord_", "listenbrainz", "lastfm_",
     )
 
-    private fun synced(key: String): Boolean {
+    internal fun synced(key: String): Boolean {
         val k = key.lowercase()
         return k !in SKIP_EXACT && SKIP_PARTS.none { it in k }
     }
@@ -194,6 +196,8 @@ object SettingsSync {
     }
 
     private suspend fun check(context: Context) {
+        // On the sync server, key by key: PrefsDocs.
+        if (com.music.bitchord.data.library.PrefsDocs.settingsThere) return
         val r = remote() ?: return
         val text = WebDavClient.readText(r.fileUrl, r.user, r.pass, 8 * 1024 * 1024).getOrNull()
         val lastSeen = state(context).getLong(KEY_LAST_SEEN, 0L)
@@ -226,6 +230,7 @@ object SettingsSync {
     }
 
     private suspend fun upload(context: Context) {
+        if (com.music.bitchord.data.library.PrefsDocs.settingsThere) return
         val r = remote() ?: return
         WebDavClient.ensureCollection(r.dirUrl, r.user, r.pass)
         // The files first, each streamed from a copy on disk, only those that changed.

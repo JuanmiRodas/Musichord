@@ -186,6 +186,13 @@ object AudioCheck {
     val progress: StateFlow<Progress> = _progress.asStateFlow()
 
     private val verdicts = ConcurrentHashMap<String, Pair<Verdict, Long>>()
+    /** BitChord Audio: the size of your file when it was heard: another size is another file. */
+    private val heardSize = ConcurrentHashMap<String, Long>()
+    /** BitChord Audio: how often an unsure one was tried; [ENOUGH] once it was really heard and compared. */
+    private val tries = ConcurrentHashMap<String, Int>()
+    private const val ENOUGH = 3
+    private fun sizeOf(copy: String): Long? =
+        WebDavConfig.fileUrlOf(copy)?.let { runCatching { com.music.bitchord.data.remote.RemoteTagStore.sizeOf(it) }.getOrNull() }
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var job: Job? = null
     @Volatile private var store: File? = null
@@ -246,6 +253,8 @@ object AudioCheck {
                 val v = o.getString(k).split(':')
                 val verdict = runCatching { Verdict.valueOf(v[0]) }.getOrNull() ?: return@forEach
                 verdicts[k] = verdict to (v.getOrNull(1)?.toLongOrNull() ?: 0L)
+                v.getOrNull(2)?.toLongOrNull()?.let { heardSize[k] = it }
+                v.getOrNull(3)?.toIntOrNull()?.let { tries[k] = it }
             }
         }
         refreshCounts()
@@ -253,7 +262,7 @@ object AudioCheck {
 
     private fun save() {
         val o = JSONObject()
-        verdicts.forEach { (k, v) -> o.put(k, "${v.first.name}:${v.second}") }
+        verdicts.forEach { (k, v) -> o.put(k, listOf(v.first.name, v.second, heardSize[k] ?: "", tries[k] ?: "").joinToString(":").trimEnd(':')) }
         runCatching { store?.writeText(o.toString()) }
         app?.let { com.music.bitchord.data.sync.SettingsSync.changed(it) }
     }
@@ -292,11 +301,28 @@ object AudioCheck {
             if (!now) delay(120_000)
             val week = 7L * 24 * 3600 * 1000
             val now = System.currentTimeMillis()
-            fun due(k: String) = verdicts[k]?.let { (v, at) -> v == Verdict.UNKNOWN && now - at > week } ?: true
+            // Heard and still unsure stays so: hearing the same two again says the same. Every week
+            // the 1,500 unsure ones were heard anew. Only one that couldn't be had is tried again.
+            fun due(k: String) = verdicts[k]?.let { (v, at) -> v == Verdict.UNKNOWN && now - at > week && (tries[k] ?: 0) < ENOUGH } ?: true
+            // The same file under another name (moved, renamed): what was heard of it goes with it.
+            val bySize = HashMap<String, String>()
+            heardSize.forEach { (k, size) -> bySize[k.substringBefore('|') + "|" + size] = k }
+            var moved = 0
+            fun known(song: String, file: String): Boolean {
+                val k = key(song, file)
+                if (verdicts[k] != null) return false
+                val size = sizeOf(file) ?: return false
+                val old = bySize["$song|$size"] ?: return false
+                verdicts[k] = verdicts[old]?.takeIf { it.first != Verdict.UNKNOWN } ?: return false
+                heardSize[k] = size
+                moved++
+                return true
+            }
             val liked = LikedMusicCache.likedSongs.value.associateBy { it.videoId }
             val pairs = ArrayList<Triple<String, String, String>>() // song, copy id, title
             SourceMap.fileLinks().forEach { (song, file) ->
-                if (due(key(song, file))) pairs += Triple(song, file, liked[song]?.title ?: song)
+                val changed = heardSize[key(song, file)]?.let { was -> sizeOf(file)?.let { it != was } } == true
+                if (changed || (!known(song, file) && due(key(song, file)))) pairs += Triple(song, file, liked[song]?.title ?: song)
             }
             Downloads.savedMetadataSongs().forEach { m ->
                 val uri = m.localUri ?: return@forEach
@@ -306,7 +332,7 @@ object AudioCheck {
             }
             _progress.value = _progress.value.copy(running = true, done = 0, total = pairs.size)
             _pending.value = pairs.map { it.third }
-            TrackLog.d(TAG, "audio check: ${pairs.size} links to listen to")
+            TrackLog.d(TAG, "audio check: ${pairs.size} links to listen to (${pairs.count { verdicts[key(it.first, it.second)] == null }} never heard; $moved known from before their file moved)")
             fun ready(): Boolean {
                 val w = waitingFor(context, force = forced)
                 _progress.value = _progress.value.copy(waiting = w, current = if (w == null) _progress.value.current else null)
@@ -327,24 +353,31 @@ object AudioCheck {
                 // Stopped half way (a pass by hand took over): nothing was heard about this one.
                 kotlinx.coroutines.currentCoroutineContext().ensureActive()
                 verdicts[key(song, copy)] = verdict to System.currentTimeMillis()
+                sizeOf(copy)?.let { heardSize[key(song, copy)] = it }
+                if (verdict == Verdict.UNKNOWN) tries[key(song, copy)] = if (lastBer != null) ENOUGH else (tries[key(song, copy)] ?: 0) + 1
                 _history.value = (listOf(Heard(title, copyName(copy), verdict, lastBer, System.currentTimeMillis())) + _history.value).take(2000)
                 _pending.value = pairs.drop(i + 1).map { it.third }
                 lastBer = null
-                saveHistory()
                 if (verdict == Verdict.DIFFERENT && !copy.startsWith("download:")) {
                     SourceMap.forget(song)
                     TrackLog.d(TAG, "audio check: '$title' — your file is another recording; unlinked")
                 } else if (verdict == Verdict.DIFFERENT) {
                     TrackLog.d(TAG, "audio check: '$title' — the download is another recording")
                 }
-                save()
+                // Megabytes of text: not written after each song.
+                if ((i + 1) % 10 == 0) { save(); saveHistory() }
                 refreshCounts()
                 _progress.value = _progress.value.copy(done = i + 1)
                 next++
                 delay(2_000)
             } }
             while (next < pairs.size) {
-                if (forced) listen() else com.music.bitchord.data.NightShift.work("audio check", ready = ::ready) { listen() }
+                try {
+                    if (forced) listen() else com.music.bitchord.data.NightShift.work("audio check", ready = ::ready) { listen() }
+                } finally {
+                    save()
+                    saveHistory()
+                }
             }
             save()
             val last = System.currentTimeMillis()

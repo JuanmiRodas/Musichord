@@ -76,7 +76,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.structuralEqualityPolicy
 import androidx.compose.runtime.snapshots.Snapshot
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
@@ -773,16 +772,14 @@ private fun rememberLyricClock(
     LaunchedEffect(engine, playhead, isPlaying, active, foreground) {
         if (!isPlaying || !active || !foreground) return@LaunchedEffect
         engine.restart()
-        while (true) {
-            withFrameNanos { frameNanos ->
-                // Readings are stamped on the System.nanoTime clock. The frame
-                // time is that clock too wherever it is a vsync stamp, and is
-                // preferred for being evenly spaced; anywhere it is not, the
-                // two are seconds apart and the real clock is used instead.
-                val system = System.nanoTime()
-                val now = if (abs(system - frameNanos) < SAME_CLOCK_NANOS) frameNanos else system
-                clock.longValue = engine.frame(nanosToMs(now), playhead.reading(isPlaying))
-            }
+        pacedFrames { frameNanos ->
+            // Readings are stamped on the System.nanoTime clock. The frame
+            // time is that clock too wherever it is a vsync stamp, and is
+            // preferred for being evenly spaced; anywhere it is not, the
+            // two are seconds apart and the real clock is used instead.
+            val system = System.nanoTime()
+            val now = if (abs(system - frameNanos) < SAME_CLOCK_NANOS) frameNanos else system
+            clock.longValue = engine.frame(nanosToMs(now), playhead.reading(isPlaying))
         }
     }
     return clock
