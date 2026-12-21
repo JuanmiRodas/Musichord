@@ -35,6 +35,7 @@ object CloudBackup {
         "bitchord_source_choices",
         "bitchord_song_origins",
         "bitchord_video_mode",
+        "bitchord_videos_found",
         "bitchord_bad_lyrics",
         "bitchord_lyric_offsets",
         "bitchord_local_likes",

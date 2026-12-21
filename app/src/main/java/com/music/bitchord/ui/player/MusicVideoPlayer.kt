@@ -287,30 +287,19 @@ object MusicVideoEngine {
             val status = (error.cause as? androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException)?.responseCode
             TrackLog.w(TAG, "video: playback failed at ${loadedCap}p (${error.errorCodeName}${status?.let { ", HTTP $it" } ?: ""})", about = id)
             streams.remove(id)
-            // BitChord Audio: AnimeThemes busy (503, 429 — it answers that for minutes on end,
-            // and asking again only kept the picture away longer): another video of the song
-            // plays for now, AnimeThemes is left alone for a while, and its video comes back later.
             val ref = loadedRef
             val forId = loadedFor
-            // BitChord Audio: AnimeThemes' file turned away outright (Cloudflare's 403 outside a
-            // browser): said once, the song's next video plays, and that file isn't asked again.
-            if (ref?.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES && forId != null && status == 403) {
-                com.music.bitchord.data.video.AnimeThemes.busy()
-                TrackLog.w(TAG, "video: AnimeThemes refused its file (HTTP 403) — the song's next video plays; not asked again", about = id)
-                com.music.bitchord.data.video.VideoMode.notice(com.music.bitchord.R.string.video_animethemes_refused)
+            // BitChord Audio: AnimeThemes' videos play from the phone: this is a copy that can't
+            // be read or decoded. Tried once more, then the song's next video.
+            if (ref?.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES && forId != null) {
+                if ((midRetries.merge(id, 1, Int::plus) ?: 1) <= 1) {
+                    reload()
+                    return
+                }
+                appContext?.let { com.music.bitchord.data.video.ThemeFiles.drop(it, com.music.bitchord.data.video.AnimeThemes.videoOf(ref.id)) }
                 noPicture += id
                 unload()
                 com.music.bitchord.data.video.VideoMode.failed(forId, ref)
-                return
-            }
-            if (ref?.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES && forId != null &&
-                (status == null || status == 429 || status >= 500)
-            ) {
-                com.music.bitchord.data.video.AnimeThemes.busy()
-                TrackLog.w(TAG, "video: AnimeThemes busy (${status ?: error.errorCodeName}) — another video for now", about = id)
-                noPicture += id
-                unload()
-                com.music.bitchord.data.video.VideoMode.failed(forId, ref, transient = true)
                 return
             }
             // BitChord Audio: a file elsewhere (pCloud) turned away for now (too
@@ -551,8 +540,25 @@ object MusicVideoEngine {
         com.music.bitchord.playback.smart.VideoAligner.timeline(forId, ref.key)?.let { return it.map(audioMs) }
         // No pairing from YouTube: the song runs through the video minus the
         // parts SponsorBlock marks as not music (intros, skits, dialogue).
-        if (ref.site == com.music.bitchord.data.video.VideoRef.Site.YOUTUBE) return vm.skipNonMusic(ref.id, audioMs)
-        return audioMs
+        val plain = if (ref.site == com.music.bitchord.data.video.VideoRef.Site.YOUTUBE) vm.skipNonMusic(ref.id, audioMs) else audioMs
+        // BitChord Audio: a TV-size opening under the whole song starts again when it ends, also
+        // before (or without) the measured timeline, which syncs each part when it arrives.
+        return player?.duration?.takeIf { it != C.TIME_UNSET && it > 0L && startsAgain(ref, it) }?.let { plain % it } ?: plain
+    }
+
+    /** Whether a video [lengthMs] long is a short cut of the song, to be looped under it. */
+    private fun startsAgain(ref: com.music.bitchord.data.video.VideoRef, lengthMs: Long): Boolean {
+        if (ref.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES) return true
+        val song = controller?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: return false
+        return lengthMs < song * 0.6
+    }
+
+    /** Whether the video shown goes round under the song instead of running out before it. */
+    private fun loops(lengthMs: Long): Boolean {
+        val ref = loadedRef ?: return false
+        val forId = loadedFor ?: return false
+        if (ref.key == forId || com.music.bitchord.data.video.VideoMode.timeMap(forId, ref) != null) return false
+        return currentTimeline()?.let { it.loopMs > 0 } ?: startsAgain(ref, lengthMs)
     }
 
     /**
@@ -723,7 +729,7 @@ object MusicVideoEngine {
         if (overJob?.isActive == true) return
         overJob = scope.launch {
             while (isActive) {
-                val end = endsAt ?: break
+                val end = endsAt ?: run { _over.value = false; null } ?: break
                 val audio = controller
                 val playingId = audio?.currentMediaItem?.toSong()?.videoId
                 if (audio == null || playingId != end.first) {
@@ -818,6 +824,25 @@ object MusicVideoEngine {
         }?.also { ageGated += videoId }
     }
 
+    /**
+     * BitChord Audio: AnimeThemes didn't give its file. Turned away outright (a 403, a 404): the
+     * song's next video plays and that file isn't asked again. Busy, or no connection: another
+     * video for now, AnimeThemes left alone for a while, and its video comes back later.
+     */
+    private fun themeRefused(ref: com.music.bitchord.data.video.VideoRef, forId: String, status: Int?) {
+        val refusedIt = status != null && status != 429 && status < 500
+        TrackLog.w(TAG, "video: AnimeThemes ${if (refusedIt) "refused its file" else "busy"} (${status ?: "no answer"}) — another video", about = ref.key)
+        if (status != 404) com.music.bitchord.data.video.AnimeThemes.busy()
+        if (status == 403) com.music.bitchord.data.video.VideoMode.notice(com.music.bitchord.R.string.video_animethemes_refused)
+        noPicture += ref.key
+        if (!refusedIt) scope.launch {
+            delay(20 * 60_000L)
+            noPicture -= ref.key
+        }
+        unload()
+        com.music.bitchord.data.video.VideoMode.failed(forId, ref, transient = !refusedIt)
+    }
+
     private fun load(ref: com.music.bitchord.data.video.VideoRef, forId: String) {
         unload()
         val videoId = ref.key
@@ -854,14 +879,17 @@ object MusicVideoEngine {
             return
         }
         if (ref.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES) {
-            val video = com.music.bitchord.data.video.AnimeThemes.videoOf(ref.id)
-            val sound = com.music.bitchord.data.video.AnimeThemes.audioOf(ref.id)
+            val ctx = appContext ?: return
             loadJob = scope.launch {
-                // Its sound alone is a small Ogg: fetched whole for the sync; else read off the WebM.
-                // One connection, not 1 MB pieces: AnimeThemes' server turns away a burst of
-                // requests (the pieces were each one).
-                if (sound != null) loadFile(video, videoId, emptyMap(), sound, emptyMap(), ranged = false, chunked = false)
-                else loadFile(video, videoId, emptyMap(), video, emptyMap(), ranged = true, chunked = false)
+                val got = com.music.bitchord.data.video.ThemeFiles.get(ctx, com.music.bitchord.data.video.AnimeThemes.videoOf(ref.id))
+                if (loadedId != videoId) return@launch
+                val file = got.file
+                if (file == null) {
+                    themeRefused(ref, forId, got.status)
+                    return@launch
+                }
+                val at = android.net.Uri.fromFile(file).toString()
+                loadFile(at, videoId, emptyMap(), at, emptyMap(), ranged = false, chunked = false)
             }
             return
         }
@@ -1028,6 +1056,8 @@ object MusicVideoEngine {
         // BitChord Audio: an HLS playlist (VK's, when it gives no MP4) through its own source.
         val source = if (hls) {
             androidx.media3.exoplayer.hls.HlsMediaSource.Factory(upstream).createMediaSource(MediaItem.fromUri(url))
+        } else if (url.startsWith("file:")) {
+            ProgressiveMediaSource.Factory(androidx.media3.datasource.FileDataSource.Factory()).createMediaSource(MediaItem.fromUri(url))
         } else ProgressiveMediaSource.Factory(if (chunked) ChunkedDataSource.Factory(upstream, CHUNK_BYTES) else upstream)
             .createMediaSource(MediaItem.fromUri(url))
         // Its own sound is decoded only when asked for (the "original audio" switch).
@@ -1103,7 +1133,8 @@ object MusicVideoEngine {
      * request, not on a metered connection or in battery saver), so its picture starts at once.
      */
     fun prewarm(ref: com.music.bitchord.data.video.VideoRef) {
-        if (ref.site != com.music.bitchord.data.video.VideoRef.Site.YOUTUBE) return
+        val theme = ref.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES
+        if (ref.site != com.music.bitchord.data.video.VideoRef.Site.YOUTUBE && !theme) return
         if (AppSettings.meteredConnection.value == true) return
         // BitChord Audio: battery saving — nothing made ready ahead.
         if (!com.music.bitchord.ui.player.PowerSaving.videoAhead) return
@@ -1111,6 +1142,13 @@ object MusicVideoEngine {
         val pm = ctx.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
         if (pm?.isPowerSaveMode == true) return
         val id = ref.key
+        // BitChord Audio: AnimeThemes' is fetched whole while this song plays.
+        if (theme) {
+            if (id !in noPicture && !com.music.bitchord.data.video.AnimeThemes.resting()) scope.launch {
+                com.music.bitchord.data.video.ThemeFiles.get(ctx, com.music.bitchord.data.video.AnimeThemes.videoOf(ref.id))
+            }
+            return
+        }
         val cap = capFor(id)
         if (cachedStream(id, cap) != null || id in noPicture) return
         scope.launch {
@@ -1175,11 +1213,15 @@ object MusicVideoEngine {
         val exo = player ?: return
         if (loadedId == null || exo.playbackState == Player.STATE_IDLE) return
         val speed = audio.playbackParameters.speed
-        val audioPos = videoPosition(audio.currentPosition)
         // BitChord Audio: the picture at (or past) its own end while the song goes on.
         val length = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L }
         val forId = loadedFor
-        if (forId != null && length != null && (exo.playbackState == Player.STATE_ENDED || audioPos >= length - 250L)) {
+        // BitChord Audio: one that loops never "ends": its last moment was taken for the end, and
+        // the cover came back for the rest of the song.
+        val round = length != null && loops(length)
+        val audioPos = videoPosition(audio.currentPosition).let { if (round) it.coerceAtMost((length!! - 300L).coerceAtLeast(0L)) else it }
+        if (round && forId != null && endsAt?.first == forId) endsAt = null
+        if (!round && forId != null && length != null && (exo.playbackState == Player.STATE_ENDED || audioPos >= length - 250L)) {
             markEnded(forId, audio.currentPosition)
             exo.playWhenReady = false
             return

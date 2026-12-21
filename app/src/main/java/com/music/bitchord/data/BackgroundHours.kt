@@ -2,14 +2,12 @@ package com.music.bitchord.data
 
 import android.content.Context
 import android.os.PowerManager
-import com.music.bitchord.playback.smart.AudioCheck
 import kotlinx.coroutines.delay
 import java.util.Calendar
 
 /**
- * BitChord Audio: the hours heavy background work may run — listening to links, writing
- * tags and covers into files, sweeping lyrics, mapping song families: at night only (the
- * hours set in the library check's screen, 01:00–07:00 by default). During the day the
+ * BitChord Audio: the hours heavy background work may run — writing tags and covers
+ * into files, sweeping lyrics, mapping song families: at night only (01:00–07:00). During the day the
  * app does what is asked of it and nothing more.
  *
  * Even at night it steps aside while you are using the app (open, screen on), so a
@@ -39,15 +37,7 @@ object BackgroundHours {
     fun inUse(): Boolean = appOpen && power?.isInteractive != false
 
     /** The night hours, by the clock alone. */
-    fun hours(): Boolean {
-        val s = AudioCheck.schedule.value
-        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        return when {
-            s.fromHour == s.toHour -> true
-            s.fromHour < s.toHour -> h in s.fromHour until s.toHour
-            else -> h >= s.fromHour || h < s.toHour
-        }
-    }
+    fun hours(): Boolean = Calendar.getInstance().get(Calendar.HOUR_OF_DAY) in 1 until 7
 
     fun now(): Boolean {
         if (!hours()) return false

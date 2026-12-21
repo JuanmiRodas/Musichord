@@ -276,8 +276,10 @@ object VideoAligner {
         } ?: return Outcome.NoAudio
         val file = File(context.cacheDir, "video-sync-${audioUrl.hashCode().toUInt()}.audio")
         try {
-            if (!ranged && !download(audioUrl, headers, file)) return Outcome.NoAudio
-            val videoSource: MediaDataSource = if (ranged) HttpRangeSource(audioUrl, headers) else FileSource(file)
+            // BitChord Audio: a video kept on the phone (AnimeThemes') is read where it is.
+            val local = audioUrl.takeIf { it.startsWith("file:") }?.let { android.net.Uri.parse(it).path }
+            if (local == null && !ranged && !download(audioUrl, headers, file)) return Outcome.NoAudio
+            val videoSource: MediaDataSource = if (local != null) FileSource(File(local)) else if (ranged) HttpRangeSource(audioUrl, headers) else FileSource(file)
             val videoPcm = try {
                 AudioDecoder.decodeDownsampled(videoSource, 0.0, MAX_SECONDS, RATE)
             } finally {

@@ -53,6 +53,7 @@ object PrefsDocs {
         "bitchord_lyric_offsets",
         "bitchord_bad_lyrics",
         "bitchord_video_mode",
+        "bitchord_videos_found",
         "bitchord_youtube_twins",
         "bitchord_youtube_refused",
         "bitchord_verified_copies",

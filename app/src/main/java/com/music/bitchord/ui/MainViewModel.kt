@@ -2453,8 +2453,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         step { withContext(Dispatchers.IO) { com.music.bitchord.data.LocalLikes.fillCovers() } }
         // BitChord Audio: karaoke versions out of your likes (asked for once).
         step { dropKaraokeLikes() }
-        // BitChord Audio: every link to your files heard, as Shazam would, before it is trusted.
-        step { com.music.bitchord.playback.smart.AudioCheck.start() }
         // BitChord Audio: missing details (album, artist, cover) filled into your files.
         step { com.music.bitchord.data.covers.MetadataFill.start(getApplication()) }
         // BitChord Audio: the links to your files made by the older matcher, checked once.

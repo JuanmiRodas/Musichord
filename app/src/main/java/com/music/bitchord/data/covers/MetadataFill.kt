@@ -48,8 +48,9 @@ object MetadataFill {
                 if (!wifi() || !com.music.bitchord.data.NightShift.breathe()) break
                 if (prefs?.getBoolean("d:" + m.videoId, false) == true) continue
                 val uri = m.localUri ?: continue
-                // Only a download heard to be this song (see AudioCheck); the rest wait for it.
-                if (!com.music.bitchord.playback.smart.AudioCheck.confirmed(m.videoId, "download:$uri")) continue
+                // Not one heard to be another recording, or that listening couldn't settle (see AudioCheck).
+                val heard = com.music.bitchord.playback.smart.AudioCheck.verdict(m.videoId, "download:$uri")
+                if (heard != null && heard != com.music.bitchord.playback.smart.AudioCheck.Verdict.SAME) continue
                 val info = liked[m.videoId] ?: m
                 if (runCatching { fillDownload(app, uri, info) }.getOrDefault(false)) downloads++
                 prefs?.edit()?.putBoolean("d:" + m.videoId, true)?.apply()

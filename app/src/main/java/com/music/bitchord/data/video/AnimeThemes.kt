@@ -48,18 +48,21 @@ object AnimeThemes {
     private val searched = ConcurrentHashMap<String, List<Theme>>()
 
     /** Themes AnimeThemes finds for [query] (any of song, anime or artist). */
-    suspend fun search(query: String): List<Theme> = withContext(Dispatchers.IO) {
+    suspend fun search(query: String): List<Theme> = ask(query).orEmpty()
+
+    /** As [search]; null when AnimeThemes couldn't be asked, which isn't "it has none". */
+    private suspend fun ask(query: String): List<Theme>? = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
         searched[q]?.let { return@withContext it }
         // Its GraphQL service (what animethemes.moe itself asks); the older REST search after.
-        var themes = graphql(q) ?: rest(q) ?: return@withContext emptyList()
+        var themes = graphql(q) ?: rest(q) ?: return@withContext null
         // Nothing for the whole of it ("OK! Rica Matsumoto": their spelling is "Rika"): the
         // last words dropped, one at a time, down to the title.
         var words = q.split(Regex("\\s+"))
         while (themes.isEmpty() && words.size > 1) {
             words = words.dropLast(1)
-            themes = graphql(words.joinToString(" ")).orEmpty()
+            themes = graphql(words.joinToString(" ")) ?: return@withContext null
         }
         if (searched.size > 200) searched.clear()
         searched[q] = themes
@@ -281,14 +284,15 @@ object AnimeThemes {
 
     /**
      * [song]'s theme on AnimeThemes, when it is one: the same title and the same singer
-     * (both loosely), asked under its title and under its title with the singer.
+     * (both loosely), asked under its title and under its title with the singer. Null when it
+     * has none; throws when it couldn't be asked.
      */
     suspend fun bestFor(song: Song): Theme? {
         val artist = song.artist.split(',', '&').firstOrNull()?.trim().orEmpty()
         val base = song.title.replace(Regex("\\s*[(\\[（【].*?[)\\]）】]\\s*"), " ").trim().ifBlank { song.title }
         val queries = listOf(base, "$base $artist").map { it.trim() }.distinct()
         for (q in queries) {
-            val hit = search(q).firstOrNull { sameTitle(song, it) && sameArtist(song, it) }
+            val hit = (ask(q) ?: throw java.io.IOException("AnimeThemes not answering")).firstOrNull { sameTitle(song, it) && sameArtist(song, it) }
             if (hit != null) {
                 TrackLog.d(TAG, "AnimeThemes: '${song.title}' is ${hit.label} ('${hit.title}' by ${hit.artists.joinToString()}, ${hit.resolution}p)")
                 return hit
