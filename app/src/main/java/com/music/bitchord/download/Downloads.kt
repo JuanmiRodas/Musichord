@@ -928,6 +928,9 @@ object Downloads {
     /** BitChord Audio: the saved downloads' details, for [DownloadLayout]. */
     internal fun savedMetadataSnapshot(): Map<String, SavedSongMetadata> = _savedMetadata.value
 
+    /** BitChord Audio: the library file to download a song from when the song links don't know it (found by the matcher). */
+    internal val libraryFileOverride = java.util.concurrent.ConcurrentHashMap<String, String>()
+
     /** BitChord Audio: the FLAC downloads on the phone, for the log (no file is touched). */
     private fun logFlacDownloads() {
         val metas = _savedMetadata.value.values.distinctBy { it.uri }
@@ -1777,7 +1780,7 @@ object Downloads {
         // (see [DownloadLayout.place]) — before any other source is looked at. Only when pCloud
         // can't give it does the song go to the sources and YouTube as before.
         if (DownloadSkips.allowed(DownloadSkips.Choice.MY_LIBRARY)) {
-            com.music.bitchord.data.library.LibraryLinks.libraryFileFor(track.videoId)
+            (com.music.bitchord.data.library.LibraryLinks.libraryFileFor(track.videoId) ?: libraryFileOverride[track.videoId])
                 ?.takeIf { it != track.videoId }
                 ?.let { com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(it) }
                 ?.let { url ->

@@ -123,7 +123,7 @@ object DownloadUpgrader {
         if (flac) {
             val library = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(videoId)
                 ?.takeUnless { android.net.Uri.decode(it).endsWith(".flac", ignoreCase = true) } ?: return
-            if (prefs?.getString(LIB + videoId, null) == library || !AppSettings.ownFilesAllowedNow) return
+            if (!AppSettings.ownFilesAllowedNow) return
             if (!upgradingNow.add(videoId)) return
             val app = context.applicationContext
             scope.launch {
@@ -207,16 +207,28 @@ object DownloadUpgrader {
             val flacs = all.filter { LocalLikes.isYouTubeId(it.videoId) && isFlac(it) }.distinctBy { it.localUri }
             if (flacs.isEmpty()) return@launch
             var done = 0
-            var none = 0
+            var stillFlac = 0
             var failed = 0
+            val none = ArrayList<String>()
+            fun flacPath(id: String) = android.net.Uri.decode(id).endsWith(".flac", ignoreCase = true)
             TrackLog.d(TAG, "FLAC downloads: ${flacs.size} to make again from Biblioteca")
             for (song in flacs) {
                 while (isActive && AppSettings.meteredConnection.value != false) delay(60_000)
-                val library = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(song.videoId)
-                    ?.takeUnless { android.net.Uri.decode(it).endsWith(".flac", ignoreCase = true) }
-                if (library == null) { none++; continue }
-                if (prefs?.getString(LIB + song.videoId, null) == library) continue
+                // The song links' file; else the same recording found among the library's files
+                // (old downloads were made under ids the links don't list).
+                val linked = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(song.videoId)
+                val matched = if (linked == null || flacPath(linked)) runCatching {
+                    val secs = song.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }?.fold(0) { a, p -> a * 60 + p }?.takeIf { it > 0 }
+                    com.music.bitchord.data.sources.OwnFileMatcher.matches(song.title, song.artist, secs, song.albumName)
+                        .firstOrNull { com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(it.videoId) && !flacPath(it.videoId) }?.videoId
+                }.getOrNull() else null
+                val library = linked?.takeUnless(::flacPath) ?: matched
+                if (library == null) {
+                    if (linked != null) stillFlac++ else none += "${song.title} — ${song.artist}"
+                    continue
+                }
                 if (!upgradingNow.add(song.videoId)) continue
+                if (linked == null || flacPath(linked)) Downloads.libraryFileOverride[song.videoId] = library
                 try {
                     if (fromLibrary(app, song, library)) {
                         prefs?.edit()?.putString(LIB + song.videoId, library)?.apply()
@@ -224,10 +236,12 @@ object DownloadUpgrader {
                     } else failed++
                 } finally {
                     upgradingNow -= song.videoId
+                    Downloads.libraryFileOverride.remove(song.videoId)
                 }
                 delay(PAUSE_MS)
             }
-            TrackLog.d(TAG, "FLAC downloads: $done made again from Biblioteca, $none with no non-FLAC file there (kept), $failed not saved (kept)")
+            none.forEach { TrackLog.d(TAG, "FLAC download kept (no file of it in Biblioteca): $it") }
+            TrackLog.d(TAG, "FLAC downloads: $done made again from Biblioteca, ${none.size} with no file there, $stillFlac still FLAC there, $failed not saved (all kept)")
         }
     }
 
