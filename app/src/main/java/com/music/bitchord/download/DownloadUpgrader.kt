@@ -187,6 +187,50 @@ object DownloadUpgrader {
 
     private const val LIB = "lib:"
 
+    @Volatile private var flacRun: Job? = null
+
+    /**
+     * BitChord Audio: every FLAC download on the phone made again from its file in Biblioteca as
+     * it is now, one after another, without waiting for each to play (you asked for it). Only on
+     * Wi-Fi; each FLAC is removed once its new file is saved. Songs with no library file, or
+     * whose library file is still FLAC, stay as they are. Started once a run.
+     */
+    fun replaceFlacs(context: Context) {
+        if (flacRun?.isActive == true) return
+        if (prefs == null) prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val app = context.applicationContext
+        flacRun = scope.launch {
+            delay(30_000)
+            val all = runCatching { Downloads.getDownloadedSongs(app) }.getOrDefault(emptyList())
+            fun isFlac(s: com.music.bitchord.data.model.Song) = s.downloadFormat?.contains("FLAC", ignoreCase = true) == true ||
+                android.net.Uri.decode(s.localUri.orEmpty()).endsWith(".flac", ignoreCase = true)
+            val flacs = all.filter { LocalLikes.isYouTubeId(it.videoId) && isFlac(it) }.distinctBy { it.localUri }
+            if (flacs.isEmpty()) return@launch
+            var done = 0
+            var none = 0
+            var failed = 0
+            TrackLog.d(TAG, "FLAC downloads: ${flacs.size} to make again from Biblioteca")
+            for (song in flacs) {
+                while (isActive && AppSettings.meteredConnection.value != false) delay(60_000)
+                val library = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(song.videoId)
+                    ?.takeUnless { android.net.Uri.decode(it).endsWith(".flac", ignoreCase = true) }
+                if (library == null) { none++; continue }
+                if (prefs?.getString(LIB + song.videoId, null) == library) continue
+                if (!upgradingNow.add(song.videoId)) continue
+                try {
+                    if (fromLibrary(app, song, library)) {
+                        prefs?.edit()?.putString(LIB + song.videoId, library)?.apply()
+                        done++
+                    } else failed++
+                } finally {
+                    upgradingNow -= song.videoId
+                }
+                delay(PAUSE_MS)
+            }
+            TrackLog.d(TAG, "FLAC downloads: $done made again from Biblioteca, $none with no non-FLAC file there (kept), $failed not saved (kept)")
+        }
+    }
+
     /** BitChord Audio: [videoId]'s download was just made from [library] — nothing to make again. */
     fun markFromLibrary(videoId: String, library: String) {
         prefs?.edit()?.putString(LIB + videoId, library)?.apply()

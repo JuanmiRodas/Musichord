@@ -178,6 +178,7 @@ object Downloads {
             // BitChord Audio: which downloads on the phone are FLAC (kept as they were when
             // made from a FLAC file of the library), listed in the log once a run.
             runCatching { logFlacDownloads() }
+            runCatching { DownloadUpgrader.replaceFlacs(context.applicationContext) }
             // BitChord Audio: Music/BitChord follows Biblioteca — each time the song links are
             // read anew, downloads of the library's songs go where the library has them now.
             com.music.bitchord.data.library.LibraryLinks.version.collect { v ->
