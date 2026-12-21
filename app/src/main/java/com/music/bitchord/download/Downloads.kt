@@ -175,6 +175,9 @@ object Downloads {
             // whole Music/BitChord folder) are forgotten at once, so they can be downloaded again.
             runCatching { getDownloadedSongs(context.applicationContext) }
             runCatching { DownloadLayout.reorganise(context.applicationContext) }
+            // BitChord Audio: which downloads on the phone are FLAC (kept as they were when
+            // made from a FLAC file of the library), listed in the log once a run.
+            runCatching { logFlacDownloads() }
             // BitChord Audio: Music/BitChord follows Biblioteca — each time the song links are
             // read anew, downloads of the library's songs go where the library has them now.
             com.music.bitchord.data.library.LibraryLinks.version.collect { v ->
@@ -923,6 +926,17 @@ object Downloads {
 
     /** BitChord Audio: the saved downloads' details, for [DownloadLayout]. */
     internal fun savedMetadataSnapshot(): Map<String, SavedSongMetadata> = _savedMetadata.value
+
+    /** BitChord Audio: the FLAC downloads on the phone, for the log (no file is touched). */
+    private fun logFlacDownloads() {
+        val metas = _savedMetadata.value.values.distinctBy { it.uri }
+        fun isFlac(m: SavedSongMetadata): Boolean =
+            android.net.Uri.decode(m.uri).endsWith(".flac", ignoreCase = true) ||
+                savedEntry(m.videoId)?.second?.contains("FLAC", ignoreCase = true) == true
+        val flac = metas.filter(::isFlac).sortedWith(compareBy({ it.artist.lowercase() }, { it.title.lowercase() }))
+        Log.d(TAG, "downloads on the phone: ${metas.size} files, ${flac.size} of them FLAC")
+        flac.forEach { m -> Log.d(TAG, "FLAC download: ${m.title} — ${m.artist}${m.albumName?.let { " ($it)" }.orEmpty()} · ${android.net.Uri.decode(m.uri).substringAfterLast('/')}") }
+    }
 
     @Volatile private var exporting: Job? = null
 
