@@ -114,9 +114,30 @@ object DownloadUpgrader {
      */
     fun onPlaying(context: Context, videoId: String) {
         if (prefs == null) prefs = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        if (!AppSettings.upgradeDownloads.value || AppSettings.meteredConnection.value != false) return
+        if (AppSettings.meteredConnection.value != false) return
         if (!LocalLikes.isYouTubeId(videoId)) return
         val (uri, format) = Downloads.savedEntry(videoId) ?: return
+        // BitChord Audio: a FLAC download is made again from the library's file as it is now
+        // (Biblioteca no longer keeps FLAC) — you asked for the phone to follow Biblioteca.
+        val flac = format?.contains("FLAC", ignoreCase = true) == true || android.net.Uri.decode(uri).endsWith(".flac", ignoreCase = true)
+        if (flac) {
+            val library = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(videoId)
+                ?.takeUnless { android.net.Uri.decode(it).endsWith(".flac", ignoreCase = true) } ?: return
+            if (prefs?.getString(LIB + videoId, null) == library || !AppSettings.ownFilesAllowedNow) return
+            if (!upgradingNow.add(videoId)) return
+            val app = context.applicationContext
+            scope.launch {
+                try {
+                    val song = Downloads.getDownloadedSongs(app).firstOrNull { it.videoId == videoId && it.localUri == uri } ?: return@launch
+                    if (fromLibrary(app, song, library)) prefs?.edit()?.putString(LIB + videoId, library)?.apply()
+                } finally {
+                    upgradingNow -= videoId
+                }
+            }
+            return
+        }
+        // The rest only with "Improve downloads" on in Settings.
+        if (!AppSettings.upgradeDownloads.value) return
         // BitChord Audio: already good enough — no library copy, no better copy looked for.
         if ((savedKbps(format) ?: 0) >= GOOD_ENOUGH_KBPS) return
         // BitChord Audio: a download not made from the song's file in the Mac's library (an old
