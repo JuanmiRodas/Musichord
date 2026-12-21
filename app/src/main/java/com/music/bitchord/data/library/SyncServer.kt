@@ -26,17 +26,19 @@ import javax.net.ssl.SSLContext
 import javax.net.ssl.X509TrustManager
 
 /**
- * BitChord Audio: the sync server (Oracle Cloud) — one database of likes for this phone and
+ * BitChord Audio: the sync server (Cloudflare, or Oracle Cloud) — one database of likes for this phone and
  * the Mac, instead of a file each in pCloud.
  *
- * - Where it is comes from pCloud (`.bitchord-library/server.json`: `url` and `pin`, the hash
- *   of its certificate's key — not secret); the access key is typed in Settings › Services.
+ * - Where it is comes from pCloud (`.bitchord-library/server.json`: `url`, and for a server
+ *   with its own certificate `pin`, the hash of its key — not secret); the access key is
+ *   typed in Settings › Services.
  * - Every like and un-like made here goes to it a few seconds later ([send]); what waits for
  *   a connection is kept in order and sent when there is one.
  * - What the other devices did comes back at once: while the app is open, a request waits on
  *   the server until something changes (up to 50 s, then again); in the background, every
  *   15 minutes. Each one is applied like a BitChord Likes line ([BitChordLikes.applyOther]).
- * - Its certificate is its own, so only that exact key is trusted ([pin]).
+ * - A server with its own certificate (Oracle) is trusted by that exact key only; one on
+ *   Cloudflare by the system, like any site.
  *
  * pCloud's BitChord Likes files go on being written too, until the Mac talks to the server.
  */
@@ -108,7 +110,7 @@ object SyncServer {
 
     private fun config(): Config? = runCatching {
         val o = JSONObject(prefs?.getString(CONFIG, null) ?: return null)
-        Config(o.getString("url").trimEnd('/'), o.getString("pin"))
+        Config(o.getString("url").trimEnd('/'), o.optString("pin"))
     }.getOrNull()
 
     /** Where the server is, from pCloud (written when it was set up). */
@@ -120,7 +122,8 @@ object SyncServer {
         val o = JSONObject(text)
         val url = o.optString("url").trimEnd('/')
         val pin = o.optString("pin")
-        if (!url.startsWith("https://") || !pin.startsWith("sha256/")) return
+        // A pin only for a server with its own certificate (Oracle); Cloudflare's is a normal one.
+        if (!url.startsWith("https://") || (pin.isNotEmpty() && !pin.startsWith("sha256/"))) return
         val before = prefs?.getString(CONFIG, null)
         val now = JSONObject().put("url", url).put("pin", pin).toString()
         if (before != now) {
@@ -134,7 +137,16 @@ object SyncServer {
 
     private val clients = java.util.concurrent.ConcurrentHashMap<String, OkHttpClient>()
 
-    private fun client(c: Config): OkHttpClient = clients.getOrPut(c.pin) {
+    /** A server with an ordinary certificate (Cloudflare): the system's trust. */
+    private val plainClient: OkHttpClient by lazy {
+        OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(70, TimeUnit.SECONDS)
+            .writeTimeout(30, TimeUnit.SECONDS)
+            .build()
+    }
+
+    private fun client(c: Config): OkHttpClient = if (c.pin.isEmpty()) plainClient else clients.getOrPut(c.pin) {
         val want = c.pin.removePrefix("sha256/")
         val trust = object : X509TrustManager {
             override fun checkClientTrusted(chain: Array<out X509Certificate>, authType: String) = throw java.security.cert.CertificateException("no clients")
