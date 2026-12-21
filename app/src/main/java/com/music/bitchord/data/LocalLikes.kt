@@ -32,6 +32,17 @@ object LocalLikes {
     private const val LIKED = "liked:"
     private const val GONE = "gone:"
 
+    /**
+     * BitChord Audio: [id] was un-liked (a local like taken away, or an un-like kept by
+     * Liked Music): a moved like never lands on it — that brought un-liked copies back.
+     */
+    private fun unlikedHere(id: String): Boolean =
+        prefs?.contains(GONE + id) == true || LikedMusicCache.wasUnliked(id)
+
+    /** BitChord Audio: when the like of [id] here was made (0 when not known). */
+    private fun likedTime(id: String): Long =
+        runCatching { prefs?.getString(LIKED + id, null)?.let { JSONObject(it).optLong("at", 0L) } }.getOrNull() ?: 0L
+
     private var prefs: SharedPreferences? = null
 
     private val _links = MutableStateFlow<Map<String, String>>(emptyMap())
@@ -184,6 +195,11 @@ object LocalLikes {
     fun moveLike(oldId: String, now: Song, why: String): Boolean {
         val old = _liked.value[oldId] ?: return false
         if (now.videoId == oldId || _liked.value.containsKey(now.videoId)) return false
+        if (unlikedHere(now.videoId)) {
+            TrackLog.d("BitChord", "likes: '${old.title}' not moved to $why — that copy was un-liked")
+            return false
+        }
+        val at = likedTime(oldId)
         val anchor = anchors[oldId]
         val kept = now.copy(thumbnailUrl = now.thumbnailUrl ?: old.thumbnailUrl, durationText = now.durationText ?: old.durationText)
         anchors.remove(oldId)
@@ -191,8 +207,7 @@ object LocalLikes {
         _liked.value = _liked.value - oldId + (kept.videoId to kept)
         prefs?.edit()
             ?.remove(LIKED + oldId)
-            ?.putString(LIKED + kept.videoId, songJson(kept, anchor))
-            ?.remove(GONE + kept.videoId)
+            ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
             ?.apply()
         TrackLog.d("BitChord", "likes: '${old.title}' — the like moves to $why (${runCatching { java.net.URLDecoder.decode(kept.videoId.substringAfterLast('/'), "UTF-8") }.getOrDefault(kept.videoId)})")
         CloudBackup.soon(PREFS)
@@ -295,7 +310,7 @@ object LocalLikes {
                         p.edit().putString(FORMER_COVER + id, url).apply()
                         val cleared = s.copy(thumbnailUrl = null)
                         _liked.value = _liked.value + (id to cleared)
-                        p.edit().putString(LIKED + id, songJson(cleared, anchors[id])).apply()
+                        p.edit().putString(LIKED + id, songJson(cleared, anchors[id], likedTime(id))).apply()
                         redone++
                     }
                     p.edit().putBoolean("covers_v3", true).apply()
@@ -321,7 +336,7 @@ object LocalLikes {
                     val length = inLibrary(id)?.durationText ?: continue
                     val updated = s.copy(durationText = length)
                     _liked.value = _liked.value + (id to updated)
-                    prefs?.edit()?.putString(LIKED + id, songJson(updated, anchors[id]))?.apply()
+                    prefs?.edit()?.putString(LIKED + id, songJson(updated, anchors[id], likedTime(id)))?.apply()
                     continue
                 }
                 val shown = withCover(s)
@@ -374,7 +389,7 @@ object LocalLikes {
                 found[id] = cover to length
                 val updated = s.copy(thumbnailUrl = s.thumbnailUrl ?: cover, durationText = s.durationText ?: length)
                 _liked.value = _liked.value + (id to updated)
-                prefs?.edit()?.putString(LIKED + id, songJson(updated, anchors[id]))?.apply()
+                prefs?.edit()?.putString(LIKED + id, songJson(updated, anchors[id], likedTime(id)))?.apply()
                 TrackLog.d("BitChord", "likes: a cover for '${s.title}' — ${cover?.take(60) ?: "none"}")
             }
         } finally {
@@ -467,8 +482,14 @@ object LocalLikes {
      * they answered 404: no playing, no download, no cover) moved onto the same song in the
      * library just listed: in the same folder first, else anywhere. Its place in the list kept.
      */
-    fun relink(library: List<Song>) {
+    fun relink(library: List<Song>, complete: Boolean = true) {
         if (library.isEmpty()) return
+        // BitChord Audio: only over a listing read whole — with folders missing, files there
+        // looked gone and their likes jumped to other copies (some of them un-liked).
+        if (!complete) {
+            TrackLog.d("BitChord", "likes: library listing incomplete; no likes moved")
+            return
+        }
         fun dec(u: String) = runCatching { java.net.URLDecoder.decode(u.replace("+", "%2B"), "UTF-8") }.getOrDefault(u)
         val here = library.mapTo(HashSet()) { dec(it.videoId) }
         val stale = _liked.value.values.filter { it.videoId.startsWith("webdav:") && dec(it.videoId) !in here }
@@ -480,9 +501,10 @@ object LocalLikes {
             val artistKey = OwnFileMatcher.key(old.artist.split(',', '&', '·').first().trim())
             val pool = (byArtist[artistKey].orEmpty()).ifEmpty { library }
             val folder = dec(old.videoId).substringBeforeLast('/')
-            val match = pool.filter { dec(it.videoId) !in taken && sameSong(old, it) }
+            val match = pool.filter { dec(it.videoId) !in taken && !unlikedHere(it.videoId) && sameSong(old, it) }
                 .minByOrNull { if (dec(it.videoId).substringBeforeLast('/') == folder) 0 else 1 }
                 ?: continue
+            val at = likedTime(old.videoId)
             val anchor = anchors[old.videoId]
             val kept = match.copy(thumbnailUrl = match.thumbnailUrl ?: old.thumbnailUrl, durationText = match.durationText ?: old.durationText)
             anchors.remove(old.videoId)
@@ -490,8 +512,7 @@ object LocalLikes {
             _liked.value = _liked.value - old.videoId + (kept.videoId to kept)
             prefs?.edit()
                 ?.remove(LIKED + old.videoId)
-                ?.putString(LIKED + kept.videoId, songJson(kept, anchor))
-                ?.remove(GONE + kept.videoId)
+                ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
                 ?.apply()
             taken += dec(kept.videoId)
             moved++
@@ -533,8 +554,9 @@ object LocalLikes {
             val url = WebDavConfig.fileUrlOf(old.videoId) ?: continue
             if (exists(url)) { stillThere += old.videoId; continue }
             val folder = dec(old.videoId).substringBeforeLast('/')
-            val match = files.filter { dec(it.videoId) !in taken && sameSong(old, it) }
+            val match = files.filter { dec(it.videoId) !in taken && !unlikedHere(it.videoId) && sameSong(old, it) }
                 .minByOrNull { if (dec(it.videoId).substringBeforeLast('/') == folder) 0 else 1 } ?: continue
+            val at = likedTime(old.videoId)
             val anchor = anchors[old.videoId]
             val kept = match.copy(thumbnailUrl = match.thumbnailUrl ?: old.thumbnailUrl, durationText = match.durationText ?: old.durationText)
             anchors.remove(old.videoId)
@@ -542,8 +564,7 @@ object LocalLikes {
             _liked.value = _liked.value - old.videoId + (kept.videoId to kept)
             prefs?.edit()
                 ?.remove(LIKED + old.videoId)
-                ?.putString(LIKED + kept.videoId, songJson(kept, anchor))
-                ?.remove(GONE + kept.videoId)
+                ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
                 ?.apply()
             taken += dec(kept.videoId)
             moved++
@@ -564,7 +585,7 @@ object LocalLikes {
         val song = old.copy(title = song0.title, artist = song0.artist, albumName = song0.albumName ?: old.albumName)
         val anchor = anchors[song.videoId] ?: TOP
         _liked.value = _liked.value + (song.videoId to song)
-        prefs?.edit()?.putString(LIKED + song.videoId, songJson(song, anchor))?.apply()
+        prefs?.edit()?.putString(LIKED + song.videoId, songJson(song, anchor, likedTime(song.videoId)))?.apply()
         CloudBackup.soon(PREFS)
         TrackLog.d("BitChord", "likes: '${old.title}' · ${old.artist} shown as your file: '${song.title}' · ${song.artist}")
     }
@@ -642,11 +663,12 @@ object LocalLikes {
             val anchor = LikedMusicCache.likedSongs.value.firstOrNull { it.videoId != id }?.videoId ?: TOP
             anchors[id] = anchor
             _liked.value = _liked.value + (id to song)
-            prefs?.edit()?.putString(LIKED + id, songJson(song, anchor))?.remove(GONE + id)?.apply()
+            prefs?.edit()?.putString(LIKED + id, songJson(song, anchor, System.currentTimeMillis()))?.remove(GONE + id)?.apply()
         } else {
             _liked.value = _liked.value - id
-            // Marked, so pCloud's copy doesn't bring it back.
-            prefs?.edit()?.remove(LIKED + id)?.putBoolean(GONE + id, true)?.apply()
+            // Marked, so pCloud's copy doesn't bring it back — with its time (BitChord Audio),
+            // so a later like elsewhere still can ([CloudBackup]: the latest wins).
+            prefs?.edit()?.remove(LIKED + id)?.putLong(GONE + id, System.currentTimeMillis())?.apply()
         }
         // BitChord Audio: these likes live nowhere else — to pCloud right away.
         CloudBackup.soon(PREFS)
@@ -685,8 +707,10 @@ object LocalLikes {
             }
     }
 
-    private fun songJson(s: Song, anchor: String? = null): String = JSONObject().apply {
+    private fun songJson(s: Song, anchor: String? = null, at: Long? = null): String = JSONObject().apply {
         anchor?.let { put("anchor", it) }
+        // BitChord Audio: when it was liked, so a backup merge can tell which came last.
+        at?.takeIf { it > 0L }?.let { put("at", it) }
         put("id", s.videoId)
         put("title", s.title)
         put("artist", s.artist)

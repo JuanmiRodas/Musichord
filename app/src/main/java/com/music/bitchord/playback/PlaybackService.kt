@@ -1206,6 +1206,8 @@ class PlaybackService : MediaLibraryService() {
             com.music.bitchord.download.DownloadUpgrader.onTrackChanged(this@PlaybackService)
             mediaItem?.localConfiguration?.uri?.scheme?.let { scheme ->
                 if (scheme == "content" || scheme == "file") {
+                    // BitChord Audio: a download without its quality gets it from its file.
+                    com.music.bitchord.download.Downloads.fillFormat(this@PlaybackService, mediaItem.mediaId)
                     com.music.bitchord.download.DownloadUpgrader.onPlaying(this@PlaybackService, mediaItem.mediaId)
                 }
             }

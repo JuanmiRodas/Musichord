@@ -297,6 +297,8 @@ fun SettingsScreen(
     val exportDownloads by AppSettings.exportDownloads.collectAsStateWithLifecycle()
     val syncDownloadedPlaylists by AppSettings.syncDownloadedPlaylists.collectAsStateWithLifecycle()
     val downloadLikedSongs by AppSettings.downloadLikedSongs.collectAsStateWithLifecycle()
+    val likedSyncNotifications by AppSettings.likedSyncNotifications.collectAsStateWithLifecycle()
+    var showLikeHistory by remember { mutableStateOf(false) }
     val stopOnTaskRemoved by AppSettings.stopOnTaskRemoved.collectAsStateWithLifecycle()
     val hideVolumeBar by AppSettings.hideVolumeBar.collectAsStateWithLifecycle()
     val hideStatusBarInPlayer by AppSettings.hideStatusBarInPlayer.collectAsStateWithLifecycle()
@@ -886,6 +888,25 @@ fun SettingsScreen(
                     checked = downloadLikedSongs,
                     onCheckedChange = AppSettings::setDownloadLikedSongs,
                     subtitle = stringResource(R.string.download_liked_songs_subtitle),
+                )
+            }
+            // BitChord Audio: the notification of songs new in Liked Music, and where likes came from.
+            val likedNoticeTitle = stringResource(R.string.liked_sync_notifications)
+            row(likedNoticeTitle, "liked", "notification", "added") {
+                SettingsSubRow(
+                    title = likedNoticeTitle,
+                    checked = likedSyncNotifications,
+                    onCheckedChange = AppSettings::setLikedSyncNotifications,
+                    subtitle = stringResource(R.string.liked_sync_notifications_subtitle),
+                    enabled = downloadLikedSongs,
+                )
+            }
+            val likeHistoryTitle = stringResource(R.string.like_history_title)
+            row(likeHistoryTitle, "liked", "history", "un-liked") {
+                SettingsRow(
+                    title = likeHistoryTitle,
+                    subtitle = stringResource(R.string.like_history_subtitle),
+                    onClick = { showLikeHistory = true },
                 )
             }
         }
@@ -2623,6 +2644,8 @@ fun SettingsScreen(
         )
         }
     }
+
+    if (showLikeHistory) LikeHistoryDialog(onDismiss = { showLikeHistory = false })
 
     // Everything in the Cached songs folder goes with it, so say so first.
     if (confirmClearSongCache) {

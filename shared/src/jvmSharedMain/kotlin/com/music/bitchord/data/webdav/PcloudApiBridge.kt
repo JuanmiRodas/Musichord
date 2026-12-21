@@ -9,10 +9,12 @@ import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.longOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Interceptor
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Protocol
 import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 import okhttp3.Response
 import okhttp3.ResponseBody.Companion.toResponseBody
 import java.net.URLDecoder
@@ -406,6 +408,69 @@ object PcloudApiBridge {
         }
         return notFound(request)
     }
+
+    // ---- BitChord Audio: appending to a file ----------------------------------------------
+
+    /**
+     * Its own client with a single connection: pCloud's file descriptors live on the TCP
+     * connection that opened them (docs.pcloud.com, «File Descriptors»), so open, write and
+     * close must go down the same one.
+     */
+    private val appendClient: okhttp3.OkHttpClient by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .connectionPool(okhttp3.ConnectionPool(1, 30, java.util.concurrent.TimeUnit.SECONDS))
+            .dispatcher(okhttp3.Dispatcher().apply { maxRequests = 1; maxRequestsPerHost = 1 })
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .connectTimeout(20, java.util.concurrent.TimeUnit.SECONDS)
+            .readTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
+            .build()
+    }
+    private val appendLock = Any()
+
+    /**
+     * BitChord Audio: [data] added at the end of the pCloud file at [fileUrl] (its WebDAV
+     * address), created when missing — `file_open` with O_WRITE | O_CREAT | O_APPEND, then
+     * `file_write` and `file_close`, all on one connection. Only the new bytes travel; nothing
+     * already in the file is read or written again. Needs a pCloud session (the app's sign-in
+     * token): without one, or on any error, it fails and the caller writes the file whole.
+     */
+    fun append(fileUrl: String, data: ByteArray): Result<Unit> = runCatching {
+        val url = fileUrl.toHttpUrlOrNull() ?: error("not an address: $fileUrl")
+        require(isPcloudHost(url.host)) { "not a pCloud address" }
+        val bearer = oauthToken?.takeIf { it.isNotBlank() }
+        val signed = if (bearer == null) token else null
+        require(bearer != null || signed != null) { "no pCloud session" }
+        val api = (if (bearer != null) oauthApi else null) ?: preferredApi ?: apiHost(url.host)
+        val auth = authParam(signed.orEmpty(), bearer)
+        val decoded = runCatching { URLDecoder.decode(url.encodedPath.replace("+", "%2B"), "UTF-8") }.getOrDefault(url.encodedPath)
+        val path = Normalizer.normalize(decoded, Normalizer.Form.NFC)
+        synchronized(appendLock) {
+            fun send(method: String, params: String, body: ByteArray?): JsonObject {
+                val builder = Request.Builder().url("https://$api/$method?$auth$params").header("Connection", "keep-alive")
+                if (body != null) builder.put(body.toRequestBody(null, 0, body.size))
+                return appendClient.newCall(builder.build()).execute().use { r ->
+                    json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject
+                }
+            }
+            fun ok(result: JsonObject, what: String) {
+                checkToken(result)
+                val code = result["result"]?.jsonPrimitive?.intOrNull ?: -1
+                if (code != 0) error("pCloud $what refused ($code: ${result["error"]?.jsonPrimitive?.content})")
+            }
+            val opened = send("file_open", "&flags=0x0442&path=" + enc(path), null)
+            ok(opened, "file_open")
+            val fd = opened["fd"]?.jsonPrimitive?.longOrNull ?: error("pCloud gave no file descriptor")
+            try {
+                val written = send("file_write", "&fd=$fd", data)
+                ok(written, "file_write")
+                val bytes = written["bytes"]?.jsonPrimitive?.longOrNull
+                if (bytes != null && bytes != data.size.toLong()) error("pCloud wrote $bytes of ${data.size} bytes")
+            } finally {
+                runCatching { send("file_close", "&fd=$fd", null) }
+            }
+        }
+        Unit
+    }.onFailure { lastError = it.message }
 
     private fun notFound(request: Request): Response =
         synthetic(request, 404, "Not Found", "", "text/plain", null)

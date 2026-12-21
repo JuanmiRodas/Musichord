@@ -1238,6 +1238,22 @@
     <string name="playlist_sync_ask_title">New songs in %1$s: %2$d</string>
     <string name="playlist_sync_ask_text">Tap to download</string>
     <string name="playlist_sync_done_title">Added to %1$s: %2$d</string>
+    <string name="liked_sync_more">and %1$d more</string>
+    <string name="liked_sync_notifications">Notify songs new in Liked Music</string>
+    <string name="liked_sync_notifications_subtitle">One notification with the songs downloaded and where each like came from</string>
+    <string name="like_history_title">Like history</string>
+    <string name="like_history_subtitle">Every like and un-like, and where it came from</string>
+    <string name="like_history_empty">Nothing yet.</string>
+    <string name="like_history_liked">liked</string>
+    <string name="like_history_unliked">un-liked</string>
+    <string name="like_from_phone">on this phone</string>
+    <string name="like_from_mac">from the Mac</string>
+    <string name="like_from_mac_youtube">YouTube Music, seen by the Mac</string>
+    <string name="like_from_import">Mac import (Spotify, review)</string>
+    <string name="like_from_youtube">YouTube Music, outside the app</string>
+    <string name="like_from_unliked_again">un-liked again on YouTube</string>
+    <string name="like_from_backup">pCloud backup</string>
+    <string name="like_from_other">another device</string>
     <string name="playlist_updates_channel">Playlist updates</string>
 
     <string name="output_precision">Output precision</string>

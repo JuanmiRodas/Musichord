@@ -74,6 +74,10 @@ object DownloadUpgrader {
             .filter { LocalLikes.isYouTubeId(it.videoId) }
             .filter { (savedKbps(it.downloadFormat) ?: 0) < GOOD_ENOUGH_KBPS }
             .filter { now - (prefs?.getLong(it.videoId, 0L) ?: 0L) > RECHECK_MS }
+            // BitChord Audio: not a song with a file in your library: its "better copy" was that
+            // same file, already in Music — adopted as it was, then waited on for 10 minutes,
+            // one song after another all night, each with a download notification.
+            .filter { com.music.bitchord.data.library.LibraryLinks.libraryFileFor(it.videoId, it) == null }
         if (songs.isEmpty()) return
         TrackLog.d(TAG, "download upgrade: checking ${songs.size} downloads for a better copy")
         for (song in songs) {

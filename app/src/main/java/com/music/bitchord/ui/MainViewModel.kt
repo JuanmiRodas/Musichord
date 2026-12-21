@@ -1209,8 +1209,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     viewModelScope.launch { YtMusicRepository.rate(id, LikeStatus.INDIFFERENT) }
                 }
             }
+            // BitChord Audio: every id song-links.json gives this recording (your file, its other
+            // places, its YouTube songs — never a cover or another version): un-liked too, so no
+            // other copy of the same recording brings it back. Only those YouTube still has
+            // liked are asked of YouTube, 4 s apart.
+            val linked = runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }
+                .getOrDefault(emptySet()) - same - twins - videoId
+            if (linked.isNotEmpty()) {
+                com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId — also the recording's other ids in song-links: ${linked.joinToString()}")
+                LikedMusicCache.markUnliked(linked)
+                val onYouTube = linked.filter { local.isYouTubeId(it) && it in LikedMusicCache.likedIds.value }
+                linked.forEach { id ->
+                    local.liked.value[id]?.let { local.setLocal(it, false) }
+                    LikeState.set(id, status)
+                    dropFromLikedLists(id)
+                }
+                if (onYouTube.isNotEmpty()) viewModelScope.launch {
+                    for (id in onYouTube) {
+                        YtMusicRepository.rate(id, LikeStatus.INDIFFERENT)
+                        kotlinx.coroutines.delay(4_000)
+                    }
+                }
+            }
         } else {
             local.sameAs(videoId).forEach(LikedMusicCache::clearUnliked)
+            // BitChord Audio: and the recording's other ids in song-links, un-liked with it.
+            runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }.getOrDefault(emptySet())
+                .filter(LikedMusicCache::wasUnliked).forEach(LikedMusicCache::clearUnliked)
             com.music.bitchord.data.TrackLog.d("BitChord", "like: liked $videoId")
         }
         // BitChord Audio: a song that isn't YouTube's (your pCloud file, a

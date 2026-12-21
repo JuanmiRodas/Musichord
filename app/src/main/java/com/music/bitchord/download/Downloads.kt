@@ -436,6 +436,9 @@ object Downloads {
         if (saved.isEmpty()) return null
         val ids = LinkedHashSet<String>()
         runCatching { ids += com.music.bitchord.data.LocalLikes.sameAs(videoId) }
+        // BitChord Audio: every id song-links.json gives the recording (another YouTube release
+        // of it, your file): its download is this song's too — not fetched a second time.
+        runCatching { ids += com.music.bitchord.data.library.LibraryLinks.membersOf(videoId) }
         runCatching { com.music.bitchord.data.sources.SourceMap.entry(videoId)?.file?.let { ids += it } }
         runCatching { ids += com.music.bitchord.data.sources.SourceMap.idsForFile(videoId) }
         ids.remove(videoId)
@@ -484,6 +487,52 @@ object Downloads {
 
     private fun forget(videoId: String) {
         record(saved = { it - videoId }, meta = { it - videoId })
+    }
+
+    private val KBPS_BADGE = Regex("""(\d{2,4})\s*kbps""", RegexOption.IGNORE_CASE)
+
+    /**
+     * BitChord Audio: the same recording downloaded more than once under different ids
+     * («Plastic Love» three times: one YouTube release after another, each liked in turn) —
+     * only the best copy is kept (lossless first, then the higher bitrate, then the bigger
+     * file); the others are deleted. Only copies song-links.json says are the same recording
+     * (its BITCHORD_ID), never ones that merely share a title.
+     * @return how many files were deleted.
+     */
+    suspend fun deleteRepeatedRecordings(context: Context): Int = withContext(Dispatchers.IO) {
+        val meta = _savedMetadata.value
+        val saved = _saved.value
+        val groups = HashMap<String, MutableList<String>>()
+        for (id in saved.keys) {
+            val links = com.music.bitchord.data.library.LibraryLinks
+            val ref = runCatching { links.referenceOf(id) }.getOrNull() ?: continue
+            // A cover or another version tied to the record by mistake has no members: left alone.
+            if (runCatching { links.membersOf(id) }.getOrDefault(emptySet()).isEmpty()) continue
+            groups.getOrPut(ref) { ArrayList() } += id
+        }
+        fun quality(id: String): Long {
+            val badge = meta[id]?.downloadFormat.orEmpty()
+            val lossless = badge.contains("FLAC", true) || badge.contains("ALAC", true) || badge.contains("DOLBY", true)
+            val kbps = KBPS_BADGE.find(badge)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
+            val size = saved[id]?.toUri()?.takeIf { it.scheme == "file" }?.path?.let(::File)?.length() ?: 0L
+            return (if (lossless) 1L shl 50 else 0L) + (kbps shl 32) + size.coerceAtMost(0xFFFFFFFFL)
+        }
+        var deleted = 0
+        for ((ref, ids) in groups) {
+            if (ids.size < 2) continue
+            val best = ids.maxByOrNull(::quality) ?: continue
+            val keptUri = saved[best]
+            for (id in ids) {
+                if (id == best) continue
+                if (com.music.bitchord.data.sources.NotSame.blocked(best, id)) continue
+                val uri = saved[id] ?: continue
+                if (uri == keptUri) continue
+                if (delete(context, id)) deleted++
+                Log.d(TAG, "repeated download of $ref: kept $best (${meta[best]?.downloadFormat ?: "?"}), deleted $id (${meta[id]?.downloadFormat ?: "?"}) '${meta[id]?.title}'")
+            }
+        }
+        if (deleted > 0) Log.d(TAG, "repeated downloads: $deleted copies of a recording already downloaded deleted")
+        deleted
     }
 
     /**
@@ -866,6 +915,51 @@ object Downloads {
     /** BitChord Audio: what was saved for [videoId] — its file, and the quality it was saved at. */
     internal fun savedEntry(videoId: String): Pair<String, String?>? =
         _savedMetadata.value[videoId]?.let { it.uri to it.downloadFormat }
+
+    private val formatTried = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * BitChord Audio: a download saved without its quality (shown as «?»: a copy of a library
+     * file, an old download) gets it now, read from the file itself — when it plays, once per
+     * run. Without it, the upgrade took every such download for 0 kbps and "improved" it into
+     * the very same file.
+     */
+    fun fillFormat(context: Context, videoId: String) {
+        val meta = _savedMetadata.value[videoId] ?: return
+        if (!meta.downloadFormat.isNullOrBlank() || !formatTried.add(videoId)) return
+        val app = context.applicationContext
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            val badge = runCatching { badgeOf(app, meta.uri.toUri()) }.getOrNull() ?: return@launch
+            record(
+                saved = { it },
+                meta = { m -> m.mapValues { (k, v) -> if (k == videoId && v.downloadFormat.isNullOrBlank()) v.copy(downloadFormat = badge) else v } },
+            )
+            Log.d(TAG, "$videoId: quality of the download read from its file: $badge")
+        }
+    }
+
+    /** BitChord Audio: «AAC · 322 kbps», «MP3 · 320 kbps», «FLAC»… as the file says. */
+    private fun badgeOf(context: Context, uri: Uri): String? {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(context, uri)
+            val mime = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_MIMETYPE).orEmpty().lowercase(Locale.ROOT)
+            val kbps = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_BITRATE)?.toLongOrNull()
+                ?.let { ((it + 500L) / 1_000L).toInt() }?.takeIf { it > 0 }
+            val name = uri.lastPathSegment.orEmpty().substringBefore('?').lowercase(Locale.ROOT)
+            val codec = when {
+                "flac" in mime || name.endsWith(".flac") -> return "FLAC"
+                "mpeg" in mime || name.endsWith(".mp3") -> "MP3"
+                "webm" in mime || "ogg" in mime || "opus" in mime || name.endsWith(".webm") || name.endsWith(".opus") -> "OPUS"
+                "mp4" in mime || "m4a" in mime || "aac" in mime || name.endsWith(".m4a") || name.endsWith(".mp4") ->
+                    if ((kbps ?: 0) >= 600) return "ALAC" else "AAC"
+                else -> return null
+            }
+            return kbps?.let { "$codec · $it kbps" } ?: codec
+        } finally {
+            runCatching { retriever.release() }
+        }
+    }
 
     /** BitChord Audio: what is downloaded, as songs (from the records alone — no disk reads). */
     fun savedMetadataSongs(): List<Song> = _savedMetadata.value.values.map { m ->

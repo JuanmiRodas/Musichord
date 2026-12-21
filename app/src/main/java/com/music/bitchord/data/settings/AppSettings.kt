@@ -278,6 +278,9 @@ object AppSettings {
      */
     val downloadLikedSongs = MutableStateFlow(false)
 
+    /** BitChord Audio: a notification naming the songs new in Liked Music that were downloaded. */
+    val likedSyncNotifications = MutableStateFlow(true)
+
     /** Whether the active network charges for data. `null` while offline. */
     val meteredConnection = MutableStateFlow<Boolean?>(null)
 
@@ -567,8 +570,12 @@ object AppSettings {
     /** BitChord Audio: the lowest bitrate at which a lossy file of yours plays over YouTube. */
     val ownFileMinKbps = MutableStateFlow(256)
 
-    /** BitChord Audio: replace downloads with a better copy when one turns up (on Wi-Fi). */
-    val upgradeDownloads = MutableStateFlow(true)
+    /**
+     * BitChord Audio: replace downloads with a better copy when one turns up (on Wi-Fi). Off by
+     * default since 21 Dec 2026: it "upgraded" downloads into the same file of the library, one
+     * every 10 minutes all night, each with a download notification.
+     */
+    val upgradeDownloads = MutableStateFlow(false)
 
     /** Drops haze blur (status bar, mini player, bottom fade, lyrics focus) for a solid-fill look. */
     val reduceDynamicBlur = MutableStateFlow(false)
@@ -1130,6 +1137,7 @@ object AppSettings {
         exportDownloads.value = prefs.getBoolean(KEY_EXPORT_DOWNLOADS, false)
         syncDownloadedPlaylists.value = prefs.getBoolean(KEY_SYNC_DOWNLOADED_PLAYLISTS, false)
         downloadLikedSongs.value = prefs.getBoolean(KEY_DOWNLOAD_LIKED_SONGS, false)
+        likedSyncNotifications.value = prefs.getBoolean(KEY_LIKED_SYNC_NOTIFICATIONS, true)
         crossfadeSeconds.value = prefs.getInt(KEY_CROSSFADE, 0)
         smartFadeEnabled.value = prefs.getBoolean(KEY_SMART_FADE, false)
         _autoMixArtwork.value = AutoMixArtworkPreferences(
@@ -1228,7 +1236,11 @@ object AppSettings {
         com.music.bitchord.ui.haptics.HapticsSwitch.enabled = hapticsEnabled.value
         downloadSources.value = prefs.getStringSet(KEY_DOWNLOAD_SOURCES, emptySet())?.toSet().orEmpty()
         ownFileMinKbps.value = prefs.getInt(KEY_OWN_MIN_KBPS, 256)
-        upgradeDownloads.value = prefs.getBoolean(KEY_UPGRADE_DOWNLOADS, true)
+        // BitChord Audio: switched off once for everyone (see [upgradeDownloads]); can be turned on again.
+        if (!prefs.getBoolean(KEY_UPGRADE_DOWNLOADS_OFF_V1, false)) {
+            prefs.edit().putBoolean(KEY_UPGRADE_DOWNLOADS, false).putBoolean(KEY_UPGRADE_DOWNLOADS_OFF_V1, true).apply()
+        }
+        upgradeDownloads.value = prefs.getBoolean(KEY_UPGRADE_DOWNLOADS, false)
         reduceDynamicBlur.value = prefs.getBoolean(KEY_REDUCE_BLUR, false)
         disableBlendEffects.value = prefs.getBoolean(KEY_DISABLE_BLEND_EFFECTS, false)
         liquidGlass.value = prefs.getBoolean(KEY_LIQUID_GLASS, false)
@@ -2246,6 +2258,11 @@ object AppSettings {
         prefs.edit().putBoolean(KEY_DOWNLOAD_LIKED_SONGS, value).apply()
     }
 
+    fun setLikedSyncNotifications(value: Boolean) {
+        likedSyncNotifications.value = value
+        prefs.edit().putBoolean(KEY_LIKED_SYNC_NOTIFICATIONS, value).apply()
+    }
+
     fun setLastfmPrimaryArtistOnly(value: Boolean) {
         lastfmPrimaryArtistOnly.value = value
         prefs.edit().putBoolean(KEY_LASTFM_PRIMARY_ARTIST_ONLY, value).apply()
@@ -2691,6 +2708,7 @@ object AppSettings {
     private const val KEY_EXPORT_DOWNLOADS = "export_downloads"
     private const val KEY_SYNC_DOWNLOADED_PLAYLISTS = "sync_downloaded_playlists"
     private const val KEY_DOWNLOAD_LIKED_SONGS = "download_liked_songs"
+    private const val KEY_LIKED_SYNC_NOTIFICATIONS = "liked_sync_notifications"
     private const val KEY_CROSSFADE = "crossfade_seconds"
     private const val KEY_SMART_FADE = "smart_fade_enabled"
     private const val KEY_AUTOMIX_ART_TRANSITION = "automix_art_transition"
@@ -2755,6 +2773,7 @@ object AppSettings {
     private const val KEY_HAPTICS = "haptics_enabled"
     private const val KEY_OWN_MIN_KBPS = "own_file_min_kbps"
     private const val KEY_UPGRADE_DOWNLOADS = "upgrade_downloads"
+    private const val KEY_UPGRADE_DOWNLOADS_OFF_V1 = "upgrade_downloads_off_v1"
     private const val KEY_REDUCE_BLUR = "reduce_dynamic_blur"
     private const val KEY_DISABLE_BLEND_EFFECTS = "disable_blend_effects"
     private const val KEY_LIQUID_GLASS = "liquid_glass"

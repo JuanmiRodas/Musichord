@@ -43,6 +43,9 @@ object CloudBackup {
         "bitchord_youtube_twins",
         "bitchord_youtube_refused",
         "bitchord_verified_copies",
+        // BitChord Audio: un-likes and likes-again, with their times (merged: the latest wins).
+        LikedMusicCache.UNLIKED_PREFS,
+        LikedMusicCache.LIKED_AT_PREFS,
     )
     private val FILES = listOf(com.music.bitchord.playback.smart.VideoAligner.FILE, com.music.bitchord.data.dna.SongDna.FILE, com.music.bitchord.data.dna.DnaPeople.FILE)
 
@@ -144,33 +147,83 @@ object CloudBackup {
             if (localPairs.any { it !in remotePairs }) soon(name)
         }
         for (name in MERGED) {
-            // Added from pCloud: what another phone (or an old install) liked;
-            // a "gone:" mark here keeps an un-like from coming back.
+            // Added from pCloud: what another phone (or an old install) liked or un-liked.
+            // BitChord Audio: for each song the latest of the two wins — a like here and an
+            // un-like there (or the reverse) by their times; marks without a time count as 0.
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull() ?: continue
             val remote = runCatching { JSONObject(text) }.getOrNull() ?: continue
             val local = prefs.all
+            fun likedAt(v: Any?): Long = runCatching { JSONObject(v as String).optLong("at", 0L) }.getOrDefault(0L)
+            fun goneAt(v: Any?): Long = (v as? Long) ?: 0L
+            fun remoteGoneAt(e: JSONObject?): Long = if (e?.optString("t") == "l") e.optLong("v", 0L) else 0L
+            fun remoteLikedAt(e: JSONObject?): Long =
+                runCatching { JSONObject(e?.optString("v").orEmpty()).optLong("at", 0L) }.getOrDefault(0L)
             val add = JSONObject()
+            val drop = HashSet<String>()
+            var newer = 0
             remote.keys().forEach { k ->
                 val id = k.substringAfter(':')
-                val blockedLink = k.startsWith("link:") &&
-                    com.music.bitchord.data.sources.NotSame.blocked(id, remote.optJSONObject(k)?.optString("v"))
-                if (k !in local && "gone:$id" !in local && !k.startsWith("gone:") && !blockedLink) {
-                    add.put(k, remote.getJSONObject(k))
+                val e = remote.optJSONObject(k)
+                when {
+                    k.startsWith("liked:") -> when {
+                        k in local -> {}
+                        "gone:$id" in local -> if (remoteLikedAt(e) > goneAt(local["gone:$id"])) {
+                            add.put(k, e); drop += "gone:$id"; newer++
+                        }
+                        else -> add.put(k, e)
+                    }
+                    k.startsWith("gone:") -> when {
+                        "liked:$id" in local -> if (remoteGoneAt(e) > likedAt(local["liked:$id"])) {
+                            add.put(k, e); drop += "liked:$id"; newer++
+                        }
+                        k !in local -> add.put(k, e)
+                    }
+                    k.startsWith("link:") -> {
+                        val blocked = com.music.bitchord.data.sources.NotSame.blocked(id, e?.optString("v"))
+                        if (k !in local && "gone:$id" !in local && !blocked) add.put(k, e)
+                    }
+                    else -> if (k !in local) add.put(k, e)
                 }
+                Unit
             }
-            if (add.length() > 0) {
-                runCatching { decodeInto(add, prefs) }.onSuccess {
+            if (add.length() > 0 || drop.isNotEmpty()) {
+                runCatching {
+                    prefs.edit().apply { drop.forEach { remove(it) } }.apply()
+                    decodeInto(add, prefs)
+                }.onSuccess {
                     restored++
-                    TrackLog.d(TAG, "backup: ${add.length()} entries of $name taken from pCloud")
+                    TrackLog.d(TAG, "backup: ${add.length()} entries of $name taken from pCloud ($newer later than this phone's)")
                     if (name == "bitchord_local_likes") LocalLikes.init(context)
                 }
             }
-            // And this phone's own, if pCloud lacks any.
-            if (local.keys.any { !remote.has(it) }) soon(name)
+            // And this phone's own, if pCloud lacks any or has older ones.
+            soon(name)
+        }
+        // BitChord Audio: Liked Music's un-likes and likes-again, merged the same way.
+        run {
+            fun times(name: String): Map<String, Long>? {
+                val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull() ?: return null
+                val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+                val out = HashMap<String, Long>()
+                o.keys().forEach { k -> o.optJSONObject(k)?.takeIf { it.optString("t") == "l" }?.let { out[k] = it.optLong("v") } }
+                return out
+            }
+            val un = times(LikedMusicCache.UNLIKED_PREFS)
+            val again = times(LikedMusicCache.LIKED_AT_PREFS)
+            if (un != null || again != null) {
+                val changed = LikedMusicCache.mergeRemote(un.orEmpty(), again.orEmpty())
+                if (changed > 0) {
+                    restored++
+                    TrackLog.d(TAG, "backup: $changed un-likes of Liked Music changed by pCloud's copy (the latest wins)")
+                }
+            }
+            soon(LikedMusicCache.UNLIKED_PREFS)
+            soon(LikedMusicCache.LIKED_AT_PREFS)
         }
         for (name in PREFS) {
             if (name in MERGED || name == "bitchord_not_same") continue
+            if (name == LikedMusicCache.UNLIKED_PREFS || name == LikedMusicCache.LIKED_AT_PREFS) continue
             val prefs = context.getSharedPreferences(name, Context.MODE_PRIVATE)
             if (prefs.all.isNotEmpty()) continue
             val text = WebDavClient.readText(dir + "$name.json", user, pass, 16 * 1024 * 1024).getOrNull() ?: continue

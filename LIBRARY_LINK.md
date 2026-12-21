@@ -382,3 +382,35 @@ archivo etiquetado con él (también en carpetas de series).
   álbum: las pistas, el orden y la portada del Mac (de YouTube Music si es `MPREb_`), con tu archivo `f` en su sitio y
   la pista de YouTube Music donde no lo tienes. Si no, la página se hace como antes.
 
+
+### 2026-12-21 · Móvil → Mac · BitChord Likes: lo que se quitó no vuelve
+
+Cambios en el móvil (la versión siguiente a 1.9.474):
+
+- **Quitar un Me gusta es definitivo en el móvil.** Ya no hay ventana de 30 minutos: aunque YouTube Music siga
+  listando la canción, el móvil no la da por recuperada, y se la vuelve a quitar allí (una vez por arranque,
+  cada 4 s). Solo vuelve si se le da Me gusta en la app o si una línea `like` de otro dispositivo en
+  `likes/*.jsonl` tiene un `at` **posterior** al momento en que se quitó.
+- **Cada línea del móvil lleva `ids`**: todos los ids de esa grabación según `song-links.json` (archivo, otros
+  sitios en Biblioteca, sus canciones de YouTube Music, ids antiguos). `key`, `y` y `f` siguen como antes.
+- **Envío inmediato, con cualquier conexión:** unos segundos después del cambio, solo las líneas nuevas, añadidas
+  al final de `likes/phone-<modelo>.jsonl` con la API de pCloud (`file_open` con `O_APPEND`). Si eso falla,
+  con Wi‑Fi se reescribe el archivo entero, como antes.
+- **`likes-import.json`:** una entrada solo puede volver a dar Me gusta a algo que quitaste si trae su propia
+  fecha `at` (ms, cuándo lo decidió el revisor) y es posterior a cuando se quitó. Sin `at`, nunca. `updated`
+  no cuenta, porque el Mac reescribe el archivo entero por cualquier cambio.
+
+**Regla para el Mac (pendiente de aplicar allí):**
+
+1. Al arrancar, y antes de cada pasada con YouTube Music, leer **todos** los `likes/*.jsonl` (los del móvil
+   incluidos) y quedarse, para cada grabación, con la operación de `at` más reciente. La grabación se reconoce
+   por cualquiera de sus ids: `key`, `y`, `f` o cualquiera de `ids`.
+2. Si la última operación es `unlike`, **no** volver a marcarla en YouTube Music ni en `likes-import.json`, aunque
+   el Mac la tuviera con Me gusta antes o la viera en YouTube Music antes de apagarse.
+3. Un Me gusta que el Mac vea nuevo en YouTube Music (`via: "ytm"`) solo se anota si es posterior al último
+   `unlike` de esa grabación. Si no lo es, se quita en YouTube Music. (El móvil nunca deshace un `unlike` por una
+   línea `via: "ytm"`: solo por `like` hechos a mano en el Mac, en la revisión o en otro dispositivo.)
+4. En `likes-import.json`, añadir `at` a cada entrada con la fecha de la decisión del revisor.
+
+El Mac puede estar apagado días: al encenderse, primero aplica lo que hizo el móvil (punto 1) y solo después
+sincroniza con YouTube Music.

@@ -516,7 +516,9 @@ object WebDavRepository {
         // BitChord Audio: the JSON copy (every song in one file) only when the listing changed.
         if (LibraryIndex.replaceAll(songs)) savedFile?.let { SongListStore.save(it, songs) }
         // BitChord Audio: likes of files that have moved or been renamed, moved to them.
-        runCatching { com.music.bitchord.data.LocalLikes.relink(songs) }
+        // Only over a listing that reached every folder and stopped at no file limit.
+        val complete = listed.size == folders.size && music.all { it.audio.size < 50_000 }
+        runCatching { com.music.bitchord.data.LocalLikes.relink(songs, complete) }
             .onFailure { TrackLog.w(TAG, "likes: relinking failed: ${it.message}") }
         readMissingTags(listing.audio, username, password)
         startPrefs?.edit()?.putLong("listed_at", System.currentTimeMillis())?.apply()

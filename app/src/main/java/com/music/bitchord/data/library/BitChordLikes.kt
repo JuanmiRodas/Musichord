@@ -25,10 +25,14 @@ import org.json.JSONObject
  * append-only file per device; the latest operation per song wins.
  *
  * - Every like and un-like made here is added to `likes/phone-<model>.jsonl` (kept in a queue
- *   and sent on Wi-Fi, a minute after the change or every 30 minutes).
+ *   and sent a few seconds after the change, on any connection: only the new lines travel,
+ *   added at the end of the file through pCloud's API; on Wi-Fi, the whole file is written
+ *   again when that fails). Each line names every id of the recording (`ids`), so the Mac
+ *   knows it whichever copy it liked.
  * - Operations from the other devices (the Mac) on songs that are only files of Biblioteca are
  *   applied as local likes here. YouTube Music songs need nothing: the Mac likes them in
- *   YouTube Music, and the app reads Liked Music from there.
+ *   YouTube Music, and the app reads Liked Music from there. A like from another device later
+ *   than an un-like made here brings the song back (the only way besides a like in the app).
  */
 object BitChordLikes {
 
@@ -48,7 +52,17 @@ object BitChordLikes {
 
     fun init(context: Context) {
         if (prefs != null) return
+        LikeHistory.init(context)
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // BitChord Audio: what was waiting for a connection goes as soon as there is one.
+        scope.launch {
+            AppSettings.meteredConnection.collect { metered ->
+                if (metered != null && !prefs?.getString(PENDING, "").isNullOrBlank()) {
+                    delay(5_000)
+                    runCatching { send() }.onFailure { TrackLog.w(TAG, "BitChord Likes: not sent yet: ${it.message}") }
+                }
+            }
+        }
         scope.launch {
             delay(120_000)
             while (true) {
@@ -74,16 +88,62 @@ object BitChordLikes {
         song.title.takeIf { it.isNotBlank() }?.let { o.put("t", it) }
         song.artist.takeIf { it.isNotBlank() }?.let { o.put("a", it) }
         song.albumName?.let { o.put("l", it) }
+        // BitChord Audio: every id of the recording (song-links), so an un-like of one copy is
+        // known for the copy the Mac liked too.
+        val ids = (setOf(id) + runCatching { LibraryLinks.membersOf(id, song) }.getOrDefault(emptySet()))
+        if (ids.size > 1) o.put("ids", org.json.JSONArray(ids.toList()))
         synchronized(this) {
             val before = p.getString(PENDING, "") ?: ""
             p.edit().putString(PENDING, before + o.toString() + "\n").apply()
         }
+        LikeHistory.add(if (like) LikeHistory.Op.LIKE else LikeHistory.Op.UNLIKE, song, LikeHistory.From.PHONE)
         soon?.cancel()
         soon = scope.launch {
-            delay(60_000)
-            if (AppSettings.meteredConnection.value == false) runCatching { sync() }
+            delay(5_000)
+            // BitChord Audio: on any connection (it is a line or two); was a minute later, on Wi-Fi only.
+            if (AppSettings.meteredConnection.value != null) runCatching { send() }
+                .onFailure { TrackLog.w(TAG, "BitChord Likes: not sent yet: ${it.message}") }
         }
     }
+
+    /**
+     * BitChord Audio: what was done here, added to this device's file. Through pCloud's API
+     * only the new lines go up; when that can't be done, the file is read and written whole —
+     * on Wi-Fi only, since it grows with every like.
+     */
+    private suspend fun send() = sendLock.withLock {
+        val p = prefs ?: return@withLock
+        val pending = synchronized(this) { p.getString(PENDING, "") ?: "" }
+        if (pending.isBlank()) return@withLock
+        val lib = SeriesCatalog.libraryUrl() ?: return@withLock
+        val user = AppSettings.webdavUsername.value
+        val pass = AppSettings.webdavPassword.value
+        val dir = lib + SeriesCatalog.encodePath(DIR.trimEnd('/')) + "/"
+        val mine = dir + SeriesCatalog.encodePath("$device.jsonl")
+        val count = pending.lines().count { it.isNotBlank() }
+        val appended = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            com.music.bitchord.data.webdav.PcloudApiBridge.append(mine, pending.toByteArray())
+        }
+        val sent = if (appended.isSuccess) {
+            TrackLog.d(TAG, "BitChord Likes: $count changes added to $device.jsonl (pCloud API, only the new lines)")
+            true
+        } else {
+            TrackLog.d(TAG, "BitChord Likes: adding through pCloud's API failed (${appended.exceptionOrNull()?.message})")
+            if (AppSettings.meteredConnection.value != false) return@withLock
+            WebDavClient.ensureCollection(dir, user, pass)
+            val existing = WebDavClient.readText(mine, user, pass, 16 * 1024 * 1024).getOrNull() ?: ""
+            val text = (if (existing.isEmpty() || existing.endsWith("\n")) existing else existing + "\n") + pending
+            val bytes = text.toByteArray()
+            WebDavClient.putFile(mine, bytes.inputStream(), bytes.size.toLong(), "application/x-ndjson", user, pass, overwrite = true)
+                .isSuccess.also { if (it) TrackLog.d(TAG, "BitChord Likes: $count changes sent (file written whole)") }
+        }
+        if (sent) synchronized(this) {
+            val now = p.getString(PENDING, "") ?: ""
+            p.edit().putString(PENDING, now.removePrefix(pending)).apply()
+        }
+    }
+
+    private val sendLock = Mutex()
 
     suspend fun sync() = lock.withLock {
         val p = prefs ?: return@withLock
@@ -91,28 +151,13 @@ object BitChordLikes {
         val user = AppSettings.webdavUsername.value
         val pass = AppSettings.webdavPassword.value
         val dir = lib + SeriesCatalog.encodePath(DIR.trimEnd('/')) + "/"
-        WebDavClient.ensureCollection(dir, user, pass)
 
-        // 1. What was done here: appended to this device's file (read, add, write whole).
-        val pending = synchronized(this) { p.getString(PENDING, "") ?: "" }
-        if (pending.isNotBlank()) {
-            val mine = dir + SeriesCatalog.encodePath("$device.jsonl")
-            val existing = WebDavClient.readText(mine, user, pass, 16 * 1024 * 1024).getOrNull() ?: ""
-            val text = (if (existing.isEmpty() || existing.endsWith("\n")) existing else existing + "\n") + pending
-            val bytes = text.toByteArray()
-            val sent = WebDavClient.putFile(mine, bytes.inputStream(), bytes.size.toLong(), "application/x-ndjson", user, pass, overwrite = true)
-            if (sent.isSuccess) {
-                synchronized(this) {
-                    val now = p.getString(PENDING, "") ?: ""
-                    p.edit().putString(PENDING, now.removePrefix(pending)).apply()
-                }
-                TrackLog.d(TAG, "BitChord Likes: ${pending.lines().count { it.isNotBlank() }} changes sent")
-            }
-        }
+        // 1. What was done here, added to this device's file (see [send]).
+        runCatching { send() }.onFailure { TrackLog.w(TAG, "BitChord Likes: not sent yet: ${it.message}") }
 
         // 2. What the other devices did to songs that are only your files.
         val files = WebDavClient.listFiles(dir, user, pass).getOrNull() ?: return@withLock
-        var liked = 0; var unliked = 0
+        var liked = 0; var unliked = 0; var again = 0
         for (entry in files) {
             val name = entry.displayName
             if (!name.endsWith(".jsonl") || name == "$device.jsonl") continue
@@ -128,6 +173,21 @@ object BitChordLikes {
                     val at = o.optLong("at")
                     if (at <= cursor) continue
                     last = maxOf(last, at)
+                    // BitChord Audio: a like made there later than an un-like made here brings the
+                    // song back here — every id it names, and every id of its recording. Not a
+                    // `via: "ytm"` line: that only mirrors what YouTube Music listed (an un-like
+                    // that hadn't reached it yet), which this phone reads from YouTube itself.
+                    if (o.optString("op") == "like" && o.optString("via") != "ytm") {
+                        val ids = HashSet<String>()
+                        o.optJSONArray("ids")?.let { a -> for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotBlank() }?.let(ids::add) }
+                        o.optString("y").takeIf { it.length == 11 }?.let { ids += it; ids += LibraryLinks.membersOf(it) }
+                        o.optString("f").takeIf { it.isNotBlank() }?.let(LibraryLinks::fileIdOf)?.let { ids += it; ids += LibraryLinks.membersOf(it) }
+                        val back = LikedMusicCache.likedLaterAt(ids, at, name.removeSuffix(".jsonl"))
+                        if (back.isNotEmpty()) {
+                            again += back.size
+                            LikeHistory.add(LikeHistory.Op.LIKE, o.optString("t"), o.optString("a"), LikeHistory.From.of(o.optString("via"), name))
+                        }
+                    }
                     val path = o.optString("f").takeIf { it.isNotBlank() } ?: continue
                     // A song YouTube Music has is liked there by the Mac: Liked Music brings it.
                     val fileId = LibraryLinks.fileIdOf(path) ?: continue
@@ -136,8 +196,10 @@ object BitChordLikes {
                     val isLiked = LocalLikes.liked.value.containsKey(song.videoId)
                     if (o.optString("op") == "like" && !isLiked && !LikedMusicCache.wasUnliked(song.videoId)) {
                         LocalLikes.setLocal(song, true); liked++
+                        LikeHistory.add(LikeHistory.Op.LIKE, song, LikeHistory.From.of(o.optString("via"), name))
                     } else if (o.optString("op") == "unlike" && isLiked) {
                         LocalLikes.setLocal(song, false); unliked++
+                        LikeHistory.add(LikeHistory.Op.UNLIKE, song, LikeHistory.From.of(o.optString("via"), name))
                     }
                 }
             } finally {
@@ -145,6 +207,6 @@ object BitChordLikes {
             }
             p.edit().putString("stamp:$name", stamp).putLong("at:$name", last).apply()
         }
-        if (liked + unliked > 0) TrackLog.d(TAG, "BitChord Likes: $liked liked and $unliked un-liked here from the other devices")
+        if (liked + unliked + again > 0) TrackLog.d(TAG, "BitChord Likes: $liked liked and $unliked un-liked here from the other devices; $again un-likes undone by a later like there")
     }
 }

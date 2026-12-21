@@ -198,6 +198,16 @@ object OwnFileMatcher {
     @Volatile private var indexed: Map<String, List<String>>? = null
     @Volatile private var indexedOf: String? = null
 
+    /**
+     * BitChord Audio: the index let go of (it is built again at the next lookup) — when the
+     * night's work is over, so the day doesn't start with the night's memory.
+     */
+    fun releaseIndex() {
+        indexed = null
+        indexedOf = null
+        truncated = emptyList()
+    }
+
     /** BitChord Audio: names in the index and files under them (for the memory census). */
     fun indexSize(): Pair<Int, Int>? = indexed?.let { m -> m.size to m.values.sumOf { it.size } }
 

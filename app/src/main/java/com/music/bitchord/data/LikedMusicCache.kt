@@ -37,8 +37,43 @@ object LikedMusicCache {
     fun init(context: Context) {
         dir = File(context.filesDir, "liked_music_cache").apply { mkdirs() }
         placements = context.getSharedPreferences("bitchord_liked_placements", Context.MODE_PRIVATE)
-        unliked = context.getSharedPreferences("bitchord_unliked", Context.MODE_PRIVATE)
+        unliked = context.getSharedPreferences(UNLIKED_PREFS, Context.MODE_PRIVATE)
+        likedAt = context.getSharedPreferences(LIKED_AT_PREFS, Context.MODE_PRIVATE)
         resyncDue = (placements?.getInt(RESYNC_KEY, 0) ?: RESYNC) < RESYNC
+    }
+
+    const val UNLIKED_PREFS = "bitchord_unliked"
+    const val LIKED_AT_PREFS = "bitchord_liked_at"
+
+    /**
+     * BitChord Audio: another copy of the un-likes and likes-again (pCloud's backup: an old
+     * install, another phone) merged with this phone's — for each song, whichever came last
+     * wins. [remoteUnliked] and [remoteLikedAt] map a song id to its time.
+     * @return how many songs changed here.
+     */
+    fun mergeRemote(remoteUnliked: Map<String, Long>, remoteLikedAt: Map<String, Long>): Int {
+        val u = unliked ?: return 0
+        val l = likedAt ?: return 0
+        var changed = 0
+        val unlikeEdit = u.edit()
+        val likeEdit = l.edit()
+        val newlyUnliked = HashSet<String>()
+        for (id in remoteUnliked.keys + remoteLikedAt.keys) {
+            val localUn = if (u.contains(id)) u.getLong(id, 0L) else 0L
+            val localLike = l.getLong(id, 0L)
+            val un = maxOf(localUn, remoteUnliked[id] ?: 0L)
+            val like = maxOf(localLike, remoteLikedAt[id] ?: 0L)
+            if (like > localLike) likeEdit.putLong(id, like)
+            if (un > like) {
+                if (!u.contains(id) || un != localUn) { unlikeEdit.putLong(id, un); if (!u.contains(id)) { newlyUnliked += id; changed++ } }
+            } else if (u.contains(id)) {
+                unlikeEdit.remove(id); changed++
+            }
+        }
+        unlikeEdit.apply()
+        likeEdit.apply()
+        dropFromSaved(newlyUnliked)
+        return changed
     }
 
     // BitChord Audio: lists saved before un-likes were kept out of them still hold songs
@@ -101,18 +136,32 @@ object LikedMusicCache {
     // the song-version swap — and if YouTube still lists it, it is un-liked there again.
 
     private var unliked: android.content.SharedPreferences? = null
-    // Only while YouTube catches up: after that, what YouTube lists is the truth (a song
-    // liked again elsewhere must come back, not be hidden for months).
-    private const val UNLIKE_MS = 30 * 60_000L
+
+    /**
+     * BitChord Audio: when each song was last liked again in the app (or by a later like in
+     * BitChord Likes) — beside [unliked], so a backup merge can tell which of the two came
+     * last ([mergeRemote]).
+     */
+    private var likedAt: android.content.SharedPreferences? = null
 
     /** Told when YouTube still lists songs un-liked here, so they are un-liked there again. */
     @Volatile
     var onStillLiked: ((List<Song>) -> Unit)? = null
 
-    fun markUnliked(ids: Collection<String>) {
+    /**
+     * BitChord Audio: un-liked here — kept for good (no catch-up window any more): only a like
+     * in the app ([clearUnliked]) or a later like in BitChord Likes ([likedLaterAt]) brings the
+     * song back. A window of 30 minutes let any copy YouTube still listed bring it back.
+     */
+    fun markUnliked(ids: Collection<String>) = markUnlikedAt(ids, System.currentTimeMillis())
+
+    /** [markUnliked] at [at] (an un-like from another device, by its own time). */
+    fun markUnlikedAt(ids: Collection<String>, at: Long) {
         if (ids.isEmpty()) return
-        val now = System.currentTimeMillis()
-        unliked?.edit()?.apply { ids.forEach { putLong(it, now) } }?.apply()
+        unliked?.edit()?.apply {
+            ids.forEach { id -> if (unliked?.getLong(id, 0L) != FOR_GOOD) putLong(id, maxOf(at, unliked?.getLong(id, 0L) ?: 0L)) }
+        }?.apply()
+        com.music.bitchord.data.CloudBackup.soon(UNLIKED_PREFS)
         // BitChord Audio: out of every saved list at once. Left in, the saved list "listed" the
         // song again once the catch-up window passed, which cleared the un-like and brought
         // the song back to the page with an empty star.
@@ -142,18 +191,49 @@ object LikedMusicCache {
         TrackLog.d("BitChord", "liked music: ${all.size} un-likes kept for good")
     }
     fun replaced(id: String): Boolean = unliked?.getLong(id, 0L) == FOR_GOOD
+
+    /**
+     * BitChord Audio: when [id] was un-liked here (Long.MAX_VALUE for a «sustituir»/«quitar» of
+     * the reviewer and for un-likes from before times were kept), or null when it isn't.
+     */
+    fun unlikedAt(id: String): Long? = unliked?.getLong(id, 0L)?.takeIf { it > 0L && unliked?.contains(id) == true }
+
+    /**
+     * BitChord Audio: a like made at [at] somewhere else (BitChord Likes, a reviewer's import
+     * with its own date): brings [ids] back only where it is later than their un-like.
+     * @return the ids it brought back.
+     */
+    fun likedLaterAt(ids: Collection<String>, at: Long, why: String): Set<String> {
+        val back = ids.filterTo(HashSet()) { id -> unlikedAt(id)?.let { at > it } == true }
+        if (back.isEmpty()) return back
+        unliked?.edit()?.apply { back.forEach { remove(it) } }?.apply()
+        likedAt?.edit()?.apply { back.forEach { putLong(it, at) } }?.apply()
+        com.music.bitchord.data.CloudBackup.soon(UNLIKED_PREFS)
+        com.music.bitchord.data.CloudBackup.soon(LIKED_AT_PREFS)
+        TrackLog.d("BitChord", "liked music: ${back.joinToString()} liked again ($why), later than their un-like")
+        return back
+    }
+
     private val unlikedAgain = java.util.Collections.synchronizedSet(HashSet<String>())
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
 
+    /**
+     * BitChord Audio: songs un-liked here that YouTube still lists: un-liked there again, once
+     * per run each, 4 s apart. Before, only the reviewer's were; any other one YouTube still
+     * listed after 30 minutes was taken as liked again elsewhere and came back.
+     */
     private fun unlikeAgain(songs: List<Song>) {
-        val todo = songs.map { it.videoId }.filter { replaced(it) && unlikedAgain.add(it) }
+        val todo = songs.map { it.videoId }.filter { LocalLikes.isYouTubeId(it) && unlikedAgain.add(it) }
         if (todo.isEmpty()) return
+        val byId = songs.associateBy { it.videoId }
         scope.launch {
             for (id in todo) {
-                YtMusicRepository.rate(id, com.music.bitchord.data.model.LikeStatus.INDIFFERENT)
+                if (YtMusicRepository.rate(id, com.music.bitchord.data.model.LikeStatus.INDIFFERENT).isSuccess) {
+                    byId[id]?.let { com.music.bitchord.data.library.LikeHistory.add(com.music.bitchord.data.library.LikeHistory.Op.UNLIKE, it, com.music.bitchord.data.library.LikeHistory.From.UNLIKED_AGAIN) }
+                }
                 kotlinx.coroutines.delay(4_000)
             }
-            TrackLog.d("BitChord", "liked music: ${todo.size} replaced songs YouTube still listed un-liked there again")
+            TrackLog.d("BitChord", "liked music: ${todo.size} songs un-liked here that YouTube still listed, un-liked there again: ${todo.joinToString()}")
         }
     }
 
@@ -174,32 +254,34 @@ object LikedMusicCache {
         }
     }
 
+    /** A like in the app: the un-like is gone, and when it was liked is kept (see [likedAt]). */
     fun clearUnliked(id: String) {
-        if (unliked?.contains(id) == true) unliked?.edit()?.remove(id)?.apply()
+        if (unliked?.contains(id) == true) {
+            unliked?.edit()?.remove(id)?.apply()
+            com.music.bitchord.data.CloudBackup.soon(UNLIKED_PREFS)
+        }
+        likedAt?.edit()?.putLong(id, System.currentTimeMillis())?.apply()
+        com.music.bitchord.data.CloudBackup.soon(LIKED_AT_PREFS)
     }
 
-    fun isUnliked(id: String): Boolean {
-        val at = unliked?.getLong(id, 0L) ?: 0L
-        return at == FOR_GOOD || (at > 0L && System.currentTimeMillis() - at < UNLIKE_MS)
-    }
+    /** BitChord Audio: un-liked here and not liked again since — for good (see [markUnliked]). */
+    fun isUnliked(id: String): Boolean = unliked?.contains(id) == true
 
     /**
      * BitChord Audio: un-liked here at some point and not liked again since — kept until a
-     * like in the app clears it, or YouTube lists the song again past the catch-up window
-     * (liked again somewhere else). What the heart of a Liked Music queue song goes by: a
-     * list saved before the un-like still holds the song, and showed it liked again.
+     * like in the app clears it, or a later like in BitChord Likes ([likedLaterAt]). What the
+     * heart of a Liked Music queue song goes by: a list saved before the un-like still holds
+     * the song, and showed it liked again.
      */
     fun wasUnliked(id: String): Boolean = unliked?.contains(id) == true
 
     /**
      * [songs] — a list YouTube itself just returned — without the ones un-liked here; those
-     * still listed are reported. Only YouTube's own pages can say a song was liked again
-     * elsewhere: a saved list, a kept page or the app's own lists go through [starred].
+     * still listed are reported and un-liked on YouTube again. YouTube listing one is no longer
+     * taken as a like made elsewhere: that is what brought un-liked songs back.
      */
     fun alive(songs: List<Song>): List<Song> {
         if (unliked?.all.isNullOrEmpty()) return songs
-        // Listed by YouTube after the catch-up window: liked again elsewhere.
-        songs.filter { wasUnliked(it.videoId) && !isUnliked(it.videoId) }.forEach { clearUnliked(it.videoId) }
         val (gone, kept) = songs.partition { isUnliked(it.videoId) }
         if (gone.isNotEmpty()) { onStillLiked?.invoke(gone); unlikeAgain(gone) }
         return kept

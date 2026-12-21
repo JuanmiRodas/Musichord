@@ -64,6 +64,17 @@ object MemoryWatch {
                 delay(60 * 60_000L)
             }
         }
+        // BitChord Audio: when the night hours end (07:00 by default), what the night's work left
+        // in memory is let go of, so the day starts light (a morning began at 400 MB of 512).
+        scope.launch {
+            var wasNight = BackgroundHours.hours()
+            while (true) {
+                delay(60_000)
+                val night = BackgroundHours.hours()
+                if (wasNight && !night) runCatching { afterNight(app) }
+                wasNight = night
+            }
+        }
         scope.launch {
             var last = 0L
             while (true) {
@@ -187,6 +198,15 @@ object MemoryWatch {
                 "other ${stat("summary.private-other")} MB, total ${stat("summary.total-pss")} MB · picture cache $pictures MB · " +
                 parts.joinToString(" · "),
         )
+    }
+
+    /** BitChord Audio: the night is over — caches emptied, the matcher's index dropped, a collection asked for. */
+    private fun afterNight(context: Context) {
+        val before = usedMb()
+        runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
+        runCatching { com.music.bitchord.data.sources.OwnFileMatcher.releaseIndex() }
+        Runtime.getRuntime().gc()
+        TrackLog.d("BitChord", "night over: caches emptied ($before → ${usedMb()} MB); ${line()}")
     }
 
     private fun freeCaches(context: Context) {

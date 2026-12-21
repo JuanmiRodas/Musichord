@@ -29,6 +29,7 @@ import com.music.bitchord.R
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.LikeState
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.library.LikeHistory
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -70,6 +71,7 @@ object PlaylistSync {
     private const val LIKED_WORK = "liked_sync_soon"
     private const val PREFS = "bitchord_playlist_sync"
     private const val KEY_LAST_CHECK = "last_complete_check"
+    private const val KEY_LAST_DEDUPE = "last_repeated_downloads_check"
     private const val KEY_LAST_ATTEMPT = "last_attempt" // fork
     private const val CHANNEL_ID = "playlist_updates"
     internal const val KEY_APPROVED = "approved"
@@ -352,8 +354,22 @@ object PlaylistSync {
         }
         // Already on the device for some other reason: joins the playlist
         // without being fetched again.
+        // BitChord Audio: under another id too — the same recording (song-links, your file,
+        // another YouTube release of it) already downloaded is not downloaded a second time.
         val saved = Downloads.saved.value
-        val (onDevice, missing) = fresh.partition { it.videoId in saved }
+        val (onDevice, missing) = fresh.partition { it.videoId in saved || Downloads.localCopyOf(it.videoId) != null }
+        val isLiked = record.id == YtMusicRepository.LIKED_MUSIC
+        if (isLiked) {
+            // BitChord Audio: every new id found in Liked Music, and where its like came from.
+            for (song in fresh) {
+                val from = likeOrigin(song)
+                val how = if (song.videoId in saved) "already downloaded" else if (song in onDevice) "same recording already downloaded" else "to download"
+                Log.d(TAG, "liked sync: new in Liked Music ${song.videoId} '${song.title}' · ${song.artist} — from ${from.name.lowercase()}, $how")
+                if (from == LikeHistory.From.YOUTUBE) {
+                    LikeHistory.add(LikeHistory.Op.LIKE, song, from, song.videoId)
+                }
+            }
+        }
         val cover = listing.cover ?: record.thumbnailUrl?.takeIf { it.startsWith("http") }
         val fetch = missing.map { song ->
             if (song.thumbnailUrl.isNullOrBlank() && cover != null) song.copy(thumbnailUrl = cover) else song
@@ -374,8 +390,30 @@ object PlaylistSync {
             ),
             order,
         )
-        val arrived = missing.count { it.videoId in handled && it.videoId in Downloads.saved.value }
-        if (announce && arrived > 0) post(context, notification, doneNotification(context, record.title, arrived))
+        val arrivedSongs = missing.filter { it.videoId in handled && it.videoId in Downloads.saved.value }
+        val arrived = arrivedSongs.size
+        Log.d(TAG, "playlist sync: '${record.title}' — ${fresh.size} new, ${onDevice.size} already on the phone, $arrived downloaded")
+        if (announce && arrived > 0 && (!isLiked || AppSettings.likedSyncNotifications.value)) {
+            post(context, notification, doneNotification(context, record.title, arrivedSongs, isLiked))
+        }
+        // BitChord Audio: the same recording downloaded more than once, cleaned up once a day.
+        if (isLiked && System.currentTimeMillis() - prefs(context).getLong(KEY_LAST_DEDUPE, 0L) > 24L * 60 * 60 * 1000) {
+            prefs(context).edit().putLong(KEY_LAST_DEDUPE, System.currentTimeMillis()).apply()
+            runCatching { Downloads.deleteRepeatedRecordings(context) }
+                .onFailure { Log.w(TAG, "repeated downloads: ${it.message}") }
+        }
+    }
+
+    /**
+     * BitChord Audio: where a like newly seen in Liked Music came from — this phone, the Mac,
+     * its import — by the history of the last week; else YouTube Music outside the app.
+     */
+    private fun likeOrigin(song: Song): LikeHistory.From {
+        val since = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
+        fun plain(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
+        val key = plain(song.title)
+        return LikeHistory.recent(since).firstOrNull { it.op == LikeHistory.Op.LIKE && key.isNotEmpty() && plain(it.title) == key }?.from
+            ?: LikeHistory.From.YOUTUBE
     }
 
     /**
@@ -492,14 +530,37 @@ object PlaylistSync {
             .build()
     }
 
-    private fun doneNotification(context: Context, playlist: String, count: Int): Notification {
+    /**
+     * BitChord Audio: one notification naming the songs, and for Liked Music where each like
+     * came from (this phone, the Mac, its import, YouTube Music outside the app).
+     */
+    private fun doneNotification(context: Context, playlist: String, songs: List<Song>, liked: Boolean): Notification {
         val open = context.packageManager.getLaunchIntentForPackage(context.packageName)?.let {
             PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE)
         }
+        val lines = songs.take(12).map { s ->
+            val origin = if (liked) " — " + context.getString(originLabel(likeOrigin(s))) else ""
+            "${s.title} · ${s.artist}$origin"
+        }
+        val more = (songs.size - lines.size).takeIf { it > 0 }?.let { "\n" + context.getString(R.string.liked_sync_more, it) } ?: ""
         return builder(context)
-            .setContentTitle(context.getString(R.string.playlist_sync_done_title, playlist, count))
+            .setContentTitle(context.getString(R.string.playlist_sync_done_title, playlist, songs.size))
+            .setContentText(lines.joinToString(", "))
+            .setStyle(NotificationCompat.BigTextStyle().bigText(lines.joinToString("\n") + more))
             .setContentIntent(open)
             .build()
+    }
+
+    /** BitChord Audio: the words for where a like came from. */
+    fun originLabel(from: LikeHistory.From): Int = when (from) {
+        LikeHistory.From.PHONE -> R.string.like_from_phone
+        LikeHistory.From.MAC -> R.string.like_from_mac
+        LikeHistory.From.MAC_YOUTUBE -> R.string.like_from_mac_youtube
+        LikeHistory.From.IMPORT -> R.string.like_from_import
+        LikeHistory.From.YOUTUBE -> R.string.like_from_youtube
+        LikeHistory.From.UNLIKED_AGAIN -> R.string.like_from_unliked_again
+        LikeHistory.From.BACKUP -> R.string.like_from_backup
+        LikeHistory.From.OTHER -> R.string.like_from_other
     }
 
     private fun builder(context: Context) = NotificationCompat.Builder(context, CHANNEL_ID)

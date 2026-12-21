@@ -65,7 +65,9 @@ object SettingsSync {
         // likes kept on the device.
         "bitchord_source_choices",
         "bitchord_artist_links",
-        "bitchord_local_likes",
+        // BitChord Audio: not "bitchord_local_likes" any more — a whole snapshot from another
+        // device replaced them, un-likes made here since included; CloudBackup merges them
+        // song by song instead (the latest like or un-like wins).
         "bitchord_lyric_offsets",
         "bitchord_bad_lyrics",
     )
@@ -77,6 +79,9 @@ object SettingsSync {
         "sources", "onboarding_complete", "last_version_code", "last_player_screen",
         "audio_cache_limit_bytes", "output_pcm_mode", "prefer_usb_dac", "usb_allow_fixed_volume",
         "convert_for_limited_dac", "show_cache_folder", "lyrics_sources_seen",
+        // BitChord Audio: switched off here on purpose (21 Dec 2026); another device's copy
+        // mustn't switch it back on.
+        "upgrade_downloads", "upgrade_downloads_off_v1",
     )
     private val SKIP_PARTS = listOf(
         "password", "token", "secret", "session", "cookie", "api_key", "apikey", "auth",

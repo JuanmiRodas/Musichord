@@ -208,7 +208,9 @@ object LikesImport {
             val yt = o.optString("y").takeIf { it.length == 11 }
                 ?: file?.let { LibraryLinks.youTubeIdsOf(it.videoId).firstOrNull() }
             when {
-                (yt != null && LikedMusicCache.wasUnliked(yt)) || (file != null && LikedMusicCache.wasUnliked(file.videoId)) -> unliked++
+                // BitChord Audio: a song you un-liked comes back from an import only when the
+                // reviewer's like is dated (`at`) later than your un-like; undated, never.
+                !mayLikeAgain(listOfNotNull(yt, file?.videoId), o) -> unliked++
                 yt != null && yt in liked -> {
                     already++
                     file?.let { LocalLikes.link(it, songOf(o, yt)) }
@@ -219,11 +221,15 @@ object LikesImport {
                     val ok = YtMusicRepository.rate(yt, LikeStatus.LIKE).isSuccess
                     if (!ok) { failed++; delay(YT_PAUSE_MS); continue }
                     onYouTube++
+                    LikeHistory.add(LikeHistory.Op.LIKE, o.optString("t"), o.optString("a"), LikeHistory.From.IMPORT, o.optString("from").takeIf { it.isNotBlank() })
                     file?.let { LocalLikes.link(it, songOf(o, yt)) }
                     delay(YT_PAUSE_MS)
                 }
                 file != null -> {
-                    if (LocalLikes.liked.value.containsKey(file.videoId)) already++ else { LocalLikes.setLocal(plainNamed(o, file), true); local++ }
+                    if (LocalLikes.liked.value.containsKey(file.videoId)) already++ else {
+                        LocalLikes.setLocal(plainNamed(o, file), true); local++
+                        LikeHistory.add(LikeHistory.Op.LIKE, o.optString("t"), o.optString("a"), LikeHistory.From.IMPORT, o.optString("from").takeIf { it.isNotBlank() })
+                    }
                 }
                 else -> nowhere++
             }
@@ -306,6 +312,19 @@ object LikesImport {
         )
     }
 
+    /**
+     * BitChord Audio: whether a like from the import may be made on [ids]: none of them
+     * un-liked here, or the entry dated (`at`, ms) later than every un-like among them — those
+     * are then brought back ([LikedMusicCache.likedLaterAt]). An entry without a date never
+     * undoes an un-like: the Mac rewrites the file (and its `updated`) for any change.
+     */
+    private fun mayLikeAgain(ids: Collection<String>, o: JSONObject): Boolean {
+        val un = ids.filter(LikedMusicCache::wasUnliked)
+        if (un.isEmpty()) return true
+        val at = o.optLong("at", 0L).takeIf { it > 0L } ?: return false
+        return LikedMusicCache.likedLaterAt(un, at, "likes import").size == un.size
+    }
+
     private const val REPLACE = "reviewer:sustituir:"
     private const val REMOVE = "reviewer:quitar:"
 
@@ -365,9 +384,11 @@ object LikesImport {
         }
         if (AppSettings.meteredConnection.value != false) return Outcome.WAIT
         val target = own.firstOrNull { it != old }
+        // BitChord Audio: the file's own song un-liked by you stays un-liked (unless the
+        // reviewer's decision is dated later than your un-like).
+        if (target != null && !mayLikeAgain(listOf(target, file.videoId), o)) return Outcome.KEPT
         if (target != null) {
             if (target !in liked && YtMusicRepository.rate(target, LikeStatus.LIKE).isFailure) return Outcome.FAILED
-            LikedMusicCache.clearUnliked(target)
             LocalLikes.link(file, Song(videoId = target, title = file.title, artist = file.artist, thumbnailUrl = "https://i.ytimg.com/vi/$target/hqdefault.jpg", albumName = file.albumName))
         } else if (!LocalLikes.liked.value.containsKey(file.videoId)) {
             LocalLikes.setLocal(file, true)
