@@ -183,6 +183,44 @@ object LibraryIndex {
         return out.size
     }
 
+    /**
+     * BitChord Audio: songs written with a series' openings or endings as their album
+     * ([com.music.bitchord.data.library.LibraryNames.realAlbums]) put on their release's. Once:
+     * the listings after it already have them right. Returns whether any changed.
+     */
+    fun realAlbums(): Boolean {
+        val names = ArrayList<Song>()
+        scan { names += it; true }
+        if (names.isEmpty()) return false
+        // Also what tells the library's series apart until it is listed again.
+        val real = com.music.bitchord.data.library.LibraryNames.realAlbums(names)
+        if (real.isEmpty()) return false
+        val db = db() ?: return false
+        val done = runCatching {
+            // The full-text table finds a row by its number only: by its id it goes through all of it each time.
+            val rows = HashMap<String, Long>()
+            db.rawQuery("SELECT docid, id FROM songs_fts", null).use { c -> while (c.moveToNext()) c.getString(1).let { if (it in real) rows[it] = c.getLong(0) } }
+            db.beginTransaction()
+            try {
+                for ((id, album) in real) {
+                    val s = read("SELECT json FROM songs WHERE id = ?", arrayOf(id)).firstOrNull()?.copy(albumName = album) ?: continue
+                    db.update("songs", ContentValues().apply {
+                        put("album", album)
+                        put("album_key", key(album))
+                        put("json", SongListStore.json(s).toString())
+                        put("words", wordsOf(s.title, s.artist, album))
+                    }, "id = ?", arrayOf(id))
+                    rows[id]?.let { row -> db.update("songs_fts", ContentValues().apply { put("album", album.orEmpty()) }, "docid = ?", arrayOf("$row")) }
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }.onFailure { TrackLog.w(TAG, "library index: albums not put right: ${it.message}") }.isSuccess
+        if (!done) return false
+        prefs?.edit()?.putString("signature", "${count()}:albums ${real.hashCode()}")?.apply()
+        TrackLog.d(TAG, "library index: ${real.size} songs tagged with a series' openings or endings put on their own release")
+        return true
+    }
+
     @Volatile private var cachedCount = -1
 
     fun count(): Int = known() ?: 0

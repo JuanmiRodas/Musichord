@@ -335,7 +335,7 @@ object OwnLibrary {
 
     private fun buildShelves(version: String, uploads: List<Song>): Pair<List<ShelfItem>, List<ShelfItem>>? {
         val library = WebDavRepository.library()
-        val pool = (library + uploads).filter { !it.albumName.isNullOrBlank() }
+        val pool = (library + uploads).filter { !it.albumName.isNullOrBlank() && !isRole(it) }
         if (pool.isEmpty()) return null
         // A compilation's songs are one album, whoever sings each.
         val compilations = pool.groupBy { OwnFileMatcher.key(it.albumName!!.trim()) }
@@ -455,7 +455,7 @@ object OwnLibrary {
             // The title itself first ("Lacrimosa (Live)" for "lacrimosa"), liked before the rest.
             .sortedWith(compareBy<Song>({ !OwnFileMatcher.key(it.title).startsWith(q) }, { it.videoId !in likedIds }))
         val songs = hits.distinctBy { OwnFileMatcher.key(it.title) + "|" + OwnFileMatcher.key(it.artist) + "|" + ((seconds(it) ?: 0) / 3) }.take(40)
-        val albums = hits.filter { !it.albumName.isNullOrBlank() }
+        val albums = hits.filter { !it.albumName.isNullOrBlank() && !isRole(it) }
             .filter { s -> words.all { w -> w in OwnFileMatcher.key(s.albumName!!) + " " + OwnFileMatcher.key(s.artist) } }
             .groupBy { it.albumName!!.trim() + "|" + OwnFileMatcher.key(it.artist.split(PARTS).first()) }
             .values.mapNotNull { tracks ->
@@ -508,7 +508,70 @@ object OwnLibrary {
         return ra.isNotEmpty() && ra == rb
     }
 
-    suspend fun mergeArtist(artist: String, songs: List<Song>, sections: List<HomeShelf>, albumsTitle: String): Merged {
+    /** The names an artist's page gives its shelves. */
+    class Labels(val albums: String, val singles: String, val appears: String, /** "Album", on a card. */ val album: String)
+
+    /** BitChord Audio: tagged with "<series> Openings" for an album, which is none. */
+    private fun isRole(s: Song): Boolean = com.music.bitchord.data.library.LibraryNames.let { it.looksRole(s.albumName) && it.isRoleAlbum(s.albumName, it.pathOf(s.videoId)) }
+
+    /** The folder of a release of yours, over its discs' own. */
+    private fun releaseFolder(id: String): String? = com.music.bitchord.data.library.Releases.folderOf(id)
+        ?.let { f -> if (WebDavRepository.discFolder(f.substringAfterLast('/'))) f.substringBeforeLast('/', "") else f }
+
+    private fun creditedTo(artist: String, by: String?): Boolean? = by?.takeIf { it.isNotBlank() }?.let { c -> sameName(artist, c) || sameName(artist, c.split(PARTS).first()) }
+
+    /** How many of [held]'s tracks name [artist], alone or with others. */
+    private fun tracksOf(artist: String, held: ArtistReleases.Listing): Int =
+        held.credits.entries.filter { (by, _) -> creditedTo(artist, by) == true || by.split(PARTS).any { sameName(artist, it) } }.sumOf { it.value }
+
+    /**
+     * BitChord Audio: what is known of your album [name] for [artist], [tracks] being their songs on
+     * it: its whole track list as the Mac ([mapped]) or the catalogues have it, else every file of
+     * it in the library, whoever sings it.
+     */
+    private fun factsOf(
+        artist: String,
+        name: String,
+        tracks: List<Song>,
+        mapped: com.music.bitchord.data.library.Releases.Album?,
+        notTheirs: Boolean,
+    ): ArtistReleases.Facts {
+        fun different(l: List<Song>) = l.distinctBy { OwnFileMatcher.key(it.title) }.size
+        val folders = tracks.mapNotNullTo(HashSet()) { releaseFolder(it.videoId) }
+        val files = tracks.mapNotNull { it.albumName }.distinct().flatMap(WebDavRepository::albumNamed).filter { releaseFolder(it.videoId) in folders }
+        val listed = AlbumReference.knownTracks(name, tracks).orEmpty()
+        val credited = listed.filter { it.artists.isNotEmpty() }
+        val held = mapped?.takeIf { it.onYouTube }?.let { ArtistReleases.kept(it.id) }
+        val total = maxOf(mapped?.tracks?.size ?: 0, listed.size, different(files), held?.tracks ?: 0).takeIf { it > 0 }
+        val inListed = credited.count { t -> t.artists.any { a -> creditedTo(artist, a) == true } }
+        val inHeld = held?.let { tracksOf(artist, it) } ?: 0
+        val theirs = maxOf(
+            different(tracks),
+            inListed,
+            inHeld,
+        )
+        // A list that never names them writes their name another way: nothing was counted.
+        val counted = inHeld > 0 && held?.tracks == total || inListed > 0 && credited.size == total
+        val whole = total != null && (held != null || listed.isNotEmpty() || mapped?.onYouTube == true)
+        val titles = mapped?.tracks?.map { it.title }?.takeIf { it.isNotEmpty() } ?: listed.map { it.title }
+        return ArtistReleases.Facts(
+            total = total,
+            theirs = theirs,
+            whole = whole,
+            counted = counted,
+            credited = if (notTheirs) false else creditedTo(artist, mapped?.artist),
+            type = mapped?.type,
+            songs = titles.takeIf { it.isNotEmpty() }?.let(ArtistReleases::differentSongs),
+            asSingle = ArtistReleases.namedSingle(name) || tracks.all { t -> com.music.bitchord.data.library.LibraryNames.let { n -> n.pathOf(t.videoId)?.let(n::inSingles) } == true },
+        )
+    }
+
+    suspend fun mergeArtist(artist: String, songs: List<Song>, shelves: List<HomeShelf>, labels: Labels): Merged {
+        // BitChord Audio: a release YouTube Music lists both as an album and as a single, once.
+        val twins = ArtistReleases.twins(shelves)
+        ArtistReleases.fetch(twins.flatMap { (a, s) -> listOf(s.browseId!!, a.browseId!!) })
+        val sections = ArtistReleases.once(shelves, labels.album) { id -> ArtistReleases.kept(id)?.let { it.tracks to it.songs } }
+        if (twins.isNotEmpty()) TrackLog.d(TAG, "own library: '$artist' — ${twins.size} releases among both albums and singles, ${shelves.sumOf { it.items.size } - sections.sumOf { it.items.size }} of them the same one: ${twins.joinToString { it.first.title }}")
         val mine = runCatching { songsBy(artist) }.getOrDefault(emptyList()).filter { isBy(it, artist) }
         val likedAlbums = likedAlbumsOf(artist, sections)
         // BitChord Audio: the artist as the Mac mapped it (releases/artists): its albums newest
@@ -532,7 +595,7 @@ object OwnLibrary {
         // BitChord Audio: each album once. Yours (pCloud) grouped by name; one YouTube Music also
         // has keeps YouTube's card, marked as in both (it plays from your files); the rest are
         // pCloud's own cards. Albums newest first by their year.
-        val own0 = mine.filter { !it.albumName.isNullOrBlank() && WebDavRepository.named(it.albumName!!) && !WebDavRepository.discFolder(it.albumName!!) }
+        val own0 = mine.filter { !it.albumName.isNullOrBlank() && WebDavRepository.named(it.albumName!!) && !WebDavRepository.discFolder(it.albumName!!) && !isRole(it) }
             .groupBy { it.albumName!!.trim() }
             .filterKeys { name -> likedAlbums.none { sameAlbum(it.title, name) } }
         // BitChord Audio: with the artist mapped, each of your folders goes to the album the Mac
@@ -574,6 +637,10 @@ object OwnLibrary {
             matchedOwn += name
         }
         if (linkedIds.isNotEmpty()) TrackLog.d(TAG, "own library: '$artist' — ${linkedIds.size} of your albums linked to YouTube Music by the Mac, ${matchedOwn.size} shown as one card")
+        // BitChord Audio: a release that isn't theirs (under a fifth of it, or somebody else's) is
+        // not among their albums, and a single is among the singles.
+        val appears = mapped?.appears.orEmpty().toHashSet()
+        val places = HashMap<String, ArtistReleases.Place>() // a card's browse id → its shelf
         val albums = own.filterKeys { it !in matchedOwn }
             .entries
             .mapNotNull { (name, tracks) ->
@@ -582,6 +649,7 @@ object OwnLibrary {
                 val id = (if (OwnFileMatcher.key(name) in sharedNames && !isCompilationName(name)) OWN_ALBUM + artist + SEP + name else pageOf(name, tracks))
                     ?: return@mapNotNull null
                 val source = if (tracks.any(::isPcloud)) "pCloud" else "YouTube Music"
+                places[id] = ArtistReleases.place(factsOf(artist, name, tracks, mappedOf[name], mappedOf[name]?.id?.let { it in appears } == true))
                 val year = mappedOf[name]?.year ?: yearOf(tracks)
                 mappedOf[name]?.let { a ->
                     a.sortKey.takeIf { it.isNotEmpty() }?.let { dates[id] = it }
@@ -601,11 +669,23 @@ object OwnLibrary {
             return item.copy(subtitle = "$icon ${item.subtitle}".trim())
         }
         val out = sections.map { shelf -> if (shelf.items.any { i -> i.browseId?.let { it in inBoth } == true }) shelf.copy(items = shelf.items.map(::marked)) else shelf }.toMutableList()
-        if (albums.isNotEmpty() || likedAlbums.isNotEmpty()) {
-            val i = out.indexOfFirst { s -> s.layout == ShelfLayout.CARDS && ALBUM_SHELF.containsMatchIn(s.title) }
-            val joined = if (i >= 0) likedAlbums + out[i].items + albums else likedAlbums + albums
-            if (i >= 0) out[i] = out[i].copy(items = joined)
-            else out.add(0, HomeShelf(title = albumsTitle, items = joined))
+        val liked = likedPlaces(artist, likedAlbums, appears)
+        val cards = likedAlbums.map { it to (liked[it.browseId] ?: ArtistReleases.Place.ALBUM) } +
+            albums.map { it to (places[it.browseId] ?: ArtistReleases.Place.ALBUM) }
+        fun on(place: ArtistReleases.Place) = cards.filter { it.second == place }.map { it.first }
+        on(ArtistReleases.Place.ALBUM).takeIf { it.isNotEmpty() }?.let { more ->
+            val i = ArtistReleases.albumShelf(out)
+            if (i >= 0) out[i] = out[i].copy(items = out[i].items + more) else out.add(0, HomeShelf(title = labels.albums, items = more))
+        }
+        on(ArtistReleases.Place.SINGLE).takeIf { it.isNotEmpty() }?.let { more ->
+            val i = ArtistReleases.singleShelf(out)
+            if (i >= 0) out[i] = out[i].copy(items = out[i].items + more)
+            else out.add(ArtistReleases.albumShelf(out) + 1, HomeShelf(title = labels.singles, items = more))
+        }
+        on(ArtistReleases.Place.APPEARS).takeIf { it.isNotEmpty() }?.let { more ->
+            val after = maxOf(ArtistReleases.albumShelf(out), ArtistReleases.singleShelf(out))
+            out.add(after + 1, HomeShelf(title = labels.appears, items = newestFirst(more.distinctBy { it.browseId }, dates, rank)))
+            TrackLog.d(TAG, "own library: '$artist' — not theirs, under \"${labels.appears}\": ${more.joinToString { it.title }}")
         }
         if (extraSongs.isNotEmpty() || albums.isNotEmpty()) {
             TrackLog.d(TAG, "own library: '$artist' — ${extraSongs.size} of your songs and ${albums.size} of your albums added to the page")
@@ -625,14 +705,40 @@ object OwnLibrary {
     ): List<HomeShelf> = sections.map { shelf ->
         if (shelf.layout == ShelfLayout.CARDS && RELEASE_SHELF.containsMatchIn(shelf.title)) {
             val seen = HashSet<String>()
-            shelf.copy(
-                items = shelf.items
-                    .filter { i -> i.browseId == null || seen.add(i.browseId!!) }
-                    .sortedWith(
-                        compareByDescending<ShelfItem> { i -> i.browseId?.let(dates::get) ?: yearIn(i.subtitle)?.toString().orEmpty() }
-                            .thenBy { i -> i.browseId?.let(rank::get) ?: Int.MAX_VALUE },
-                    ),
-            )
+            shelf.copy(items = newestFirst(shelf.items.filter { i -> i.browseId == null || seen.add(i.browseId!!) }, dates, rank))
         } else shelf
+    }
+
+    private fun newestFirst(items: List<ShelfItem>, dates: Map<String, String>, rank: Map<String, Int>): List<ShelfItem> = items.sortedWith(
+        compareByDescending<ShelfItem> { i -> i.browseId?.let(dates::get) ?: yearIn(i.subtitle)?.toString().orEmpty() }
+            .thenBy { i -> i.browseId?.let(rank::get) ?: Int.MAX_VALUE },
+    )
+
+    /** BitChord Audio: where each of [albums] (YouTube Music's, with songs you like) goes on [artist]'s page. */
+    private suspend fun likedPlaces(artist: String, albums: List<ShelfItem>, appears: Set<String>): Map<String, ArtistReleases.Place> {
+        val ids = albums.mapNotNull { it.browseId }
+        if (ids.isEmpty()) return emptyMap()
+        val mapped = runCatching { com.music.bitchord.data.library.Releases.albumsById(ids) }.getOrDefault(emptyMap())
+        // The most liked first: the rest at the next visits.
+        ArtistReleases.fetch(ids)
+        val likes = LikedMusicCache.likedSongs.value.filter { it.albumId in ids }.groupBy { it.albumId }
+        return albums.filter { it.browseId != null }.associate { card ->
+            val id = card.browseId!!
+            val album = mapped[id]
+            val held = ArtistReleases.kept(id)
+            val counted = held?.let { tracksOf(artist, it) } ?: 0
+            id to ArtistReleases.place(
+                ArtistReleases.Facts(
+                    total = held?.tracks ?: album?.tracks?.size?.takeIf { it > 0 },
+                    theirs = maxOf(counted, likes[id].orEmpty().size),
+                    whole = held != null || album?.onYouTube == true,
+                    counted = counted > 0,
+                    credited = if (id in appears) false else creditedTo(artist, album?.artist),
+                    type = album?.type,
+                    songs = held?.songs ?: album?.tracks?.map { it.title }?.takeIf { it.isNotEmpty() }?.let(ArtistReleases::differentSongs),
+                    asSingle = ArtistReleases.namedSingle(card.title),
+                ),
+            )
+        }
     }
 }

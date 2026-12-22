@@ -263,7 +263,8 @@ object LibraryLinks {
             kbps = s.optInt("k", 0),
             title = s.optString("t"),
             artist = s.optString("a"),
-            album = s.optString("l").takeIf { it.isNotBlank() },
+            // BitChord Audio: "Inuyasha Openings" is a folder's name, not an album's.
+            album = s.optString("l").takeIf { it.isNotBlank() }?.let { if (LibraryNames.isRoleAlbum(it, file)) LibraryNames.releaseOf(file, it) else it },
             also = strings(s.optJSONArray("also")),
             ytm = strings(s.optJSONArray("y")),
             old = strings(s.optJSONArray("o")),
@@ -459,8 +460,11 @@ object LibraryLinks {
         val out = HashMap<String, Pair<String, String?>>()
         db()?.rawQuery("SELECT json FROM recs", null)?.use { c ->
             while (c.moveToNext()) {
-                val rec = recOf(JSONObject(c.getString(0))) ?: continue
-                fileKeyOf(rec.file)?.let { out[it] = rec.artist to rec.album }
+                val o = JSONObject(c.getString(0))
+                val rec = recOf(o) ?: continue
+                // One with a series' openings for an album gets the album its folder's files have.
+                val album = rec.album.takeUnless { LibraryNames.isRoleAlbum(o.optString("l"), rec.file) }
+                fileKeyOf(rec.file)?.let { out[it] = rec.artist to album }
             }
         }
         out

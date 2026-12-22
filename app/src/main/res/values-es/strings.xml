@@ -2157,6 +2157,7 @@
     <!-- BitChord Audio: páginas de artista organizadas a mano -->
     <string name="artist_shelf_soundtracks">Bandas sonoras de anime</string>
     <string name="artist_shelf_projects">Proyectos</string>
+    <string name="artist_shelf_appears">También aparece en…</string>
     <string name="artist_shelf_lives">Directos</string>
     <string name="artist_shelf_events">Live Events</string>
     <string name="artist_shelf_compilations">Recopilatorios</string>

@@ -74,6 +74,93 @@ object LibraryNames {
         return out.map { it.trim() }.filter { it.isNotEmpty() }
     }
 
+    // ── BitChord Audio: "<series> Openings" is no album ──
+
+    private val ROLE_ALBUM = Regex("""(?i)^(.+?)\s+(openings|endings|pel[ií]culas)$""")
+    private val DISC_FOLDER = Regex("""(?i)^\s*(disc|disk|cd|dvd|bd)\s*[-_.]?\s*\d+\b.*$""")
+    /** A folder's part that says what the release is, not its name: "Inuyasha OP1 Single", "Single", "ED 2". */
+    private val RELEASE_MARK = Regex("""(?i)\bsingle\b|\b(op|ed)\s*\d+\b""")
+    private val SERIES_FOLDER = Regex("""/([^/]+)/(?:Openings|Endings|Pel[^/]*culas)/""")
+
+    /** The library's series, as [plain] writes them: the folders with an "Openings" or "Endings" of their own. */
+    @Volatile private var series: Set<String> = emptySet()
+
+    /** Learns the library's series from its files' ids. */
+    internal fun learnSeries(ids: Sequence<String>) {
+        val raw = HashSet<String>()
+        for (id in ids) SERIES_FOLDER.find(id)?.let { raw += it.groupValues[1] }
+        series = raw.mapTo(HashSet()) { plain(runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it)) }
+            .filterTo(HashSet()) { it.isNotEmpty() && it !in SORTING }
+    }
+
+    /** Whether [album] is worth asking [isRoleAlbum] about, before working out a file's path. */
+    fun looksRole(album: String?): Boolean = album != null && ROLE_ALBUM.matches(album.trim())
+
+    /**
+     * Whether [album] only says what the song is in its series ("Inuyasha Openings"): the folder
+     * openings are kept in, left in many files' tags, and nothing anybody released. The name before
+     * it has to be a series of the library or a folder of [path]: "Happy Endings" is an album.
+     */
+    fun isRoleAlbum(album: String?, path: String?): Boolean {
+        val name = album?.trim()?.let { java.text.Normalizer.normalize(it, java.text.Normalizer.Form.NFC) } ?: return false
+        val of = plain(ROLE_ALBUM.matchEntire(name)?.groupValues?.get(1) ?: return false)
+        if (of.isEmpty()) return false
+        return of in series || path?.split('/')?.dropLast(1)?.any { plain(it) == of || plain(it.substringBefore(" (")) == of } == true
+    }
+
+    /**
+     * The release the file at [path] is on, by its folder, else by its own name; null when neither
+     * says. [tagged] is the "<series> Openings" its tags have: that series is no release either.
+     */
+    fun releaseOf(path: String, tagged: String? = null): String? {
+        val names = of(path)
+        val folders = path.split('/').dropLast(1)
+        val at = folders.indexOfLast { !DISC_FOLDER.matches(it) }
+        val artist = plain(names.artist.orEmpty())
+        val show = tagged?.let { ROLE_ALBUM.matchEntire(it.trim()) }?.let { plain(it.groupValues[1]) }
+        fun real(s: String?) = s?.trim()?.takeIf {
+            plain(it).isNotEmpty() && !isSorting(it) && plain(it) !in series && plain(it) != show && !isRoleAlbum(it, path) && plain(it) != artist
+        }
+        // The top folder is a series' or an artist's, never a release.
+        val folder = folders.getOrNull(at)?.takeIf { at > 0 && real(it) != null }
+        return real(folder?.let { releaseName(it, artist) }) ?: real(names.album?.let { releaseName(it, artist) })
+    }
+
+    /** "Inuyasha OP1 Single - Change the World", "2005 - TAO - <artist>": the release's own name. */
+    private fun releaseName(folder: String, artist: String): String {
+        var parts = split(folder)
+        val mark = parts.dropLast(1).indexOfLast { RELEASE_MARK.containsMatchIn(it) || ROLE.matches(it) }
+        parts = parts.drop(mark + 1)
+        if (parts.size > 1 && YEAR.matches(parts.first())) parts = parts.drop(1)
+        if (parts.size > 1 && plain(parts.last()) == artist) parts = parts.dropLast(1)
+        return parts.joinToString(" - ")
+    }
+
+    /** Whether the file at [path] is filed as a single's. */
+    fun inSingles(path: String): Boolean = path.split('/').dropLast(1).any { plain(it) == "singles" || com.music.bitchord.data.ArtistReleases.namedSingle(it) }
+
+    /**
+     * The songs among [songs] tagged with a series' openings or endings as their album, each with
+     * its release's instead: what the rest of its folder says, else [releaseOf]. Id → album.
+     */
+    internal fun realAlbums(songs: List<Song>): Map<String, String?> {
+        learnSeries(songs.asSequence().map { it.videoId })
+        val wrong = songs.filter { looksRole(it.albumName) }
+            .mapNotNull { s -> pathOf(s.videoId)?.takeIf { isRoleAlbum(s.albumName, it) }?.let { s to it } }
+        if (wrong.isEmpty()) return emptyMap()
+        val ids = wrong.mapTo(HashSet()) { it.first.videoId }
+        fun folder(id: String) = id.substringBeforeLast('/')
+        val folders = wrong.mapTo(HashSet()) { folder(it.first.videoId) }
+        val beside = songs.filter { it.videoId !in ids && !it.albumName.isNullOrBlank() && folder(it.videoId) in folders }.groupBy { folder(it.videoId) }
+        return wrong.associate { (s, path) ->
+            val name = releaseOf(path, s.albumName)
+            // The folder's other files only where it is one release's, not a folder of loose songs.
+            val others = beside[folder(s.videoId)].orEmpty().mapNotNull { it.albumName }.groupingBy { it }.eachCount()
+            val agreed = others.entries.maxByOrNull { it.value }?.key?.takeIf { others.size == 1 || name != null && plain(it) == plain(name) }
+            s.videoId to if (path.count { it == '/' } > 1 && name != null) agreed ?: name else name
+        }
+    }
+
     /** Whether [artist] is no artist of the file at [path]: a folder it is in, a number, what it is in its series, its album. */
     fun isNoArtist(artist: String, path: String): Boolean {
         val a = plain(artist)

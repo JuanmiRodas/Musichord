@@ -494,6 +494,10 @@ object AlbumReference {
 
     private fun fits(ref: Reference, songs: List<Song>) = score(ref, songs) != null
 
+    /** BitChord Audio: album [album]'s whole track list as kept here, when it fits [songs] (no look-up). */
+    fun knownTracks(album: String, songs: List<Song>): List<Track>? =
+        if (songs.isEmpty() || album.isBlank()) null else cached(album, mainArtist(songs))?.takeIf { fits(it, songs) }?.tracks
+
     /** BitChord Audio: the songs of album [album] missing from [songs], when a fitting reference is kept here (no look-up). */
     fun knownMissing(album: String, songs: List<Song>): List<Song>? {
         if (songs.isEmpty() || album.isBlank()) return null

@@ -4284,7 +4284,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 com.music.bitchord.data.library.ArtistPages.refresh()
                                 val laidOut = laidOutShelves(browseId, page0)
                                 val merged = runCatching {
-                                    com.music.bitchord.data.OwnLibrary.mergeArtist(page0.name.orEmpty(), page0.songs, page0.sections, text(R.string.albums))
+                                    com.music.bitchord.data.OwnLibrary.mergeArtist(
+                                        page0.name.orEmpty(), page0.songs, page0.sections,
+                                        com.music.bitchord.data.OwnLibrary.Labels(
+                                            albums = text(R.string.albums),
+                                            singles = text(R.string.series_shelf_singles),
+                                            appears = text(R.string.artist_shelf_appears),
+                                            album = text(R.string.album).replaceFirstChar { it.uppercase() },
+                                        ),
+                                    )
                                 }.getOrNull()?.let { m -> if (laidOut != null) m.copy(sections = laidOut) else m }
                                     ?: laidOut?.let { com.music.bitchord.data.OwnLibrary.Merged(page0.songs, it) }
                                     ?: return@launch

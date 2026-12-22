@@ -2138,6 +2138,7 @@
     <!-- BitChord Audio: artist pages laid out by hand -->
     <string name="artist_shelf_soundtracks">Anime soundtracks</string>
     <string name="artist_shelf_projects">Projects</string>
+    <string name="artist_shelf_appears">Also appears on</string>
     <string name="artist_shelf_lives">Lives</string>
     <string name="artist_shelf_events">Live Events</string>
     <string name="artist_shelf_compilations">Compilations</string>

@@ -139,6 +139,7 @@ object WebDavRepository {
         scope.launch {
             if (LibraryIndex.removeAll(LibraryRoot::outside) > 0) heldList = null
             LibraryIndex.fillWords()
+            if (LibraryIndex.realAlbums()) heldList = null
             dropOldCopy()
         }
         com.music.bitchord.data.library.LibraryLinks.init(context)
@@ -504,6 +505,9 @@ object WebDavRepository {
     fun onAlbums(same: (String) -> Boolean): List<Song> =
         albumCredits().keys.filter(same).flatMap(LibraryIndex::albumNamed).mapNotNull(::withLength)
 
+    /** BitChord Audio: the songs whose album is written exactly [album], whoever they are by. */
+    fun albumNamed(album: String): List<Song> = LibraryIndex.albumNamed(album)
+
     /**
      * BitChord Audio: what the library is now, as a short string: it changes only when the
      * listing does. What indexes built over the library are kept by — the list itself is let
@@ -705,6 +709,10 @@ object WebDavRepository {
             val nearby = artByDir[dirKey(entry.url)].orEmpty() + artByDir[parentDirKey(entry.url)].orEmpty()
             // BitChord Audio: the album cover the library chose (covers.json) before any picture file.
             song.copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.coverFor(entry.url) ?: artworkFor(entry.url, nearby, song.albumName))
+        }.let { songs ->
+            // BitChord Audio: "Inuyasha Openings" in a file's tag is no album: its release's name.
+            val real = LibraryNames.realAlbums(songs)
+            if (real.isEmpty()) songs else songs.map { s -> if (s.videoId in real) s.copy(albumName = real[s.videoId]) else s }
         }
     }
 
