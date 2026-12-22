@@ -58,9 +58,9 @@ object LikedByArtist {
     }
 
     /** One row per like: two copies of a song that share a heart are one. */
-    private fun oneOfEach(songs: List<Song>): List<Song> = songs.distinctBy { s ->
-        LocalLikes.heartOf(s.videoId, s)?.takeIf(LocalLikes::hasLike) ?: s.videoId
-    }
+    private fun oneOfEach(songs: List<Song>): List<Song> = songs.distinctBy(::likeOf)
+
+    private fun likeOf(s: Song): String = LocalLikes.heartOf(s.videoId, s)?.takeIf(LocalLikes::hasLike) ?: s.videoId
 
     /**
      * The liked songs of a page, newest like first. A series or game page has no artist to look
@@ -83,7 +83,10 @@ object LikedByArtist {
         starred(SeriesV3.songsOf(page).lastOrNull().orEmpty())
     }
 
-    private fun starred(songs: List<Song>): List<Song> = oneOfEach(songs.filter { AlbumAppearances.likedCopy(it) != null })
+    /** Counted by the liked song each star is of, so two copies of it are one before they are linked too. */
+    private fun starred(songs: List<Song>): List<Song> = songs
+        .mapNotNull { s -> AlbumAppearances.likedCopy(s)?.let { s to likeOf(it) } }
+        .distinctBy { it.second }.map { it.first }
         .also { TrackLog.d("BitChord", "liked songs of a series page: ${it.size} likes among its ${songs.size} songs") }
 
     private fun byArtist(name: String, browseId: String?): List<Song> {
