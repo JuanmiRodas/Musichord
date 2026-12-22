@@ -33,6 +33,25 @@ object LibraryRoot {
         prefs?.getString(KEY_NAME, null)?.takeIf { it.isNotBlank() }?.let { name = it }
     }
 
+    /**
+     * Whether [url] (a file or folder, or its "webdav:" id) is on pCloud and not in the library:
+     * no song is taken from there.
+     */
+    fun outside(url: String): Boolean = outside(url, name)
+
+    internal fun outside(url: String, library: String): Boolean {
+        val u = url.removePrefix("webdav:")
+        val host = u.substringAfter("://", "").substringBefore('/').lowercase()
+        if (host !in com.music.bitchord.data.webdav.PcloudPreset.hosts) return false
+        val first = u.substringAfter("://").substringAfter('/', "").trimStart('/').substringBefore('/')
+        val folder = runCatching { java.net.URLDecoder.decode(first.replace("+", "%2B"), "UTF-8") }.getOrDefault(first)
+        return !Normalizer.normalize(folder, Normalizer.Form.NFC).equals(Normalizer.normalize(library, Normalizer.Form.NFC), ignoreCase = true)
+    }
+
+    /** The library's address on the server of [url]. */
+    fun urlOn(url: String): String =
+        com.music.bitchord.data.webdav.PcloudPreset.urlFor(url.substringAfter("://").substringBefore('/').lowercase(), name)
+
     /** [n] (a folder name at the top of pCloud) is the library's. */
     fun isRoot(n: String): Boolean = n.equals(name, ignoreCase = true)
 

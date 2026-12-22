@@ -750,7 +750,7 @@ object OwnFileMatcher {
         if (librarySize == 0 && com.music.bitchord.data.library.LibraryLinks.libraryFileFor(videoId, hintSong) == null) return Keep("pCloud library not loaded yet")
         when (val choice = PreferredSource.get(title, artist, album, durationSec)) {
             PreferredSource.YouTube -> if (!youTubeRefused) return Keep("you chose YouTube for this song")
-            is PreferredSource.Chosen -> if (!NotSame.blocked(videoId, choice.song.videoId)) return Play(choice.song)
+            is PreferredSource.Chosen -> if (!NotSame.blocked(videoId, choice.song.videoId) && !com.music.bitchord.data.library.LibraryRoot.outside(choice.song.videoId)) return Play(choice.song)
             is PreferredSource.File -> if (!NotSame.blocked(videoId, choice.id)) {
                 WebDavRepository.song(choice.id)?.let { return Play(it) }
             }

@@ -4,6 +4,7 @@ import android.content.Context
 import com.music.bitchord.data.SongListStore
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.lyrics.SidecarLyrics
+import com.music.bitchord.data.library.LibraryRoot
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.FileName
 import com.music.bitchord.data.remote.RemoteTagStore
@@ -116,7 +117,9 @@ object WebDavRepository {
         com.music.bitchord.data.sources.SourceMap.init(context)
         // BitChord Audio: one reference per recording across likes, downloads and the Mac's library.
         // BitChord Audio: which folder at the top of pCloud is the Mac's library.
-        com.music.bitchord.data.library.LibraryRoot.init(context)
+        LibraryRoot.init(context)
+        // What earlier listings took from other folders of pCloud, out of it.
+        scope.launch { if (LibraryIndex.removeAll(LibraryRoot::outside) > 0) heldList = null }
         com.music.bitchord.data.library.LibraryLinks.init(context)
         com.music.bitchord.data.library.Releases.init(context)
         com.music.bitchord.data.library.LibraryCovers.init(context)
@@ -169,7 +172,7 @@ object WebDavRepository {
     @Volatile private var lastComplete = false
 
     /** The folders listed and how: another choice of them is another listing. */
-    private fun listingKey(): String = AppSettings.webdavUrl.value + "|" +
+    private fun listingKey(): String = AppSettings.webdavUrl.value + "|library only|" +
         LibraryFolders.folders.value.filter { it.enabled }.joinToString("|") { it.url + ":" + it.kind }
 
     /**
@@ -502,6 +505,17 @@ object WebDavRepository {
             // Instead: the folders your music was found in last time (since 19 Nov the library
             // was never listed again, so files moved or renamed in pCloud stayed at their old
             // address — 404s, songs that wouldn't play, download or show a cover).
+            // BitChord Audio: on pCloud, songs come from the Mac's library and nowhere else, whatever
+            // folders were chosen before: "Music" there is a backup of the phone, whose old FLAC
+            // downloads were played and downloaded again instead of the library's files.
+            .let { chosen ->
+                val lyrics = chosen.filter { !it.hasMusic }
+                val music = chosen.filter { it.hasMusic }
+                val inside = music.filterNot { LibraryRoot.outside(it.url) }
+                val root = music.firstOrNull { LibraryRoot.outside(it.url) }?.let { f -> f.copy(id = "library", url = LibraryRoot.urlOn(f.url)) }
+                // The whole library already covers any folder of it.
+                (if (root != null) listOf(root) else inside) + lyrics
+            }
             .flatMap { f ->
                 if (!isServerRoot(f.url)) return@flatMap listOf(f)
                 // BitChord Audio: a folder that was moved is looked for by its name and used
@@ -517,14 +531,14 @@ object WebDavRepository {
                 }
             }
         val listed = folders.mapNotNull { folder ->
-            WebDavClient.listLibrary(folder.url, username, password, maxFiles = 50_000)
+            WebDavClient.listLibrary(folder.url, username, password, maxFiles = 50_000, skip = LibraryRoot::outside)
                 .onFailure { TrackLog.w(TAG, "WebDAV: listing ${folder.url} failed: ${it.message}") }
                 .getOrNull()?.let { folder to it }
                 ?: movedFolder(folder.url, username, password)?.let { now ->
-                    WebDavClient.listLibrary(now, username, password, maxFiles = 50_000).getOrNull()?.let { folder.copy(url = now) to it }
+                    WebDavClient.listLibrary(now, username, password, maxFiles = 50_000, skip = LibraryRoot::outside).getOrNull()?.let { folder.copy(url = now) to it }
                 }
                 ?: repaired(folder, username, password)?.let { fixed ->
-                    WebDavClient.listLibrary(fixed.url, username, password, maxFiles = 50_000).getOrNull()?.let { fixed to it }
+                    WebDavClient.listLibrary(fixed.url, username, password, maxFiles = 50_000, skip = LibraryRoot::outside).getOrNull()?.let { fixed to it }
                 }
         }
         if (listed.isEmpty()) return@withContext emptyList()

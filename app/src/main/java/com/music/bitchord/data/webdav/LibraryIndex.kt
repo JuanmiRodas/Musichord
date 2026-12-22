@@ -143,6 +143,36 @@ object LibraryIndex {
         return true
     }
 
+    /** BitChord Audio: the songs whose id [gone] picks, taken out. Returns how many. */
+    fun removeAll(gone: (String) -> Boolean): Int {
+        val db = db() ?: return 0
+        val out = HashSet<String>()
+        val kept = ArrayList<String>()
+        runCatching {
+            db.rawQuery("SELECT id FROM songs ORDER BY pos", null).use { c ->
+                while (c.moveToNext()) c.getString(0).let { if (gone(it)) out += it else kept += it }
+            }
+        }
+        if (out.isEmpty()) return 0
+        val done = runCatching {
+            db.beginTransaction()
+            try {
+                db.compileStatement("DELETE FROM songs WHERE id = ?").use { st -> out.forEach { st.bindString(1, it); st.executeUpdateDelete() } }
+                // The places stay without gaps: the pages are read by them ([forEachPage]).
+                db.compileStatement("UPDATE songs SET pos = ? WHERE id = ?").use { st ->
+                    kept.forEachIndexed { i, id -> st.bindLong(1, i.toLong()); st.bindString(2, id); st.executeUpdateDelete() }
+                }
+                db.execSQL("DELETE FROM songs_fts WHERE id NOT IN (SELECT id FROM songs)")
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }.onFailure { TrackLog.w(TAG, "library index: not taken out: ${it.message}") }.isSuccess
+        cachedCount = -1
+        if (!done) return 0
+        prefs?.edit()?.putString("signature", "${kept.size}:without ${out.size}")?.apply()
+        TrackLog.d(TAG, "library index: ${out.size} files from outside the library folder taken out, ${kept.size} songs left")
+        return out.size
+    }
+
     @Volatile private var cachedCount = -1
 
     fun count(): Int {

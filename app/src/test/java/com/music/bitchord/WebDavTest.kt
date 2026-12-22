@@ -347,6 +347,29 @@ class WebDavTest {
         }
     }
 
+    @Test
+    fun `on pCloud only the library folder gives songs`() {
+        val out = { u: String -> com.music.bitchord.data.library.LibraryRoot.outside(u, "Biblioteca") }
+        assertTrue(out("webdav:https://ewebdav.pcloud.com/Music/BitChord/Monica%20Naranjo%20-%20Pantera.flac"))
+        assertTrue(out("https://ewebdav.pcloud.com/"))
+        assertTrue(out("https://ewebdav.pcloud.com/Biblioteca%202/x.mp3"))
+        assertFalse(out("webdav:https://ewebdav.pcloud.com/Biblioteca/Music/BitChord/x.mp3"))
+        assertFalse(out("https://ewebdav.pcloud.com/Biblioteca/"))
+        assertFalse(out("https://nas.example/Music/x.mp3"))
+        assertFalse(out("dQw4w9WgXcQ"))
+    }
+
+    @Test
+    fun `a folder left out of the listing isn't gone into`() = runBlocking {
+        MockWebServer().use { server ->
+            server.start()
+            server.enqueue(MockResponse().setResponseCode(207).setBody(multistatus(collection("Music"), file("a.mp3", "audio/mpeg"), collection("Music/BitChord"))))
+            val listing = WebDavClient.listLibrary(server.url("/Music").toString(), "", "", skip = { "BitChord" in it }).getOrThrow()
+            assertEquals(1, listing.audio.size)
+            assertEquals(1, server.requestCount)
+        }
+    }
+
     private fun multistatus(vararg rows: String): String = """<?xml version="1.0" encoding="utf-8"?>
 <d:multistatus xmlns:d="DAV:">
 ${rows.joinToString("\n")}

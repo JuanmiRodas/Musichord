@@ -102,6 +102,8 @@ object WebDavClient {
         username: String,
         password: String,
         maxFiles: Int = 10_000,
+        /** BitChord Audio: folders not gone into. */
+        skip: (String) -> Boolean = { false },
     ): Result<Listing> = withContext(Dispatchers.IO) {
         runCatching {
             val root = WebDavConfig.normalizeUrl(baseUrl)
@@ -123,7 +125,7 @@ object WebDavClient {
                     // aren't music: walked, they were most of a night's listing requests.
                     if (entry.displayName.startsWith(".")) continue
                     if (entry.isCollection) {
-                        if (!visited.contains(entry.url.lowercase())) dirs.add(entry.url)
+                        if (!visited.contains(entry.url.lowercase()) && !skip(entry.url)) dirs.add(entry.url)
                     } else {
                         val name = entry.displayName.ifBlank { entry.url }
                         when {
