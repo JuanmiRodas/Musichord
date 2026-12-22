@@ -184,16 +184,16 @@ object LibraryIndex {
     }
 
     /**
-     * BitChord Audio: songs written with a series' openings or endings as their album
-     * ([com.music.bitchord.data.library.LibraryNames.realAlbums]) put on their release's. Once:
-     * the listings after it already have them right. Returns whether any changed.
+     * BitChord Audio: songs written on an album that isn't theirs
+     * ([com.music.bitchord.data.library.LibraryNames.realAlbums]) put on the right one, or on none.
+     * Returns whether any changed.
      */
-    fun realAlbums(): Boolean {
+    fun realAlbums(official: Map<String, Pair<String, String?>>): Boolean {
         val names = ArrayList<Song>()
         scan { names += it; true }
         if (names.isEmpty()) return false
         // Also what tells the library's series apart until it is listed again.
-        val real = com.music.bitchord.data.library.LibraryNames.realAlbums(names)
+        val real = com.music.bitchord.data.library.LibraryNames.realAlbums(names, official)
         if (real.isEmpty()) return false
         val db = db() ?: return false
         val done = runCatching {
@@ -217,7 +217,7 @@ object LibraryIndex {
         }.onFailure { TrackLog.w(TAG, "library index: albums not put right: ${it.message}") }.isSuccess
         if (!done) return false
         prefs?.edit()?.putString("signature", "${count()}:albums ${real.hashCode()}")?.apply()
-        TrackLog.d(TAG, "library index: ${real.size} songs tagged with a series' openings or endings put on their own release")
+        TrackLog.d(TAG, "library index: ${real.size} songs put on their own release, or on none")
         return true
     }
 

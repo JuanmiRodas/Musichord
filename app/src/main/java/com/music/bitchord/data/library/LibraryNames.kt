@@ -140,11 +140,24 @@ object LibraryNames {
     fun inSingles(path: String): Boolean = path.split('/').dropLast(1).any { plain(it) == "singles" || com.music.bitchord.data.ArtistReleases.namedSingle(it) }
 
     /**
-     * The songs among [songs] tagged with a series' openings or endings as their album, each with
-     * its release's instead: what the rest of its folder says, else [releaseOf]. Id → album.
+     * The songs among [listed] whose album isn't what it should be, each with the right one (null
+     * for none). Id → album. First what [official] says ([LibraryLinks.fileNames]). Then those
+     * tagged with a series' openings or endings: what the rest of its folder says, else
+     * [releaseOf].
      */
-    internal fun realAlbums(songs: List<Song>): Map<String, String?> {
-        learnSeries(songs.asSequence().map { it.videoId })
+    internal fun realAlbums(listed: List<Song>, official: Map<String, Pair<String, String?>> = emptyMap()): Map<String, String?> {
+        learnSeries(listed.asSequence().map { it.videoId })
+        val out = HashMap<String, String?>()
+        val songs = if (official.isEmpty()) listed else listed.map { s ->
+            val album = official[WebDavConfig.pathKey(s.videoId)]?.second ?: return@map s
+            val real = album.takeIf { it.isNotEmpty() }
+            if (real == s.albumName) s else s.copy(albumName = real).also { out[s.videoId] = real }
+        }
+        out += roleAlbums(songs)
+        return out
+    }
+
+    private fun roleAlbums(songs: List<Song>): Map<String, String?> {
         val wrong = songs.filter { looksRole(it.albumName) }
             .mapNotNull { s -> pathOf(s.videoId)?.takeIf { isRoleAlbum(s.albumName, it) }?.let { s to it } }
         if (wrong.isEmpty()) return emptyMap()
@@ -193,6 +206,7 @@ object LibraryNames {
         val album = linked?.album?.takeIf { LibraryLinks.fileIdOf(linked.file)?.let(WebDavConfig::pathKey) == WebDavConfig.pathKey(song.videoId) }
         val artist = official ?: if (!isNoArtist(song.artist, path)) song.artist else
             runCatching { real(com.music.bitchord.data.webdav.WebDavRepository.song(song.videoId)) }.getOrNull() ?: of(path).artist ?: song.artist
-        return if (artist == song.artist && (album == null || album == song.albumName)) song else song.copy(artist = artist, albumName = album ?: song.albumName)
+        val named = if (album == null) song.albumName else album.takeIf { it.isNotEmpty() }
+        return if (artist == song.artist && named == song.albumName) song else song.copy(artist = artist, albumName = named)
     }
 }

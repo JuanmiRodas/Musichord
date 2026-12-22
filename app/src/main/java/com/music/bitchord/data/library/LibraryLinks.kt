@@ -75,6 +75,7 @@ object LibraryLinks {
         val kbps: Int,
         val title: String,
         val artist: String,
+        /** The release it is on; null when the links don't say (the file's tag does), "" when it was never on one. */
         val album: String?,
         /** The other places in Biblioteca it is (aliases, other albums). */
         val also: List<String>,
@@ -264,7 +265,8 @@ object LibraryLinks {
             title = s.optString("t"),
             artist = s.optString("a"),
             // BitChord Audio: "Inuyasha Openings" is a folder's name, not an album's.
-            album = s.optString("l").takeIf { it.isNotBlank() }?.let { if (LibraryNames.isRoleAlbum(it, file)) LibraryNames.releaseOf(file, it) else it },
+            // An "l" that is there and empty: a song never released on an album (a TV dub).
+            album = if (!s.has("l") || s.isNull("l")) null else s.optString("l").trim().let { if (LibraryNames.isRoleAlbum(it, file)) LibraryNames.releaseOf(file, it) else it },
             also = strings(s.optJSONArray("also")),
             ytm = strings(s.optJSONArray("y")),
             old = strings(s.optJSONArray("o")),
@@ -366,7 +368,7 @@ object LibraryLinks {
             artist = rec.artist,
             thumbnailUrl = null,
             durationText = rec.seconds.takeIf { it > 0 }?.let { formatSeconds(it) },
-            albumName = rec.album,
+            albumName = rec.album?.takeIf { it.isNotEmpty() },
             sourceQuality = if (rec.kbps > 0) "${if (ext == "M4A") "AAC" else ext} · ${rec.kbps} kbps" else null,
         )
     }
@@ -454,7 +456,7 @@ object LibraryLinks {
     /**
      * What the Mac calls the files it links: artist and album by the file's path
      * ([WebDavConfig.pathKey]). They go before a file's own tags, which can have a series or an
-     * uploader as the artist and an album nobody released.
+     * uploader as the artist and an album nobody released. An album "" is none at all; null, not said.
      */
     internal fun fileNames(): Map<String, Pair<String, String?>> = runCatching {
         val out = HashMap<String, Pair<String, String?>>()
@@ -465,6 +467,8 @@ object LibraryLinks {
                 // One with a series' openings for an album gets the album its folder's files have.
                 val album = rec.album.takeUnless { LibraryNames.isRoleAlbum(o.optString("l"), rec.file) }
                 fileKeyOf(rec.file)?.let { out[it] = rec.artist to album }
+                // Never on an album: its other copies aren't either.
+                if (album == "") rec.also.forEach { copy -> fileKeyOf(copy)?.let { out.putIfAbsent(it, rec.artist to "") } }
             }
         }
         out
@@ -479,7 +483,7 @@ object LibraryLinks {
      */
     internal fun asRecorded(rec: Rec, song: Song): Song {
         if (!WebDavConfig.isWebDavId(song.videoId)) return song
-        val album = rec.album ?: song.albumName
+        val album = if (rec.album == null) song.albumName else rec.album.takeIf { it.isNotEmpty() }
         if (!isFileOf(rec, song.videoId)) return song.copy(albumName = album)
         return song.copy(
             title = rec.title.ifBlank { song.title },

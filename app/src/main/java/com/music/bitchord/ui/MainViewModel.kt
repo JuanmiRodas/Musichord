@@ -4416,6 +4416,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         for (o in own) {
                             if (shown.none { sameTrack(it, o) } && missing.none { sameTrack(it, o) }) missing += o
                         }
+                        // Those the Mac put on this very release; without its word, only what
+                        // completes an album you have the rest of.
+                        val releases = com.music.bitchord.data.library.Releases
+                        val whole = com.music.bitchord.data.ArtistReleases.completes(
+                            shown = shown.size,
+                            both = shown.count { s -> own.any { sameTrack(it, s) } },
+                            more = missing.size,
+                            single = com.music.bitchord.data.ArtistReleases.saysSingle(listOfNotNull(credit, subtitle).joinToString(" • ")),
+                        )
+                        val linked = if (whole || missing.isEmpty()) null else releases.albumsById(listOf(browseId))[browseId]
+                        val mapped = linked?.folders?.map { it.trim('/') }.orEmpty().toHashSet()
+                        val files = linked?.tracks?.mapNotNull { it.file?.trim('/') }.orEmpty().toHashSet()
+                        val sure = missing.filter { m ->
+                            releases.folderOf(m.videoId)?.trim('/') in mapped ||
+                                com.music.bitchord.data.library.LibraryNames.pathOf(m.videoId) in files
+                        }
+                        if (!whole && sure.size < missing.size) {
+                            com.music.bitchord.data.TrackLog.d("BitChord", "album '$albumName' ($browseId): ${missing.size - sure.size} songs of yours on an album of that name are not of this release")
+                            missing.retainAll(sure.toSet())
+                        }
                         if (missing.isNotEmpty()) {
                             com.music.bitchord.data.TrackLog.d("BitChord", "album '$albumName': ${missing.size} of your songs YouTube Music doesn't list here, added")
                             pageState = UiState.Success(shown + missing)

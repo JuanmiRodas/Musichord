@@ -139,10 +139,16 @@ object WebDavRepository {
         scope.launch {
             if (LibraryIndex.removeAll(LibraryRoot::outside) > 0) heldList = null
             LibraryIndex.fillWords()
-            if (LibraryIndex.realAlbums()) heldList = null
             dropOldCopy()
         }
         com.music.bitchord.data.library.LibraryLinks.init(context)
+        // BitChord Audio: the albums the song links give, on the library kept here as soon as they
+        // change, not at the next listing (nights, and only when a file changed).
+        scope.launch {
+            com.music.bitchord.data.library.LibraryLinks.version.collect {
+                if (LibraryIndex.realAlbums(com.music.bitchord.data.library.LibraryLinks.fileNames())) heldList = null
+            }
+        }
         com.music.bitchord.data.library.Releases.init(context)
         com.music.bitchord.data.library.ArtistPages.init(context)
         com.music.bitchord.data.library.LibraryCovers.init(context)
@@ -198,8 +204,8 @@ object WebDavRepository {
 
     @Volatile private var lastComplete = false
 
-    /** The folders listed and how: another choice of them is another listing. */
-    private fun listingKey(): String = AppSettings.webdavUrl.value + "|library only|" +
+    /** The folders listed and how: another choice of them, or another way to read their names, is another listing. */
+    private fun listingKey(): String = AppSettings.webdavUrl.value + "|library only|names 2|" +
         LibraryFolders.folders.value.filter { it.enabled }.joinToString("|") { it.url + ":" + it.kind }
 
     /**
@@ -702,7 +708,7 @@ object WebDavRepository {
             val named = entry.toSong()
             val tagged = tags?.let { named.withTags(it) } ?: named
             val song = official[WebDavConfig.pathKey(tagged.videoId)]?.let { (artist, album) ->
-                tagged.copy(artist = artist.ifBlank { tagged.artist }, albumName = album ?: tagged.albumName)
+                tagged.copy(artist = artist.ifBlank { tagged.artist }, albumName = if (album == null) tagged.albumName else album.takeIf { it.isNotEmpty() })
             } ?: tagged
             // Covers: "cover - <Album>.jpg" beside the file or one folder up
             // (your layout files them in the artist folder), else any cover.
@@ -711,7 +717,7 @@ object WebDavRepository {
             song.copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.coverFor(entry.url) ?: artworkFor(entry.url, nearby, song.albumName))
         }.let { songs ->
             // BitChord Audio: "Inuyasha Openings" in a file's tag is no album: its release's name.
-            val real = LibraryNames.realAlbums(songs)
+            val real = LibraryNames.realAlbums(songs, official)
             if (real.isEmpty()) songs else songs.map { s -> if (s.videoId in real) s.copy(albumName = real[s.videoId]) else s }
         }
     }
@@ -750,16 +756,16 @@ object WebDavRepository {
      */
     fun WebDavClient.Entry.toSong(artworkUrl: String? = null): Song {
         val fileName = displayName.ifBlank { decodedLast(url) }
-        val parsed = FileName.parse(fileName, artistFolder(url), parentFolderName(url))
+        val parsed = FileName.parse(fileName, artistFolder(url), albumFolderOf(url))
         fileNameAliases[WebDavConfig.idFor(url)] = parsed.alternatives
         // BitChord Audio: a library file whose artist isn't its folder's is read the library's way
         // ("K-On! - OP01 - Title - Artist - …"), not by the place of its parts.
         val folder = artistFolder(url)
         val byFolder = parsed.artist != null && folder != null && !LibraryNames.isSorting(folder) && FileName.key(folder).let { it == FileName.key(parsed.artist) && it in FileName.key(fileName) }
         LibraryNames.pathOf(WebDavConfig.idFor(url))?.takeUnless { byFolder }?.let { path ->
-            return WebDavConfig.songFor(url, LibraryNames.of(path).album ?: parentFolderName(url)).copy(trackNumber = parsed.track, thumbnailUrl = artworkUrl)
+            return WebDavConfig.songFor(url, LibraryNames.of(path).album ?: albumFolderOf(url)).copy(trackNumber = parsed.track, thumbnailUrl = artworkUrl)
         }
-        return WebDavConfig.songFor(url, albumName = parsed.album ?: parentFolderName(url)).copy(
+        return WebDavConfig.songFor(url, albumName = parsed.album ?: albumFolderOf(url)).copy(
             title = parsed.title,
             artist = parsed.artist ?: WebDavConfig.songFor(url).artist,
             trackNumber = parsed.track,
@@ -959,6 +965,13 @@ object WebDavRepository {
             null to base.trim().takeIf { it.isNotBlank() }
         }
     }
+
+    /**
+     * BitChord Audio: the folder a file's album is read from, when nothing else says it. A file
+     * loose in an artist's folder is on no album: that folder is the artist, not a release.
+     */
+    internal fun albumFolderOf(fileUrl: String): String? =
+        if (LibraryNames.pathOf(WebDavConfig.idFor(fileUrl))?.count { it == '/' } == 1) null else parentFolderName(fileUrl)
 
     internal fun parentFolderName(fileUrl: String): String? = runCatching {
         val path = java.net.URI(fileUrl).path.orEmpty().trimEnd('/')

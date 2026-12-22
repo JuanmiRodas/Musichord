@@ -97,4 +97,43 @@ class ArtistReleasesTest {
         val out = LibraryNames.realAlbums(listOf(one, two, loose, game))
         assertEquals(mapOf(one.videoId to "First song", loose.videoId to null, game.videoId to "TAO"), out)
     }
+
+    @Test fun `songs of yours complete an album, never a single of the same name`() {
+        assertFalse(ArtistReleases.completes(shown = 2, both = 0, more = 7, single = true))
+        assertFalse(ArtistReleases.completes(shown = 10, both = 0, more = 7, single = false))
+        assertTrue(ArtistReleases.completes(shown = 8, both = 8, more = 4, single = false))
+        assertTrue(ArtistReleases.completes(shown = 0, both = 0, more = 5, single = false))
+        assertTrue(ArtistReleases.saysSingle("The Band \u2022 Single \u2022 2019"))
+        assertFalse(ArtistReleases.saysSingle("Single Band \u2022 \u00c1lbum \u2022 2019"))
+    }
+
+    @Test fun `an advance single and its album stay two cards`() {
+        val page = shelves(listOf(card("a", "The Band", "\u00c1lbum \u2022 2019")), listOf(card("s", "The Band", "Single \u2022 2019")))
+        assertEquals(page, ArtistReleases.once(page, "\u00c1lbum") { if (it == "a") 10 to 10 else 2 to 2 })
+    }
+
+    @Test fun `the links' album goes first, and an empty one is none`() {
+        fun file(path: String, album: String?) = Song(
+            videoId = "webdav:https://ewebdav.pcloud.com/Biblioteca/" + path.replace(" ", "%20"), title = "x", artist = "Band", thumbnailUrl = null, albumName = album,
+        )
+        val dub = file("Show/Dubs/01 - One - Band.mp3", "Songs in Spanish")
+        val untold = file("Show/Dubs/02 - Two - Band.mp3", "Songs in Spanish")
+        val told = file("Show/Openings/01 - Three - Band.mp3", "Show Openings")
+        val official = mapOf(
+            com.music.bitchord.data.webdav.WebDavConfig.pathKey(dub.videoId) to ("Band" to ""),
+            com.music.bitchord.data.webdav.WebDavConfig.pathKey(told.videoId) to ("Band" to "Three"),
+        )
+        assertEquals(
+            mapOf(dub.videoId to null, told.videoId to "Three"),
+            LibraryNames.realAlbums(listOf(dub, untold, told), official),
+        )
+    }
+
+    @Test fun `a loose file in an artist's folder has no album of the artist's name`() {
+        fun url(path: String) = "https://ewebdav.pcloud.com/Biblioteca/" + path.replace(" ", "%20")
+        val repo = com.music.bitchord.data.webdav.WebDavRepository
+        assertEquals(null, repo.albumFolderOf(url("The Band/Four - The Band.m4a")))
+        assertEquals("First", repo.albumFolderOf(url("The Band/First/01 - Four - The Band.m4a")))
+        assertEquals("Mixes", repo.albumFolderOf("https://ewebdav.pcloud.com/Elsewhere/Mixes/Four.m4a"))
+    }
 }

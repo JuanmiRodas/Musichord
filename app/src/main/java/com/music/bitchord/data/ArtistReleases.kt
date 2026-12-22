@@ -75,6 +75,18 @@ object ArtistReleases {
         else -> f.total != null && f.total <= SINGLE_TRACKS && f.whole
     }
 
+    /**
+     * Whether [more] songs of yours are really tracks of a release YouTube Music leaves out: it
+     * lists [shown], of which you have [both]. A name in common isn't enough: a single, the album
+     * after it and a folder can all be called as the artist. A release it shows nothing of is
+     * your songs of it; a single is whole as listed.
+     */
+    fun completes(shown: Int, both: Int, more: Int, single: Boolean): Boolean =
+        more > 0 && (shown == 0 || !single && both >= more)
+
+    /** Whether a page's or a card's line ("Single • 2019") says it is a single or an EP. */
+    fun saysSingle(line: String): Boolean = line.split('•', '·').any { KIND.matches(it.trim()) }
+
     // ── One release, one card ──
 
     private val YEAR = Regex("""(?<!\d)(19[5-9]\d|20[0-4]\d)(?!\d)""")
