@@ -1190,8 +1190,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // the liked one's, the very one the star goes by. Never from a song that is itself in
         // Liked Music: un-liking it would leave it liked and take the other away.
         val heart = if (itself || (status != LikeStatus.LIKE && wasInLikedCache)) null else local.heartOf(videoId, targetSong)
-        com.music.bitchord.data.library.LikeBook.tap(videoId, targetSong, status == LikeStatus.LIKE)
+        // Asked before the book is told: the stars read it.
         val previous = shown ?: likeStatusOf(videoId)
+        val heartLiked = heart != null && local.hasLike(heart)
+        com.music.bitchord.data.library.LikeBook.tap(videoId, targetSong, status == LikeStatus.LIKE)
         if (status == LikeStatus.LIKE) {
             // Whatever kept a copy of it un-liked no longer does.
             (local.sameAs(videoId) + runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }.getOrDefault(emptySet()).filter(LikedMusicCache::wasUnliked))
@@ -1201,7 +1203,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             unlikeCopies(videoId, targetSong, status)
         }
         // A like goes to another copy only when that one is liked already; else to this one.
-        if (heart != null && (status != LikeStatus.LIKE || local.hasLike(heart))) {
+        if (heart != null && (status != LikeStatus.LIKE || heartLiked)) {
             LikeState.set(videoId, status)
             com.music.bitchord.data.library.LikeBook.link(heart, videoId)
             setLike(heart, status, previous, itself = true)

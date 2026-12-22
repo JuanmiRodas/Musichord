@@ -34,6 +34,8 @@ class LikeLedger(
     private val separate: (Entry, Entry) -> Boolean = { _, _ -> false },
     /** Whether a song YouTube lists under an id never seen is this entry's recording. */
     private val sameSong: (Entry, Info) -> Boolean = { _, _ -> false },
+    /** The other ids of the recording a song YouTube lists is, by the library's links. */
+    private val kin: (String, Info) -> Collection<String> = { _, _ -> emptyList() },
 ) {
     /** What a copy is called: enough to show it, and to know it under another id. */
     data class Info(
@@ -210,8 +212,9 @@ class LikeLedger(
         val listed = songs.mapTo(HashSet(songs.size * 2)) { it.first }
         songs.forEachIndexed { place, (id, info) ->
             val known = entryOf(id)
-                // A song whose YouTube id changed: the same recording, not a new like.
-                ?: entries.values.firstOrNull { sameSong(it, info) }?.also { put(it.copy(ids = it.ids + id)) }?.let { entryOf(id) }
+                // A song whose YouTube id changed: the same recording, not a new like. The links
+                // know it whatever it is called there; else by its name and length.
+                ?: (kinOf(id, info) ?: entries.values.firstOrNull { sameSong(it, info) })?.also { put(it.copy(ids = it.ids + id)) }?.let { entryOf(id) }
             if (known == null) {
                 val e = Entry(freeKey(id), setOf(id), setOf(id), emptySet(), setOf(id), true, since, by, info)
                 put(e)
@@ -373,6 +376,26 @@ class LikeLedger(
         e = e.copy(ids = e.ids + free, info = e.info.or(info))
         put(e)
         return e
+    }
+
+    private fun kinOf(id: String, info: Info): Entry? {
+        val found = kin(id, info).firstNotNullOfOrNull(::entryOf) ?: return null
+        return found.takeUnless { separate(it, Entry(id, setOf(id), emptySet(), emptySet(), emptySet(), false, 0L, "", info)) }
+    }
+
+    /**
+     * The entry of [id] is kept as [key], its recording's own id in the library: a file renamed or
+     * a song gone from YouTube is still known by it. Never when another entry has that name: two
+     * likes are not made one here.
+     */
+    @Synchronized
+    fun called(id: String, key: String): Boolean {
+        val e = entryOf(id) ?: return false
+        if (e.key == key || key in entries) return false
+        remove(e.key)
+        put(e.copy(key = key))
+        write()
+        return true
     }
 
     /** Two entries of one recording: what was last done to either. */

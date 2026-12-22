@@ -258,19 +258,10 @@ object SyncServer {
 
     private fun applyAll(ops: JSONArray?) {
         ops ?: return
-        var liked = 0; var unliked = 0; var back = 0
         for (i in 0 until ops.length()) {
             val o = ops.optJSONObject(i) ?: continue
             if (o.optString("device") == device) continue
-            when (BitChordLikes.applyOther(o, o.optLong("at"), o.optString("device"))) {
-                BitChordLikes.Applied.LIKED -> liked++
-                BitChordLikes.Applied.UNLIKED -> unliked++
-                BitChordLikes.Applied.BACK -> back++
-                BitChordLikes.Applied.NOTHING -> {}
-            }
-        }
-        if (liked + unliked + back > 0) {
-            TrackLog.d(TAG, "sync server: $liked liked and $unliked un-liked here from the other devices; $back un-likes undone by a later like there")
+            BitChordLikes.applyOther(o, o.optLong("at"), o.optString("device"))
         }
     }
 }

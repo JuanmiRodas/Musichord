@@ -162,7 +162,8 @@ object LocalLikes {
 
     /** Whether [id] itself is liked: tapped, in Liked Music, or only here. */
     fun hasLike(id: String): Boolean = when (LikeState.overrides.value[id]) {
-        null -> id in LikedMusicCache.likedIds.value || id in _liked.value
+        // The one list says so; the lists made from it only for what it doesn't know.
+        null -> com.music.bitchord.data.library.LikeBook.saysOf(id) ?: (id in LikedMusicCache.likedIds.value || id in _liked.value)
         else -> LikeState.overrides.value[id] == com.music.bitchord.data.model.LikeStatus.LIKE
     }
 

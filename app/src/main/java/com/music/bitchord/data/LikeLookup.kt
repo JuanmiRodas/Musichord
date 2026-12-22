@@ -53,11 +53,14 @@ object LikeLookup {
 
     /** Changes whenever any of what [status] reads changes. Shared so rows don't recompute collection hashes. */
     val changes: StateFlow<Int> = combine(
-        LikeState.overrides,
-        LocalLikes.liked,
-        LocalLikes.links,
-        LikedMusicCache.likedIds,
-        NotSame.version,
-    ) { _, _, _, _, _ -> changeSeq.incrementAndGet() }
+        listOf<kotlinx.coroutines.flow.Flow<Any?>>(
+            LikeState.overrides,
+            LocalLikes.liked,
+            LocalLikes.links,
+            LikedMusicCache.likedIds,
+            com.music.bitchord.data.library.LikeBook.version,
+            NotSame.version,
+        ),
+    ) { changeSeq.incrementAndGet() }
         .stateIn(changeScope, SharingStarted.Eagerly, 0)
 }

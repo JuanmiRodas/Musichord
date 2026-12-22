@@ -2,7 +2,6 @@ package com.music.bitchord.data.library
 
 import android.content.Context
 import android.os.Build
-import com.music.bitchord.data.LikedMusicCache
 import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.catalog.SeriesCatalog
@@ -29,10 +28,9 @@ import org.json.JSONObject
  *   added at the end of the file through pCloud's API; on Wi-Fi, the whole file is written
  *   again when that fails). Each line names every id of the recording (`ids`), so the Mac
  *   knows it whichever copy it liked.
- * - Operations from the other devices (the Mac) on songs that are only files of Biblioteca are
- *   applied as local likes here. YouTube Music songs need nothing: the Mac likes them in
- *   YouTube Music, and the app reads Liked Music from there. A like from another device later
- *   than an un-like made here brings the song back (the only way besides a like in the app).
+ * - Operations from the other devices (the Mac) go to the one list of likes ([LikeBook]), which
+ *   goes by the dates: a like later than an un-like made here brings the song back, an older one
+ *   doesn't.
  */
 object BitChordLikes {
 
@@ -44,7 +42,6 @@ object BitChordLikes {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
     @Volatile private var prefs: android.content.SharedPreferences? = null
-    @Volatile private var applying = false
     private var soon: Job? = null
 
     private val device: String
@@ -76,7 +73,6 @@ object BitChordLikes {
     /** A like or un-like made here ([song]: a YouTube song or one of your files). */
     fun record(song: Song, like: Boolean) {
         val p = prefs ?: return
-        if (applying) return
         val id = song.videoId
         val o = JSONObject().put("at", System.currentTimeMillis()).put("op", if (like) "like" else "unlike").put("via", "phone")
         val rec = LibraryLinks.recFor(id)?.takeUnless { LibraryLinks.isOtherArtist(it.artist, song.artist) }
@@ -149,54 +145,12 @@ object BitChordLikes {
         }
     }
 
-    enum class Applied { LIKED, UNLIKED, BACK, NOTHING }
-
     /**
      * BitChord Audio: one operation made on another device (a line of its BitChord Likes file,
-     * or one the sync server passed on), applied here. [source] names where it came from.
+     * or one the sync server passed on). [source] names where it came from. Only [LikeBook]
+     * decides what it changes, by the dates.
      */
-    internal fun applyOther(o: JSONObject, at: Long, source: String): Applied {
-        LikeBook.other(o, at, source)
-        if (LikeBook.leads) return Applied.NOTHING // It decides, by the dates.
-        var result = Applied.NOTHING
-        // A like made there later than an un-like made here brings the song back here — every
-        // id it names, and every id of its recording. Not a `via: "ytm"` line: that only
-        // mirrors what YouTube Music listed (an un-like that hadn't reached it yet), which this
-        // phone reads from YouTube itself.
-        if (o.optString("op") == "like" && o.optString("via") != "ytm") {
-            val ids = HashSet<String>()
-            o.optJSONArray("ids")?.let { a -> for (i in 0 until a.length()) a.optString(i).takeIf { it.isNotBlank() }?.let(ids::add) }
-            o.optString("y").takeIf { it.length == 11 }?.let { ids += it; ids += LibraryLinks.membersOf(it) }
-            o.optString("f").takeIf { it.isNotBlank() }?.let(LibraryLinks::fileIdOf)?.let { ids += it; ids += LibraryLinks.membersOf(it) }
-            val back = LikedMusicCache.likedLaterAt(ids, at, source.removeSuffix(".jsonl"))
-            if (back.isNotEmpty()) {
-                result = Applied.BACK
-                LikeHistory.add(LikeHistory.Op.LIKE, o.optString("t"), o.optString("a"), LikeHistory.From.of(o.optString("via"), source))
-            }
-        }
-        val path = o.optString("f").takeIf { it.isNotBlank() } ?: return result
-        // A song YouTube Music has is liked there by the Mac: Liked Music brings it.
-        val fileId = LibraryLinks.fileIdOf(path) ?: return result
-        if (LibraryLinks.youTubeIdsOf(fileId).isNotEmpty() || o.optString("y").length == 11) return result
-        val song = LibraryLinks.songFor(fileId) ?: return result
-        val isLiked = LocalLikes.liked.value.containsKey(song.videoId)
-        val wasApplying = applying
-        applying = true
-        try {
-            if (o.optString("op") == "like" && !isLiked && !LikedMusicCache.wasUnliked(song.videoId)) {
-                LocalLikes.setLocal(song, true)
-                LikeHistory.add(LikeHistory.Op.LIKE, song, LikeHistory.From.of(o.optString("via"), source))
-                return Applied.LIKED
-            } else if (o.optString("op") == "unlike" && isLiked) {
-                LocalLikes.setLocal(song, false)
-                LikeHistory.add(LikeHistory.Op.UNLIKE, song, LikeHistory.From.of(o.optString("via"), source))
-                return Applied.UNLIKED
-            }
-        } finally {
-            applying = wasApplying
-        }
-        return result
-    }
+    internal fun applyOther(o: JSONObject, at: Long, source: String) = LikeBook.other(o, at, source)
 
     private val sendLock = Mutex()
     @Volatile private var appendRefused = false
@@ -211,9 +165,9 @@ object BitChordLikes {
         // 1. What was done here, added to this device's file (see [send]).
         runCatching { send() }.onFailure { TrackLog.w(TAG, "BitChord Likes: not sent yet: ${it.message}") }
 
-        // 2. What the other devices did to songs that are only your files.
+        // 2. What the other devices did. Left for later until the one list of likes is there to take it.
+        if (!LikeBook.leads) return@withLock
         val files = WebDavClient.listFiles(dir, user, pass).getOrNull() ?: return@withLock
-        var liked = 0; var unliked = 0; var again = 0
         for (entry in files) {
             val name = entry.displayName
             if (!name.endsWith(".jsonl") || name == "$device.jsonl") continue
@@ -222,25 +176,14 @@ object BitChordLikes {
             val text = WebDavClient.readText(dir + SeriesCatalog.encodePath(name), user, pass, 16 * 1024 * 1024).getOrNull() ?: continue
             val cursor = p.getLong("at:$name", 0L)
             var last = cursor
-            applying = true
-            try {
-                for (line in text.lineSequence()) {
-                    val o = runCatching { JSONObject(line) }.getOrNull() ?: continue
-                    val at = o.optLong("at")
-                    if (at <= cursor) continue
-                    last = maxOf(last, at)
-                    when (applyOther(o, at, name)) {
-                        Applied.LIKED -> liked++
-                        Applied.UNLIKED -> unliked++
-                        Applied.BACK -> again++
-                        Applied.NOTHING -> {}
-                    }
-                }
-            } finally {
-                applying = false
+            for (l in text.lineSequence()) {
+                val o = runCatching { JSONObject(l) }.getOrNull() ?: continue
+                val at = o.optLong("at")
+                if (at <= cursor) continue
+                last = maxOf(last, at)
+                applyOther(o, at, name)
             }
             p.edit().putString("stamp:$name", stamp).putLong("at:$name", last).apply()
         }
-        if (liked + unliked + again > 0) TrackLog.d(TAG, "BitChord Likes: $liked liked and $unliked un-liked here from the other devices; $again un-likes undone by a later like there")
     }
 }

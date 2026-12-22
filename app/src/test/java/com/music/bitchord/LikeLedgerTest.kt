@@ -360,12 +360,47 @@ class LikeLedgerTest {
         assertEquals(mapOf("y1" to true), l.forYouTube(::yt))
     }
 
+    @Test fun `YouTube's new id of a song is known by the links, whatever it is called there`() {
+        val kin = mapOf("y1b" to listOf("f1", "y1"), "y2b" to listOf("y2"), "y3b" to listOf("y3"))
+        val l = LikeLedger(null, ::sep, ::same) { id, _ -> kin[id].orEmpty() }
+        l.change(true, 10, "phone", listOf("f1", "y1"), Info("One", "x", seconds = 100))
+        l.change(false, 20, "phone", listOf("y2"), Info("Two", "x", seconds = 90))
+        l.change(true, 30, "phone", listOf("y3"), Info("Three", "x", seconds = 80))
+        val r = l.youtubeListed(
+            listOf("y1b" to Info("\u4e00", "z", seconds = 104), "y2b" to Info("\u4e8c"), "y3b" to Info("Three (live)")), whole = true, since = 40,
+        )
+        // Not new likes: one stays liked, the other stays un-liked. A live tied by mistake is its own.
+        assertEquals(listOf("Three (live)"), r.likes.map { it.info.title })
+        assertEquals(l.entryOf("f1"), l.entryOf("y1b")); assertTrue(l.isLiked("y1b"))
+        assertFalse(l.isLiked("y2b")); assertEquals(l.entryOf("y2"), l.entryOf("y2b"))
+    }
+
+    @Test fun `a like is kept under its recording's own id, and two are never made one by it`() {
+        val f = File(tmp.root, "own")
+        val l = ledger(f)
+        l.change(true, 10, "phone", listOf("f1", "y1"), Info("One"))
+        l.change(true, 20, "phone", listOf("f2"), Info("Two"))
+        assertTrue(l.called("f1", "own-1")); assertFalse(l.called("y1", "own-1")); assertFalse(l.called("f2", "own-1"))
+        l.move("f1", "f1-renamed")
+        for (b in listOf(l, ledger(f))) {
+            assertEquals("own-1", b.entryOf("f1-renamed")!!.key); assertEquals(10L, b.entryOf("y1")!!.at)
+            assertEquals(2, b.all().count { it.liked })
+        }
+        // A device that has it under its old name still knows it as the same one.
+        val other = ledger().apply { change(true, 5, "mac", listOf("f1"), Info("One")); takeDocument(l.document().values) }
+        assertEquals(2, other.all().count { it.liked }); assertEquals(10L, other.entryOf("f1")!!.at)
+    }
+
     // ── Phone, Mac, server and YouTube, each on and off as it likes ─────────
 
     private class Op(val like: Boolean, val at: Long, val by: String, val ids: List<String>, val info: Info)
 
-    private inner class Device(val name: String, val file: File) {
-        var ledger = ledger(file)
+    private inner class Device(val name: String, val file: File, val links: (String) -> List<String>) {
+        /** Files renamed that it wasn't told of yet. */
+        val renamed = ArrayList<Pair<String, String>>()
+        fun follow() { renamed.forEach { (old, new) -> ledger.move(old, new) }; renamed.clear() }
+        var ledger = open()
+        fun open() = LikeLedger(file, ::sep, ::same) { id, _ -> links(id) }
         val pending = ArrayList<Op>()
         var cursor = 0
         fun note(e: Entry, by: String = name) { pending += Op(e.liked, e.at, by, (e.on + e.ids).toList(), e.info) }
@@ -386,19 +421,23 @@ class LikeLedgerTest {
         val dir = tmp.newFolder("run$seed")
         val songs = 25
         // Each recording: a file of yours, a YouTube song, or both.
-        val fileOf = (0 until songs).associateWith { if (it % 3 != 0) "f$it" else null }
+        val fileOf = HashMap<Int, String?>().apply { for (i in 0 until songs) put(i, if (i % 3 != 0) "f$i" else null) }
         val ytOf = HashMap<Int, String?>().apply { for (i in 0 until songs) put(i, if (i % 3 != 1) "y$i" else null) }
         fun links(i: Int) = listOfNotNull(fileOf[i], if (i % 3 != 1) "y$i" else null)
         fun info(i: Int) = Info("song$i", "x", seconds = 100 + i)
-        val phone = Device("phone", File(dir, "phone")); val mac = Device("mac", File(dir, "mac"))
+        val idsOf = HashMap<Int, ArrayList<String>>().apply { for (i in 0 until songs) put(i, ArrayList(links(i))) }
+        fun recOf(id: String) = id.drop(1).takeWhile(Char::isDigit).toInt()
+        val phone = Device("phone", File(dir, "phone")) { idsOf[recOf(it)]!! - it }
+        val mac = Device("mac", File(dir, "mac")) { idsOf[recOf(it)]!! - it }
         val server = ArrayList<Op>()
         val youtube = LinkedHashSet<String>() // What YouTube lists as liked.
         val truth = HashMap<Int, Pair<Long, Boolean>>()
         var clock = 1_000L
-        fun recOf(id: String) = id.drop(1).substringBefore('v').toInt()
+        // Half the songs with a new id are called something else there: only the links know them.
+        fun there(id: String) = info(recOf(id)).let { if ('v' in id && recOf(id) % 2 == 0) it.copy(title = "other ${it.title}") else it }
 
         fun readYouTube() {
-            val r = phone.ledger.youtubeListed(youtube.map { it to info(recOf(it)) }, whole = true, since = ++clock)
+            val r = phone.ledger.youtubeListed(youtube.map { it to there(it) }, whole = true, since = ++clock)
             r.likes.forEach { truth[recOf(it.key)] = it.at to true; phone.note(it, "youtube") }
             r.unlikes.forEach { truth[recOf(it.ids.first())] = it.at to false; phone.note(it, "youtube") }
         }
@@ -408,16 +447,16 @@ class LikeLedgerTest {
             if (like) youtube += now else youtube -= now
             phone.ledger.youtubeTold(id, like)
         }
-        fun allInStep() { repeat(3) { phone.sync(server); mac.sync(server); readYouTube(); tellYouTube() }; phone.sync(server); mac.sync(server) }
+        fun allInStep() { phone.follow(); mac.follow(); repeat(3) { phone.sync(server); mac.sync(server); readYouTube(); tellYouTube() }; phone.sync(server); mac.sync(server) }
 
         repeat(160) {
             clock += rnd.nextLong(1, 50)
             val i = rnd.nextInt(songs)
-            when (rnd.nextInt(12)) {
+            when (rnd.nextInt(14)) {
                 in 0..5 -> { // A tap on either, connected or not.
                     val d = if (rnd.nextInt(3) == 0) mac else phone
                     val like = rnd.nextBoolean()
-                    d.ledger.change(like, clock, d.name, links(i).shuffled(rnd), info(i))?.let(d::note)
+                    d.ledger.change(like, clock, d.name, (if (i % 2 == 0) idsOf[i]!! else links(i)).shuffled(rnd), info(i))?.let(d::note)
                     if ((truth[i]?.first ?: 0) < clock) truth[i] = clock to like
                 }
                 6 -> phone.sync(server)
@@ -427,14 +466,22 @@ class LikeLedgerTest {
                     val d = if (rnd.nextBoolean()) mac else phone
                     if (rnd.nextBoolean()) d.file.appendText("{\"put\":[{\"k\":\"y1\",\"ids")
                     val before = d.ledger.all().toSet()
-                    d.ledger = ledger(d.file)
+                    d.ledger = d.open()
                     assertEquals("seed $seed", before, d.ledger.all().toSet())
                 }
                 10 -> ytOf[i]?.let { old -> // YouTube gives the song another id.
                     val new = "y${i}v$clock"
                     ytOf[i] = new
+                    idsOf[i]!! += new
                     if (youtube.remove(old)) youtube += new
                 }
+                12 -> fileOf[i]?.let { old -> // A file renamed: each device knows of it when its library is read.
+                    val new = "f${i}r$clock"
+                    fileOf[i] = new
+                    idsOf[i]!! += new
+                    phone.renamed += old to new; mac.renamed += old to new
+                }
+                13 -> (if (rnd.nextBoolean()) phone else mac).follow()
                 11 -> { // Done in the YouTube Music app, with all in step.
                     allInStep()
                     clock++

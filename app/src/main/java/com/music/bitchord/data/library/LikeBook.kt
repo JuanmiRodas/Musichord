@@ -44,6 +44,7 @@ object LikeBook {
     private const val FILE = "like_book_2.jsonl"
     private const val PREFS = "bitchord_like_book"
     private const val PROFILE = "profile"
+    private const val COUNT = "liked"
     private const val DOC = "likes"
     private const val PHONE = "phone"
     private const val LEADS = true
@@ -67,13 +68,30 @@ object LikeBook {
     val unliked: Map<String, Long>? get() = if (leads) unlikedIds else null
     @Volatile private var unlikedIds: Map<String, Long>? = null
 
+    /**
+     * Every copy that holds a like and since when, worked out at each change: what the stars and
+     * lists read, without waiting for the book while it is being written.
+     */
+    @Volatile private var likedIds: Map<String, Long> = emptyMap()
+
+    /** Goes up at each change of the book. */
+    val version = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /** Whether [id] itself is liked, as the book has it; null when it doesn't know it or doesn't lead. */
+    fun saysOf(id: String): Boolean? = when {
+        !leads -> null
+        id in likedIds -> true
+        unlikedIds?.containsKey(id) == true -> false
+        else -> null
+    }
+
     /** When [id]'s like was made, 0 when not known; and since when likes are dated here (0: they aren't). */
-    fun likedAt(id: String): Long = book?.entryOf(id)?.takeIf { it.liked }?.at ?: 0L
+    fun likedAt(id: String): Long = likedIds[id] ?: 0L
     @Volatile var since: Long = 0L
         private set
 
     /** Whether [id] itself holds a like here, whatever YouTube lists. */
-    fun holds(id: String): Boolean = book?.entryOf(id)?.let { it.liked && id in it.on && id !in it.off } == true
+    fun holds(id: String): Boolean = id in likedIds
 
     /** BitChord Audio: your files (not YouTube songs) that hold the like of [id]'s recording. */
     fun likedFilesWith(id: String): Set<String> =
@@ -88,14 +106,16 @@ object LikeBook {
         val file = File(context.filesDir, FILE)
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         File(context.filesDir, "like_book.jsonl").delete() // The first version's, which only watched.
-        fun open() = LikeLedger(file, ::separate, ::sameSong)
+        good = File(context.filesDir, "like_book_good.jsonl")
+        fun open() = LikeLedger(file, ::separate, ::sameSong, ::kin)
         YtMusicRepository.onRated = { id, status -> later(settle = false) { it.youtubeTold(id, status == LikeStatus.LIKE) } }
-        scope.launch {
+        reading = scope.launch {
             if (!file.isFile) return@launch
             // As it was (both lists: what you like here and what YouTube listed) before entries are put apart ([putApart]).
             val copy = File(context.filesDir, "like_book_before_apart.jsonl")
             if (!copy.exists()) runCatching { file.copyTo(copy) }
             runCatching { open() }.onSuccess {
+                runCatching { mend(it, file) }.onFailure { e -> TrackLog.w(TAG, "like book: its copy: ${e.message}") }
                 started(it)
                 if (it.unreadable > 0) TrackLog.w(TAG, "like book: ${it.unreadable} line(s) cut short left out")
             }.onFailure { TrackLog.w(TAG, "like book: not read: ${it.message}") }
@@ -116,7 +136,7 @@ object LikeBook {
             // Now, and each time the Mac's links change.
             outside.launch {
                 LibraryLinks.version.collect {
-                    withContext(line) { runCatching { putApart(b) }.onFailure { e -> TrackLog.w(TAG, "like book: ${e.message}") } }
+                    withContext(line) { runCatching { putApart(b); ownIds(b) }.onFailure { e -> TrackLog.w(TAG, "like book: ${e.message}") } }
                 }
             }
             CloudDocs.register(DOC, object : CloudDocs.Store {
@@ -180,6 +200,64 @@ object LikeBook {
         after(b)
     }
 
+    @Volatile private var good: File? = null
+    @Volatile private var reading: Job? = null
+
+    /** Waits until the book is read, when there is one: whoever goes by [leads] at the start. */
+    suspend fun read() { reading?.join() }
+
+    /**
+     * As many likes as when it was last written? If the file lost some (a damaged disk), they come
+     * back from its copy of the day before, each by its date: nothing un-liked since returns.
+     */
+    private fun mend(b: LikeLedger, file: File) {
+        val copy = good ?: return
+        val had = prefs?.getInt(COUNT, -1) ?: -1
+        val before = b.all().count { it.liked }
+        if ((before < had || b.unreadable > 1) && copy.isFile) {
+            b.takeDocument(LikeLedger(copy).document().values)
+            TrackLog.w(TAG, "like book: $before songs liked of the $had there were; ${b.all().count { it.liked }} with its copy")
+        }
+        val all = b.all()
+        val liked = all.count { it.liked }
+        TrackLog.d(TAG, "like book: $liked songs liked, ${all.size - liked} not; $had liked when last written")
+        if (liked >= had && System.currentTimeMillis() - copy.lastModified() > DAY_MS) {
+            val tmp = File(copy.parentFile, copy.name + ".tmp")
+            file.copyTo(tmp, overwrite = true)
+            if (!tmp.renameTo(copy)) tmp.delete()
+        }
+    }
+
+    /**
+     * Each like under its recording's own id in the library ([LikeLedger.called]), and a like of a
+     * file that is gone (renamed, and its old address told nowhere) on the file that recording has
+     * now. Only when names and length agree, and never when the file is still in the library.
+     */
+    private fun ownIds(b: LikeLedger) {
+        var named = 0
+        val moved = ArrayList<String>()
+        for (e in b.all()) {
+            if (!LibraryLinks.isReference(e.key)) {
+                val sure = (e.on + e.ids).firstOrNull { LibraryLinks.membersOf(it, songOf(it, e.info)).isNotEmpty() } ?: continue
+                val ref = LibraryLinks.referenceOf(sure) ?: continue
+                if (LibraryLinks.isReference(ref) && b.called(e.ids.first(), ref)) named++
+                continue
+            }
+            if (!e.liked || e.on.isEmpty() || e.on.any(LocalLikes::isYouTubeId)) continue
+            if (e.on.any { LibraryLinks.recFor(it) != null || com.music.bitchord.data.webdav.WebDavRepository.song(it) != null }) continue
+            val from = e.on.firstOrNull(com.music.bitchord.data.webdav.WebDavConfig::isWebDavId) ?: continue
+            val rec = LibraryLinks.recFor("id:" + e.key) ?: continue
+            val now = LibraryLinks.songFor("id:" + e.key) ?: continue
+            if (com.music.bitchord.data.webdav.WebDavRepository.song(now.videoId) == null || b.entryOf(now.videoId)?.let { it.key != e.key } == true) continue
+            if (e.info.title.isBlank() || RecordingIdentity.conflicts(rec.title, rec.artist, rec.album, rec.seconds, songOf(from, e.info), loneAlbum = false, folder = LibraryLinks.folderOf(rec))) continue
+            if (!LocalLikes.moveLike(from, now, "the file its recording has now")) b.move(from, now.videoId, infoOf(now))
+            moved += "'${e.info.title}'"
+        }
+        if (named + moved.size == 0) return
+        TrackLog.d(TAG, "like book: $named likes under their recording's own id, ${moved.size} on its renamed file" + moved.take(SHOWN).joinToString(prefix = ": "))
+        after(b)
+    }
+
     private fun started(b: LikeLedger) {
         book = b
         after(b)
@@ -202,9 +280,17 @@ object LikeBook {
     @Synchronized
     private fun after(b: LikeLedger) {
         val gone = HashMap<String, Long>()
+        val held = HashMap<String, Long>()
         since = b.all().maxOfOrNull { if (it.by == LikeLedger.BEFORE) it.at else 0L } ?: 0L
-        for (e in b.all()) if (!e.liked) e.ids.forEach { gone[it] = e.at } else e.off.forEach { gone[it] = Long.MAX_VALUE }
+        for (e in b.all()) if (!e.liked) e.ids.forEach { gone[it] = e.at } else {
+            e.off.forEach { gone[it] = Long.MAX_VALUE }
+            for (id in e.on) if (id !in e.off) held[id] = e.at
+        }
+        val same = held == likedIds && gone == unlikedIds
+        likedIds = held
         unlikedIds = gone
+        prefs?.edit()?.putInt(COUNT, b.all().count { it.liked })?.apply()
+        if (!same) version.value++
         if (!LEADS) return
         settling?.cancel()
         settling = scope.launch {
@@ -506,6 +592,10 @@ object LikeBook {
         videoId = id, title = i.title, artist = i.artist, thumbnailUrl = i.thumb, albumName = i.album,
         durationText = i.seconds?.let { "${it / 60}:${(it % 60).toString().padStart(2, '0')}" },
     )
+
+    /** The ids the links give the recording YouTube lists as [id], when it is that recording by its name too. */
+    private fun kin(id: String, i: LikeLedger.Info): Collection<String> =
+        runCatching { LibraryLinks.membersOf(id, songOf(id, i)) }.getOrDefault(emptySet()).filter { it != id && !LibraryLinks.isReference(it) }
 
     private fun separate(a: LikeLedger.Entry, b: LikeLedger.Entry): Boolean {
         if (a.ids.any { x -> b.ids.any { NotSame.blocked(x, it) } }) return true

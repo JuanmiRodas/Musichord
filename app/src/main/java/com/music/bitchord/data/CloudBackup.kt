@@ -233,6 +233,7 @@ object CloudBackup {
             if (localPairs.any { it !in remotePairs }) soon(name)
         }
         // Once the one list of likes leads, an old copy has nothing to add to it.
+        com.music.bitchord.data.library.LikeBook.read()
         val merge = !com.music.bitchord.data.library.LikeBook.leads
         if (merge) for (name in MERGED) {
             // Added from pCloud: what another phone (or an old install) liked or un-liked.
