@@ -41,7 +41,9 @@ class LikeSharingTest {
         assertFalse(RecordingIdentity.otherNumber("Morning Theme 2009", "Morning Theme 2009 (Official)"))
         assertFalse(RecordingIdentity.otherNumber("Morning Theme (2009 Remaster)", "Morning Theme"))
         assertFalse(RecordingIdentity.otherNumber("1999", "1999"))
-        assertFalse(RecordingIdentity.otherNumber("Morning Theme", "Evening Song 2"))
+        // Tied to a title in another script that says nothing of it, or the same number there.
+        assertTrue(RecordingIdentity.otherNumber("Morning Theme! 2009", "\u671d\u306e\u6b4c (Series ep. 96-133 OP)"))
+        assertFalse(RecordingIdentity.otherNumber("Morning Theme 2", "\u671d\u306e\u6b4c\uff12"))
     }
 
     @Test fun `a file listed under another release keeps its star, another version doesn't borrow it`() {

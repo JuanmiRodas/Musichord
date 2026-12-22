@@ -449,6 +449,7 @@ object LocalLikes {
         // A karaoke, live, re-recording, anniversary or other version is never the original.
         if (VARIANT.containsMatchIn(a.title) != VARIANT.containsMatchIn(b.title)) return false
         if (OwnFileMatcher.kindsOf(a.title, a.albumName) != OwnFileMatcher.kindsOf(b.title, b.albumName)) return false
+        if (com.music.bitchord.data.sources.RecordingIdentity.otherNumber(a.title, b.title)) return false
         if (com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(
                 a.artist.ifBlank { b.artist },
                 a.albumName,
@@ -742,6 +743,21 @@ object LocalLikes {
         return found
     }
 
+    /**
+     * The song [id] is on YouTube when it is [song] by YouTube's own name and length for it, else
+     * null. The links can have an id on the wrong recording, and a like sent there is a like on
+     * another song.
+     */
+    suspend fun sameOnYouTube(song: Song, id: String): Song? {
+        val there = YtMusicRepository.trackLinks(id).getOrNull() ?: return null
+        val same = !com.music.bitchord.data.sources.RecordingIdentity.conflicts(
+            // Not the artist: a character's song is under its singer there, and the Mac checked it.
+            song.title, song.artist, song.albumName, seconds(song)?.toDouble(), there.copy(artist = song.artist), loneAlbum = false,
+        )
+        if (!same) TrackLog.d("BitChord", "likes: $id is '${there.title}' · ${there.artist} on YouTube, not '${song.title}'; not liked for it")
+        return there.takeIf { same }
+    }
+
     private suspend fun findByJapaneseNames(song: Song, title: String, seconds: Int?): Song? {
         val names = runCatching { com.music.bitchord.data.sources.JapaneseNames.of(song) }.getOrNull()?.takeUnless { it.isEmpty } ?: return null
         fun keysOf(t: String) = OwnFileMatcher.titleKeys(t) + runCatching { OwnFileMatcher.soundKeys(t) }.getOrDefault(emptySet())
@@ -750,6 +766,7 @@ object LocalLikes {
             songsFor(q).firstOrNull { r ->
                 val rSec = seconds(r)
                 r.videoId != song.videoId && !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId) &&
+                    !com.music.bitchord.data.sources.RecordingIdentity.otherNumber(title, r.title) &&
                     keysOf(r.title).any { it in keys } &&
                     (seconds == null || rSec == null || kotlin.math.abs(seconds - rSec) <= 3) &&
                     OwnFileMatcher.sameRecording(title, song.albumName, seconds, r.title, r.albumName, rSec, lengthsChecked = true) &&

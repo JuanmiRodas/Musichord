@@ -97,6 +97,19 @@ class LikeLedgerTest {
         assertNull(l.split("y1", setOf("y1")))
     }
 
+    @Test fun `an id moved to another recording takes along only the likes it held`() {
+        val l = ledger()
+        l.youtubeListed(listOf("y1" to Info("theme")), whole = true, since = 5)
+        l.link("y1", "f1"); l.link("y1", "f2"); l.link("y1", "yMoved")
+        l.change(true, 50, "phone", listOf("f2"))
+        // The file liked, tied by mistake; the moved id never held a like and isn't sent to YouTube.
+        l.split("f2", setOf("f2"), Info("theme 2009"))
+        assertTrue(l.isLiked("f2")); assertTrue(l.isLiked("y1")); assertTrue(l.forYouTube(::yt).isEmpty())
+        // Out of a liked entry with no like of its own: unknown, not un-liked.
+        assertNull(l.split("y1", setOf("f1")))
+        assertNull(l.entryOf("f1")); assertTrue(l.isLiked("y1"))
+    }
+
     @Test fun `an old un-like that arrives late doesn't undo a later like`() {
         val l = ledger()
         l.change(true, 100, "phone", listOf("f1"))

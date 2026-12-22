@@ -158,30 +158,30 @@ class LikeLedger(
     }
 
     /**
-     * [ids] of [id]'s entry are another recording after all: an entry of their own, liked when one
-     * of them held the like (each side keeps the date).
+     * [ids] of [id]'s entry are another recording after all, called [info]: an entry of their own,
+     * with the same date, when one of them holds the like or YouTube lists it (null otherwise:
+     * they only leave this one). What is left is called [left], when given.
      */
     @Synchronized
-    fun split(id: String, ids: Set<String>): Entry? {
+    fun split(id: String, ids: Set<String>, info: Info = Info(), left: Info? = null): Entry? {
         val e = entryOf(id) ?: return null
-        val out = e.ids.intersect(ids)
+        val out = e.ids intersect ids
         if (out.isEmpty() || out.size == e.ids.size) return null
-        fun part(key: String, mine: Set<String>, info: Info): Entry {
-            val on = e.on intersect mine
-            return e.copy(key = key, ids = mine, on = on, off = e.off intersect mine, seen = e.seen intersect mine, told = e.told intersect mine, liked = e.liked && on.isNotEmpty(), info = info)
+        fun part(key: String, mine: Set<String>, called: Info): Entry {
+            val off = e.off intersect mine
+            return e.copy(
+                key = key, ids = mine, off = off, seen = e.seen intersect mine, told = e.told intersect mine, info = called,
+                on = if (e.liked) ((e.on + e.seen + e.told) intersect mine) - off else emptySet(),
+            )
         }
-        put(part(e.key, e.ids - out, e.info))
-        val other = part(freeKey(out.first()), out, Info())
-        put(other)
+        val other = part(freeKey(out.first()), out, info)
+        out.forEach(index::remove)
+        put(part(e.key, e.ids - out, left ?: e.info))
+        // Liked, but by none of these: nothing is known of them, not that they were un-liked.
+        val kept = !e.liked || other.on.isNotEmpty()
+        if (kept) put(other)
         write()
-        return other
-    }
-
-    /** What the entry [key] is called. */
-    @Synchronized
-    fun named(key: String, info: Info) {
-        entries[key]?.let { put(it.copy(info = it.info.or(info))) }
-        write()
+        return other.takeIf { kept }
     }
 
     /** Only this copy loses the like (a duplicate cleaned, a version replaced); the last one, all of it. */

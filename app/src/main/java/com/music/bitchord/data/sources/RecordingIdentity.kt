@@ -52,22 +52,21 @@ object RecordingIdentity {
     }
 
     /**
-     * Whether only a number tells [a] and [b] apart ("Theme" and "Theme 2009", "Theme 2"): another
-     * song or a new recording of it, however the lists tie them.
+     * Whether [a] ends in a number [b] says nowhere, or the other way round ("Theme" and "Theme
+     * 2009", "Theme 2"): another song or a new recording of it, whatever ties the two. The names
+     * aren't compared, they may be in two scripts: only for titles something else already ties.
      */
     fun otherNumber(a: String, b: String): Boolean = numberMissing(a, b) || numberMissing(b, a)
 
     private fun numberMissing(from: String, title: String): Boolean {
-        val m = NUMBERED.matchEntire(from.replace(NOTE, " ").trim()) ?: return false
-        val stem = OwnFileMatcher.key(m.groupValues[1])
-        if (stem.length < 2) return false
-        val keys = OwnFileMatcher.titleKeys(title) +
-            listOfNotNull(NUMBERED.matchEntire(title.replace(NOTE, " ").trim())?.groupValues?.get(1)?.let(OwnFileMatcher::key))
-        return stem in keys && OwnFileMatcher.key(m.groupValues[1] + " " + m.groupValues[2]) !in keys
+        fun plain(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC)
+        val n = NUMBERED.matchEntire(plain(from).replace(NOTE, " ").trim())?.groupValues?.get(1)?.toInt() ?: return false
+        return DIGITS.findAll(plain(title)).none { it.value.toIntOrNull() == n }
     }
 
+    private val DIGITS = Regex("\\d+")
     private val NOTE = Regex("""\s*[(\[（【][^)\]）】]*[)\]）】]""")
-    private val NUMBERED = Regex("""(.*[^\s\d.,:/+#-])\s+(\d{1,4})""")
+    private val NUMBERED = Regex(""".*[^\s\d.,:/+#-]\s+(\d{1,4})""")
 
     fun secondsOf(text: String?): Int? = text?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
         ?.takeIf { it.isNotEmpty() }?.fold(0) { acc, n -> acc * 60 + n }?.takeIf { it > 0 }

@@ -1200,7 +1200,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             unlikeCopies(videoId, targetSong, status)
         }
-        if (heart != null) {
+        // A like goes to another copy only when that one is liked already; else to this one.
+        if (heart != null && (status != LikeStatus.LIKE || local.hasLike(heart))) {
             LikeState.set(videoId, status)
             com.music.bitchord.data.library.LikeBook.link(heart, videoId)
             setLike(heart, status, previous, itself = true)
@@ -1210,7 +1211,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // JioSaavn copy) is liked on YouTube when it's there — so Liked Music
         // stays the one list — and here, on the device, when it isn't.
         if (!local.isYouTubeId(videoId)) {
-            setLikeOfOwn(videoId, status, previous)
+            setLikeOfOwn(videoId, status, previous, heart?.takeIf(local::isYouTubeId))
             return
         }
         if (!requireSignIn()) return
@@ -1359,7 +1360,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun setLikeOfOwn(id: String, status: LikeStatus, shown: LikeStatus? = null) {
+    /** [tied]: the YouTube song the links tie it to, liked only once YouTube says it is this one. */
+    private fun setLikeOfOwn(id: String, status: LikeStatus, shown: LikeStatus?, tied: String?) {
         val local = com.music.bitchord.data.LocalLikes
         // Liked here (YouTube hasn't it): un-liked here, and gone from Liked Music.
         if (status != LikeStatus.LIKE && id in local.liked.value) {
@@ -1368,10 +1370,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             dropFromLikedLists(id)
             return
         }
-        val song = local.songFor(id) ?: return
+        val song = local.known(id) ?: return
         LikeState.set(id, status)
         viewModelScope.launch {
-            val yt = if (_signedIn.value) runCatching { local.findOnYouTube(song) }.getOrNull() else null
+            val yt = if (_signedIn.value) runCatching { tied?.let { local.sameOnYouTube(song, it) } ?: local.findOnYouTube(song) }.getOrNull() else null
             if (yt != null) {
                 local.link(song, yt)
                 com.music.bitchord.data.library.LikeBook.link(yt.videoId, id)

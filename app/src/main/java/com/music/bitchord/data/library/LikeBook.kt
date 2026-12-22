@@ -113,7 +113,12 @@ object LikeBook {
                 }.onFailure { TrackLog.w(TAG, "like book: the likes not copied: ${it.message}") }
             }
             val b = book ?: return@launch
-            withContext(line) { runCatching { putApart(b) }.onFailure { TrackLog.w(TAG, "like book: ${it.message}") } }
+            // Now, and each time the Mac's links change.
+            outside.launch {
+                LibraryLinks.version.collect {
+                    withContext(line) { runCatching { putApart(b) }.onFailure { e -> TrackLog.w(TAG, "like book: ${e.message}") } }
+                }
+            }
             CloudDocs.register(DOC, object : CloudDocs.Store {
                 override val dated get() = true
                 override fun snapshot() = b.document()
@@ -147,21 +152,31 @@ object LikeBook {
     }
 
     /**
-     * Songs only a number tells apart ("Theme" and "Theme 2009") that a wrong tie had made one
-     * entry: each gets its own again, with the like that was made on it.
+     * Entries that hold two recordings, by what the Mac's links say now: made one by an id that was
+     * on the wrong one of them, and put right since. Each gets its own again, with its like. Two
+     * records of one song (its other releases) stay together: only what shares no star is put apart.
      */
     private fun putApart(b: LikeLedger) {
-        val apart = ArrayList<LikeLedger.Entry>()
+        val apart = ArrayList<String>()
         for (e in b.all()) {
-            if (e.ids.size < 2 || e.info.title.isBlank()) continue
-            val named = e.ids.groupBy { LibraryLinks.recFor(it)?.title.orEmpty() }
-            for ((title, ids) in named) {
-                if (title.isBlank() || !RecordingIdentity.otherNumber(e.info.title, title)) continue
-                b.split(ids.first(), ids.toSet())?.let { b.named(it.key, infoOf(LocalLikes.known(ids.first()))); apart += it }
+            if (e.ids.size < 2) continue
+            val recs = e.ids.mapNotNull { id -> LibraryLinks.recFor(id)?.let { it to id } }.groupBy({ it.first.id }, { it })
+            if (recs.size < 2) continue
+            // What YouTube lists, else what holds the like, is what the entry is.
+            fun weight(ids: List<Pair<LibraryLinks.Rec, String>>) = ids.maxOf { (_, id) -> if (id in e.seen) 3 else if (id in e.on) 2 else 1 }
+            val main = recs.values.maxBy(::weight)
+            val rec = main.first().first
+            for (others in recs.values) {
+                if (others === main) continue
+                val other = others.first().first
+                val song = LibraryLinks.songFor("id:" + other.id) ?: continue
+                if (!RecordingIdentity.conflicts(rec.title, rec.artist, rec.album, rec.seconds, song, loneAlbum = false)) continue
+                b.split(main.first().second, others.mapTo(HashSet()) { it.second }, infoOf(song), infoOf(LibraryLinks.songFor("id:" + rec.id)))
+                apart += "'${rec.title}' / '${other.title}'"
             }
         }
         if (apart.isEmpty()) return
-        TrackLog.d(TAG, "like book: ${apart.size} songs had another one's like, by a number in the title: " + apart.take(SHOWN).joinToString { it.ids.first() })
+        TrackLog.d(TAG, "like book: ${apart.size} pairs of recordings that were one entry put apart: " + apart.take(SHOWN).joinToString())
         after(b)
     }
 
@@ -293,6 +308,10 @@ object LikeBook {
             if (all && (AppSettings.meteredConnection.value != false || !NightShift.breathe())) break
             // Changed its mind meanwhile.
             if (b.isLiked(id) != like && id !in b.entryOf(id)?.off.orEmpty()) continue
+            // An id only the links give, never tapped nor listed: asked what it is before liking it.
+            if (like) b.entryOf(id)?.takeIf { id !in it.on }?.let { e ->
+                if (LocalLikes.sameOnYouTube(songOf(e.on.firstOrNull() ?: id, e.info), id) == null) { leftAlone[id to true] = now; continue }
+            }
             val told = YtMusicRepository.rate(id, if (like) LikeStatus.LIKE else LikeStatus.INDIFFERENT)
             if (told.isSuccess) {
                 b.youtubeTold(id, like)
