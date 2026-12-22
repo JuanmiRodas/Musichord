@@ -444,10 +444,10 @@ object OwnLibrary {
         return ra.isNotEmpty() && ra == rb
     }
 
-    fun mergeArtist(artist: String, songs: List<Song>, sections: List<HomeShelf>, albumsTitle: String): Merged {
+    suspend fun mergeArtist(artist: String, songs: List<Song>, sections: List<HomeShelf>, albumsTitle: String): Merged {
         val mine = runCatching { songsBy(artist) }.getOrDefault(emptyList()).filter { isBy(it, artist) }
         val likedAlbums = likedAlbumsOf(artist, sections)
-        if (mine.isEmpty() && likedAlbums.isEmpty()) return Merged(songs, sections)
+        if (mine.isEmpty() && likedAlbums.isEmpty()) return Merged(songs, sortedReleases(sections))
         // Only songs sharing a name are weighed against each other (any script).
         val pageKeys = HashMap<String, MutableList<Song>>()
         songs.forEach { s -> OwnFileMatcher.allKeys(s.title).forEach { pageKeys.getOrPut(it) { ArrayList() } += s } }
@@ -467,12 +467,25 @@ object OwnLibrary {
         val ytItems = sections.filter { it.layout == ShelfLayout.CARDS }.flatMap { it.items }
         val inBoth = HashMap<String, List<Song>>() // a YouTube card's browse id → your tracks of it
         val matchedOwn = HashSet<String>()
+        // BitChord Audio: the Mac's link of each of your album folders to its YouTube Music
+        // release first (releases/folders → albums): the same album whatever script or edition
+        // name each side uses ("Fiction" / "FICTION"; 日本語 / romaji). Then the names.
+        val linkedIds = HashMap<String, String>() // your album's name → its YouTube Music album id
+        kotlinx.coroutines.withTimeoutOrNull(6_000) {
+            for ((name, tracks) in own) {
+                val album = com.music.bitchord.data.library.Releases.cachedAlbumFor(tracks)
+                    ?: runCatching { com.music.bitchord.data.library.Releases.albumFor(tracks) }.getOrNull()
+                album?.id?.takeIf { it.startsWith("MPREb") }?.let { linkedIds[name] = it }
+            }
+        }
         for (item in ytItems) {
             val key = item.browseId ?: continue
-            val name = own.keys.firstOrNull { sameAlbum(item.title, it) } ?: continue
+            val name = own.keys.firstOrNull { it !in matchedOwn && linkedIds[it] == key }
+                ?: own.keys.firstOrNull { it !in matchedOwn && sameAlbum(item.title, it) } ?: continue
             inBoth[key] = own.getValue(name)
             matchedOwn += name
         }
+        if (linkedIds.isNotEmpty()) TrackLog.d(TAG, "own library: '$artist' — ${linkedIds.size} of your albums linked to YouTube Music by the Mac, ${matchedOwn.size} shown as one card")
         val albums = own.filterKeys { it !in matchedOwn }
             .entries
             .mapNotNull { (name, tracks) ->
@@ -496,13 +509,21 @@ object OwnLibrary {
         if (albums.isNotEmpty() || likedAlbums.isNotEmpty()) {
             val i = out.indexOfFirst { s -> s.layout == ShelfLayout.CARDS && Regex("(?i)album|álbum|アルバム").containsMatchIn(s.title) }
             val joined = if (i >= 0) likedAlbums + out[i].items + albums else likedAlbums + albums
-            val sorted = joined.sortedByDescending { yearIn(it.subtitle) ?: 0 }
-            if (i >= 0) out[i] = out[i].copy(items = sorted)
-            else out.add(0, HomeShelf(title = albumsTitle, items = sorted))
+            if (i >= 0) out[i] = out[i].copy(items = joined)
+            else out.add(0, HomeShelf(title = albumsTitle, items = joined))
         }
         if (extraSongs.isNotEmpty() || albums.isNotEmpty()) {
             TrackLog.d(TAG, "own library: '$artist' — ${extraSongs.size} of your songs and ${albums.size} of your albums added to the page")
         }
-        return Merged(songs + extraSongs, out)
+        return Merged(songs + extraSongs, sortedReleases(out))
+    }
+
+    private val RELEASE_SHELF = Regex("(?i)album|álbum|アルバム|single|sencillo|シングル|\\bep\\b|\\beps\\b")
+
+    /** BitChord Audio: every release shelf (albums, singles, EPs) newest first by year, always. */
+    private fun sortedReleases(sections: List<HomeShelf>): List<HomeShelf> = sections.map { shelf ->
+        if (shelf.layout == ShelfLayout.CARDS && RELEASE_SHELF.containsMatchIn(shelf.title)) {
+            shelf.copy(items = shelf.items.sortedByDescending { yearIn(it.subtitle) ?: 0 })
+        } else shelf
     }
 }
