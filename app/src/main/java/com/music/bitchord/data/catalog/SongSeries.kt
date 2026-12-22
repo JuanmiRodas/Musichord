@@ -19,7 +19,8 @@ import java.util.concurrent.ConcurrentHashMap
  * 2. Its tags not read yet: the path under Biblioteca (NFC), its sha1, and
  *    `paths/<1st hex char>.json` gives the id; then as 1.
  * 3. A YouTube Music song: `videos/<1st char>.json`.
- * 4. Last of all, `folders.json` (a folder of Biblioteca → its series).
+ * 4. `folders.json` (a folder of Biblioteca → its series).
+ * 5. Last of all, the series page that listed it, when it was read since the app opened.
  *
  * Each of those files is small and listed in the manifest: only the one needed is fetched,
  * and fetched again only when its sha1 changes ([CatalogStore]).
@@ -58,7 +59,7 @@ object SongSeries {
         } else {
             // YouTube Music's copy of a catalog song: by the catalog's index, else by a page read already.
             ytm(song.videoId) ?: CatalogSongs.recOfYtm(song.videoId)?.let { rec(it) }
-        }
+        } ?: listedBy(song.videoId)
         // Only what was found is kept: the catalog may list the song after its next sync.
         if (tag != null) {
             if (cache.size > 2000) cache.clear()
@@ -118,13 +119,27 @@ object SongSeries {
         val series = e.optString("series").takeIf { it.isNotBlank() } ?: return null
         // The song it stands for, when the catalog has it: the page opens right on it.
         val section = e.optString("section").takeIf { it.isNotBlank() && it != "album" }
-        // The song's own entry says what it is: an artist's song (discography) has no series page.
-        e.optString("rec").takeIf { it.isNotBlank() }?.let { rec ->
-            return rec(rec)?.let { if (it.section == null) it.copy(section = section) else it }
+        // `recs/` has the songs of the library only. One that is just on YouTube Music isn't in it:
+        // this entry is all there is about it, and says its series itself.
+        val rec = e.optString("rec").takeIf { it.isNotBlank() }
+        if (rec != null && isLibraryRec(rec)) {
+            rec(rec)?.let { return if (it.section == null) it.copy(section = section) else it }
         }
         val kind = kindOf(e.optString("type").ifBlank { e.optString("kind") }) ?: return null
-        return tag("$kind/$series", section = section, rec = e.optString("rec").takeIf { it.isNotBlank() })
+        // An artist's song (discography) has no series page.
+        if (!CatalogStore.has("$kind/$series/page.json")) return null
+        return tag("$kind/$series", section = section, rec = rec?.let { pageRec(it, id) })
     }
+
+    /** Whether [rec] is a file of the library ("bc:…"), not a song only YouTube Music has ("ytm:…", "y:…"). */
+    internal fun isLibraryRec(rec: String): Boolean = rec.substringBefore(':', "bc").trim().lowercase() == "bc"
+
+    /** [rec] as the pages write it: `videos/` shortens "ytm:…" to "y:…" in places. [id]: YouTube's id. */
+    internal fun pageRec(rec: String, id: String): String = if (isLibraryRec(rec)) rec else "ytm:$id"
+
+    /** The series page that listed [mediaId], for a song the indexes don't have (yet). */
+    private fun listedBy(mediaId: String): Tag? =
+        CatalogSongs.pageOf(mediaId)?.let { tag(it, rec = CatalogSongs.recOf(mediaId)) }
 
     /** folders.json, last of all: the deepest folder of Biblioteca holding [path]. */
     private suspend fun folder(path: String): Tag? {

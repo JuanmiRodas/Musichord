@@ -299,7 +299,7 @@ object SeriesV3 {
     }
 
     /** What [section] lists: its files, in order; null when none can be read. */
-    suspend fun section(page: Page, section: Section): List<Item>? = section(page, section, LibraryJoin())
+    suspend fun section(page: Page, section: Section): List<Item>? = section(page, section, LibraryJoin(page.kind, page.id))
 
     private suspend fun section(page: Page, section: Section, library: LibraryJoin): List<Item>? =
         listed(page, section, library)?.let { Sagas.arrange(it, page.sagas, page.shows) }
@@ -529,7 +529,7 @@ object SeriesV3 {
     suspend fun album(kind: String, pageId: String, releaseId: String): Pair<JSONObject, List<Song>>? {
         val base = "$kind/$pageId/albums/${releaseId.removePrefix("rel:")}"
         val o = CatalogStore.json("$base.json") ?: return null
-        val library = LibraryJoin()
+        val library = LibraryJoin(kind, pageId)
         val songs = ArrayList<Song>()
         // Each song carries this album: played from here, the player's album button comes back to it.
         val albumPage = "${SeriesCatalog.PREFIX}$kind/$pageId#album/$releaseId"
@@ -575,7 +575,7 @@ object SeriesV3 {
      * the list after each few (false: no longer wanted). An album that can't be read stays a card.
      */
     suspend fun readAlbums(page: Page, items: List<Item>, onRead: suspend (List<Item>) -> Boolean) =
-        readAlbums(page, items, LibraryJoin(), onRead)
+        readAlbums(page, items, LibraryJoin(page.kind, page.id), onRead)
 
     private suspend fun readAlbums(page: Page, items: List<Item>, library: LibraryJoin, onRead: suspend (List<Item>) -> Boolean) {
         val out = items.toMutableList()
@@ -605,7 +605,7 @@ object SeriesV3 {
         songsRead[browseId]?.takeIf { System.currentTimeMillis() - it.first < SONGS_KEPT_MS }?.let { emit(it.second); return@flow }
         val (kind, id) = browseId.removePrefix(SeriesCatalog.PREFIX).split('/', limit = 2).takeIf { it.size == 2 } ?: return@flow
         val page = page(kind, id) ?: return@flow
-        val library = LibraryJoin()
+        val library = LibraryJoin(kind, id)
         val items = page.sections.flatMap { section(page, it, library).orEmpty() }
         val listed = items.mapNotNull { (it as? Item.Track)?.song }.distinctBy { it.videoId }
         emit(listed)
@@ -650,7 +650,7 @@ object SeriesV3 {
         } ?: return null
         CatalogSongs.put(rec, song, o.optString("work").takeIf { it.isNotBlank() }, o.optJSONArray("videos").objects().mapNotNull { v ->
             VideoRef.decode(v.optString("ref"))?.let(::playable)
-        }, o.optString("version").takeIf { it.isNotBlank() && it != "null" }, ytm?.optString("videoId")?.takeIf { it.length == 11 })
+        }, o.optString("version").takeIf { it.isNotBlank() && it != "null" }, ytm?.optString("videoId")?.takeIf { it.length == 11 }, library.page)
         return rec to song
     }
 
@@ -686,8 +686,10 @@ object SeriesV3 {
     /**
      * Joins a catalog song to your library: by its BITCHORD_ID tag (as read from the file),
      * else by its path, else the file's address — so a song keeps its likes and plays.
+     * One for each reading of the page [kind]/[id].
      */
-    private class LibraryJoin {
+    private class LibraryJoin(kind: String, id: String) {
+        val page = "$kind/$id"
         var byTag = 0
         var byPath = 0
         var byAddress = 0
@@ -743,7 +745,7 @@ object SeriesV3 {
 object CatalogSongs {
     private const val MAX = 5000
 
-    private class Info(val rec: String, val work: String?, val videos: List<VideoRef>, val version: String?)
+    private class Info(val rec: String, val work: String?, val videos: List<VideoRef>, val version: String?, val page: String?)
 
     private val byId = ConcurrentHashMap<String, Info>()
     private val byRec = ConcurrentHashMap<String, Song>()
@@ -751,9 +753,9 @@ object CatalogSongs {
     /** YouTube Music's id of a catalog song → its rec, for a copy of it liked or played from there. */
     private val recByYtm = ConcurrentHashMap<String, String>()
 
-    fun put(rec: String, song: Song, work: String?, videos: List<VideoRef>, version: String? = null, ytmId: String? = null) {
+    fun put(rec: String, song: Song, work: String?, videos: List<VideoRef>, version: String? = null, ytmId: String? = null, page: String? = null) {
         if (byId.size > MAX) { byId.clear(); byRec.clear(); versionsById.clear(); recByYtm.clear() }
-        val info = Info(rec, work, videos, version)
+        val info = Info(rec, work, videos, version, page)
         byId[song.videoId] = info
         byRec[rec] = song
         if (ytmId != null) { recByYtm[ytmId] = rec; byId.putIfAbsent(ytmId, info) }
@@ -782,6 +784,9 @@ object CatalogSongs {
     fun versionsOf(song: Song): List<Song> = versionsById[song.videoId].orEmpty()
 
     fun songOfRec(rec: String): Song? = byRec[rec]
+
+    /** The series page that listed [mediaId] ("anime/digimon"), the last one read. */
+    fun pageOf(mediaId: String): String? = byId[mediaId]?.page
 
     /** The catalog song [mediaId] is (its rec), when a page listed it. */
     fun recOf(mediaId: String): String? = byId[mediaId]?.rec
