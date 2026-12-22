@@ -216,14 +216,14 @@ object TrackMatcher {
         // [TitleParts.context], so a core appearing verbatim as the other
         // side's context is accepted — but only across scripts (CJK-only vs
         // Latin), so same-script packaging never rescues a different title.
-        val isTitleMatch = when {
-            wanted.core == got.core -> true
-            romajiOf(wanted.core) == romajiOf(got.core) -> true
-            isTranslationMatch(wanted, got) -> true
-            wanted.core.length <= 3 || got.core.length <= 3 -> false
-            else -> wanted.core.contains(got.core) || got.core.contains(wanted.core)
-        }
-        if (!isTitleMatch) return null
+        val sameTitle = wanted.core == got.core ||
+            romajiOf(wanted.core) == romajiOf(got.core) ||
+            isTranslationMatch(wanted, got)
+        // BitChord Audio: a title inside another counts by whole words only ("Faction" is not
+        // in "Angel Of Satisfaction"), and only for the same artist: with the credits
+        // disagreeing too, an equal length was all that tied "FACTION" by Wienners to it, and
+        // "song for you" to somebody else's "My song for you".
+        if (!sameTitle && !(isTitleWithin(wanted, got) && sharesArtist(target.artist, candidate.artist))) return null
         // Direction matters both ways round: asking for the album cut must not
         // land on the live take, and asking for the live take must not land on
         // the album cut. Markers living on the release rather than the row come
@@ -537,6 +537,30 @@ object TrackMatcher {
             // Folded as the core is: "東京 (Tōkyō)" files the upload "Tōkyō".
             if (foldLatin(wanted.context.joinToString("")) == got.core) return true
             if (foldLatin(got.context.joinToString("")) == wanted.core) return true
+        }
+        return false
+    }
+
+    /**
+     * BitChord Audio: whether one title is the other with words around it, none of them naming
+     * another take. Whole words: the shorter has to start and end where words of the longer do.
+     * Titles in Chinese, Japanese or Korean have no spaces to go by and are compared as text.
+     */
+    internal fun isTitleWithin(a: TitleParts, b: TitleParts): Boolean {
+        val (shorter, longer) = if (a.core.length <= b.core.length) a to b else b to a
+        if (shorter.core.length <= 3) return false
+        if (containsCJKChar(shorter.core) || containsCJKChar(longer.core)) return shorter.core in longer.core
+        val words = longer.words.map(::foldLatin)
+        for (from in words.indices) {
+            var joined = ""
+            for (to in from until words.size) {
+                joined += words[to]
+                if (joined.length < shorter.core.length) continue
+                if (joined == shorter.core) {
+                    return (longer.words.subList(0, from) + longer.words.subList(to + 1, words.size)).none { it in VERSION_WORDS }
+                }
+                break
+            }
         }
         return false
     }

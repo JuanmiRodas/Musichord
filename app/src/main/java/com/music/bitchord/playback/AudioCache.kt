@@ -31,6 +31,7 @@ import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.SourceResolver
 import com.music.bitchord.data.sources.SourceStream
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.download.Downloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -248,9 +249,25 @@ object AudioCache {
         }
         if (format != CACHE_FORMAT) state.edit().putInt(KEY_CACHE_FORMAT, CACHE_FORMAT).apply()
         if (state.getInt(KEY_MATCHING_SCHEMA, 0) < MATCHING_SCHEMA) {
-            val stale = cache.keys.filter { it.endsWith(ALT_SUFFIX) }
+            // BitChord Audio: only copies that came neither from YouTube nor from JioSaavn (whose
+            // rows already had to share the artist): your files and addons', matched by name. The
+            // rest of the Cached songs folder stays. Downloads and pCloud are not touched.
+            val songs = HashSet<String>()
+            val stale = cache.keys.filter { key ->
+                val meta = runCatching { cache.getContentMetadata(key) }.getOrNull()
+                val origin = meta?.get(META_ORIGIN, null as String?)
+                val mediaId = meta?.get(META_MEDIA_ID, null as String?)
+                // A file or an addon's row played as itself was not matched to anything.
+                val asItself = mediaId != null &&
+                    (WebDavConfig.isWebDavId(mediaId) || SourceRegistry.parseTrackKey(mediaId) != null)
+                val matched = !asItself && (origin == Origin.OTHER.name || (origin == null && ALT_SUFFIX in key))
+                if (matched && mediaId != null) songs += mediaId
+                matched
+            }
             stale.forEach { runCatching { cache.removeResource(it) } }
             state.edit().putInt(KEY_MATCHING_SCHEMA, MATCHING_SCHEMA).apply()
+            // What was measured on a dropped copy may have been measured on another song.
+            com.music.bitchord.playback.smart.VideoAligner.measureAgain(songs)
             TrackLog.d(TAG, "invalidated ${stale.size} source cache entries after matcher upgrade")
         }
         // Nothing is playing yet, so a partial addon file has nobody to finish
@@ -1175,7 +1192,8 @@ object AudioCache {
      */
     private const val CACHE_FORMAT = 1
     private const val KEY_MATCHING_SCHEMA = "matching_schema"
-    private const val MATCHING_SCHEMA = 2
+    // 3: whole words in titles and the same artist for every source.
+    private const val MATCHING_SCHEMA = 3
     private const val ALT_SUFFIX = "#alt"
 
     /**

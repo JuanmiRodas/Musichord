@@ -1490,6 +1490,22 @@ object SourceResolver {
             if (requireSharedArtist || source.kind in CATALOGUE_KINDS) {
                 matches = matches.filter { TrackMatcher.sharesArtist(matchOn.artist, it.artist) }
             }
+            // BitChord Audio: a file of yours found by its words is held to the same rule as
+            // one found by its name (artist in either script, length, version), and an addon's
+            // row to its artist. When in doubt the song's own link plays: "FACTION" by Wienners
+            // played Rose Gray's "Angel Of Satisfaction", which holds those letters.
+            if (source.kind == SourceKind.MY_LIBRARY) {
+                matches = matches.filter {
+                    OwnFileMatcher.isSong(it, matchOn.title, matchOn.artist, matchOn.durationSec, matchOn.album)
+                }
+            } else if (source.kind !in CATALOGUE_KINDS && source.kind != SourceKind.YOUTUBE &&
+                !TrackMatcher.isPlaceholderArtist(matchOn.artist)
+            ) {
+                matches = matches.filter {
+                    TrackMatcher.sharesArtist(matchOn.artist, it.artist) ||
+                        OwnFileMatcher.sameArtist(matchOn.artist, it.artist) || ArtistLinks.linked(matchOn.artist, it.artist)
+                }
+            }
             // JioSaavn can return different audio under the same title and
             // artist on different releases. With no album on the requested
             // track there is no honest way to choose between those rows;

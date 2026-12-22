@@ -263,6 +263,39 @@ object OwnFileMatcher {
         val full = key(cleaned(title))
         val cutOff = truncated.filter { (k, _) -> full.startsWith(k) }.map { it.second }
         val found = (wanted.flatMap { map[it].orEmpty() } + cutOff).distinct().mapNotNull { WebDavRepository.song(it) }
+        return recordings(found, title, artist, durationSec, album)
+            // BitChord Audio: the best copy of the recording wins, whichever
+            // release it is filed under (a "Complete Best" at 320 kbps over the
+            // original album at 160) — the versions that are other recordings
+            // are already out above. The length agreeing to the second or so
+            // comes first (it is that recording), then quality; the same album
+            // only breaks a tie; audio files ahead of video files.
+            .sortedWith(
+                compareByDescending<Song> { file ->
+                    val got = file.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
+                    if (durationSec == null || got == null || abs(durationSec - got) <= CONFIRM_DRIFT_SEC) 1 else 0
+                }
+                    .thenByDescending { qualityRank(it, durationSec) }
+                    .thenByDescending { if (sameAlbum(album, it.albumName)) 1 else 0 }
+                    .thenBy { if (isVideoFile(it)) 1 else 0 },
+            )
+    }
+
+    /**
+     * BitChord Audio: whether [file], found some other way than by [matches] (a word search of
+     * the library), is the song [title] by [artist]: they share a name, and the rest agrees as
+     * [matches] asks. One rule for a file of yours, however it was found.
+     */
+    fun isSong(file: Song, title: String, artist: String, durationSec: Int?, album: String? = null): Boolean {
+        val wanted = wantedKeys(title, artist)
+        val names = LyricAliases.queries(file.videoId, file.title, file.artist).map { it.title } + file.title
+        val named = names.any { name -> allKeys(name).any { it in wanted } } ||
+            truncatedKey(file.title)?.let { key(cleaned(title)).startsWith(it) } == true
+        return named && recordings(listOf(file), title, artist, durationSec, album).isNotEmpty()
+    }
+
+    /** Of [found], files with the song's name, the ones that are that recording: its length, its artist, its version. */
+    private fun recordings(found: List<Song>, title: String, artist: String, durationSec: Int?, album: String?): List<Song> {
         // An official video runs longer than the song (intro, outro, a skit):
         // a file up to a quarter shorter (at least a minute) is still it.
         val videoUpload = VIDEO_UPLOAD.containsMatchIn(title)
@@ -332,21 +365,6 @@ object OwnFileMatcher {
                         kindsOf(file.title, file.albumName).isEmpty() &&
                         !AlbumVersionContext.isAlternateVersionAlbum(file.artist, file.albumName))
             }
-            // BitChord Audio: the best copy of the recording wins, whichever
-            // release it is filed under (a "Complete Best" at 320 kbps over the
-            // original album at 160) — the versions that are other recordings
-            // are already out above. The length agreeing to the second or so
-            // comes first (it is that recording), then quality; the same album
-            // only breaks a tie; audio files ahead of video files.
-            .sortedWith(
-                compareByDescending<Song> { file ->
-                    val got = file.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
-                    if (durationSec == null || got == null || abs(durationSec - got) <= CONFIRM_DRIFT_SEC) 1 else 0
-                }
-                    .thenByDescending { qualityRank(it, durationSec) }
-                    .thenByDescending { if (sameAlbum(album, it.albumName)) 1 else 0 }
-                    .thenBy { if (isVideoFile(it)) 1 else 0 },
-            )
     }
 
     /** BitChord Audio: your files with the song's name, in any of its names, whoever sings them. */

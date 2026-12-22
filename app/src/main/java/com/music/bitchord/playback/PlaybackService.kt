@@ -5905,7 +5905,10 @@ class PlaybackService : MediaLibraryService() {
         }
         val verdict = com.music.bitchord.playback.smart.SameRecording.check(this, playing, stream.url, stream.headers, seconds)
         when (verdict) {
-            is com.music.bitchord.playback.smart.SameRecording.Verdict.Same -> VerifiedCopies.record(ytId, stream.sourceConfigId, true)
+            // BitChord Audio: only YouTube's own sound proves a copy: "FACTION" was playing the
+            // wrong file from the cache, and that same file was found 100 % alike to itself.
+            is com.music.bitchord.playback.smart.SameRecording.Verdict.Same ->
+                if (AudioCache.originOf(Uri.parse(at.uri)) == AudioCache.Origin.YOUTUBE) VerifiedCopies.record(ytId, stream.sourceConfigId, true)
             is com.music.bitchord.playback.smart.SameRecording.Verdict.Different -> VerifiedCopies.record(ytId, stream.sourceConfigId, false)
             else -> Unit
         }

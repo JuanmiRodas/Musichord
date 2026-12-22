@@ -139,7 +139,22 @@ object VideoAligner {
     fun init(context: Context) {
         val f = File(context.filesDir, FILE)
         store = f
-        scope.launch(Dispatchers.IO) { load(f) }
+        loading = scope.launch(Dispatchers.IO) { load(f) }
+    }
+
+    @Volatile private var loading: kotlinx.coroutines.Job? = null
+
+    /** BitChord Audio: the syncs of [songs] measured again: their copy may have been another song. */
+    fun measureAgain(songs: Set<String>) {
+        if (songs.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            loading?.join()
+            val doubtful = results.keys.filter { it.substringBefore('|') in songs }
+            if (doubtful.isEmpty()) return@launch
+            doubtful.forEach { results.remove(it); settled.remove(it) }
+            save()
+            TrackLog.d(TAG, "video sync: ${doubtful.size} to be measured again after the matcher change")
+        }
     }
 
     /** (Again) after a restore from the backup. */

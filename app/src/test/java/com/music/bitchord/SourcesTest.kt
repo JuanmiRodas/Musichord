@@ -23,6 +23,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -1398,6 +1399,50 @@ class SourcesTest {
         assertEquals("Ricky's Addon", source.displayName)
         assertEquals("flac", stream.format.codec)
         assertFalse("the patient lookup cancelled the later source", slowLossless.cancelled)
+    }
+
+    /** BitChord Audio: cases that played another song, from Juanmi's logs (22 Dec 2026). */
+    @Test
+    fun `a title inside another word or by another artist is not the song`() {
+        assertFalse(matches(song("Angel Of Satisfaction", "Rose Gray", "3:31"), "FACTION", "Wienners", 209))
+        // Not even by the same artist: "faction" is no word of that title.
+        assertFalse(matches(song("Angel Of Satisfaction", "Wienners", "3:29"), "FACTION", "Wienners", 209))
+        assertFalse(matches(song("My song for you", "KUKO", "3:51"), "song for you", "Do As Infinity", 231))
+        assertFalse(matches(song("independent ''Europop extended mix''", "Ayumi Hamasaki", "4:27"), "independent", "Ayumi Hamasaki", 267))
+        // Whole words around it, same artist: still the song.
+        assertTrue(matches(song("Zankoku na Tenshi no Thesis", "Yoko Takahashi"), "Evangelion Zankoku na Tenshi no Thesis", "Yoko Takahashi"))
+        assertTrue(matches(song("FACTION", "Wienners", "3:29"), "FACTION", "Wienners", 209))
+    }
+
+    @Test
+    fun `an addon's row by another artist never stands in, whatever its length`() = runBlocking {
+        fun addon(title: String, artist: String) = FakeSource(
+            displayName = "Addon", answerAfterMs = 0, format = StreamFormat("flac"), kind = SourceKind.ADDON,
+            candidates = listOf(song(title, artist, "3:49")),
+        )
+        val target = TrackMatcher.Target("The Biggest Dreamer", "Megami33", durationSec = 229)
+        assertNull(SourceResolver.bestAcross(listOf(addon("The Biggest Dreamer", "Kouji Wada")), target, StreamRequest.Lossless))
+        assertNotNull(SourceResolver.bestAcross(listOf(addon("The Biggest Dreamer", "Megami33")), target, StreamRequest.Lossless))
+        // One artist in two orders of names is one artist.
+        val hikaru = TrackMatcher.Target("Automatic", "Utada Hikaru", durationSec = 229)
+        assertNotNull(SourceResolver.bestAcross(listOf(addon("Automatic", "Hikaru Utada")), hikaru, StreamRequest.Lossless))
+    }
+
+    @Test
+    fun `a file of yours is the song only under its name and its artist`() {
+        fun file(title: String, artist: String, length: String) = song(title, artist, length)
+        fun mine(f: Song, title: String, artist: String, sec: Int) =
+            com.music.bitchord.data.sources.OwnFileMatcher.isSong(f, title, artist, sec)
+        assertFalse(mine(file("Angel Of Satisfaction", "Rose Gray", "3:31"), "FACTION", "Wienners", 209))
+        assertFalse(mine(file("My song for you", "KUKO", "3:51"), "song for you", "Do As Infinity", 231))
+        assertFalse(mine(file("The Biggest Dreamer", "Kouji Wada", "3:49"), "The Biggest Dreamer (From \"Digimon Tamers\")", "Megami33", 230))
+        assertFalse(mine(file("Aurora", "Do As Infinity", "4:05"), "Aurora", "Do As Infinity", 230))
+        // Both scripts of a name, on either side.
+        assertTrue(mine(file("Makenaide (負けないで)", "ZARD", "3:46"), "負けないで", "ZARD", 226))
+        assertTrue(mine(file("Who", "Ayumi Hamasaki (浜崎あゆみ)", "5:29"), "Who...", "浜崎あゆみ", 329))
+        assertTrue(mine(file("Aurora", "Do As Infinity", "4:05"), "aurora", "Do As Infinity", 245))
+        assertTrue(mine(file("Yes! I Will… (21St Century Ver.)", "Miho Morikawa (森川美穂)", "4:56"), "Yes! I Will・・・(21st century ver.)", "森川美穂", 296))
+        assertTrue(mine(file("Disparé", "Nena Daconte", "3:13"), "Disparé", "Nena Daconte, Leire Martinez", 193))
     }
 
     @Test
