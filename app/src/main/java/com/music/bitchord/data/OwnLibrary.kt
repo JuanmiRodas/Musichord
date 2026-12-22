@@ -322,6 +322,9 @@ object OwnLibrary {
                 val by = if (compilation) VARIOUS else tracks.first().artist.split(PARTS).first()
                 ShelfItem(name, "$CLOUD $by", albumCover(name, tracks), null, id)
             }.sortedBy { it.subtitle.lowercase() + it.title.lowercase() }
+            // Songs of one album by several artists open one page: one card for it (two cards
+            // with the same page closed the app when the shelf was opened whole).
+            .distinctBy { it.browseId }
         val firstCover = HashMap<String, String?>()
         val artistNames = library.mapNotNull { s -> WebDavRepository.artistFolderOf(s.videoId)?.takeUnless(com.music.bitchord.data.library.LibraryNames::isSorting) ?: s.artist.split(PARTS).firstOrNull() }
             .map { it.trim() }.filter { it.isNotEmpty() }

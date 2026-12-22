@@ -136,7 +136,7 @@ object RecordingIdentity {
             "altver", "edition", "live", "anniversary" -> {
                 if (sameRelease) return drift <= SAME_RELEASE_DRIFT_SEC
                 if (drift > MAX_DRIFT_SEC - 1) return false
-                val words = wordsOf(OwnFileMatcher.versionNotesRaw(title)) - wordsOf(artist) - COMMON
+                val words = wordsOf(OwnFileMatcher.versionNotesRaw(title)).filterNotTo(HashSet()) { ORDINAL.matches(it) } - wordsOf(artist) - COMMON
                 if (words.isEmpty()) return kind == "altver" && drift <= SAME_SEC
                 val there = wordsOf(other)
                 words.count { it in there } * 2 >= words.size
@@ -151,6 +151,9 @@ object RecordingIdentity {
         .map { it.value }.filterTo(LinkedHashSet()) { it.length > 1 || it[0].isDigit() }
 
     private val WORD = Regex("[\\p{L}\\p{N}]+")
+
+    /** "20th" (Anniversary Edition): which edition, not which song. */
+    private val ORDINAL = Regex("[0-9]+(st|nd|rd|th)")
 
     /** Words that name no version in particular. */
     private val COMMON = setOf(

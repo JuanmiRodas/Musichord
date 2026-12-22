@@ -28,10 +28,15 @@ internal object LikePlaces {
     fun holder(place: String?, present: Set<String>): String? = named(place).firstOrNull { it in present }
 
     /**
-     * [mine] among [list], each above the song that holds its place, the latest first. One whose
-     * place is lost goes by when it was liked: above the first song liked before it. [timeOf] a
-     * song of [list] is 0 when that isn't known; those were liked before [datedSince], when the
-     * dates began to be kept.
+     * [mine] among [list] (newest first), the latest of those that share a place first:
+     * - Liked since the dates are kept ([datedSince]): by its date, above the first song older than
+     *   it, so nothing liked before stays over it.
+     * - Else above the song that holds its place.
+     * - One with [TOP] was only first when it was liked, or was liked before the list was read:
+     *   among the songs from before the dates, never over what was liked after it.
+     * - One whose place is lost: above the first song known to be older, else at the end.
+     *
+     * [timeOf] a song of [list] is 0 when that isn't known; those were liked before [datedSince].
      */
     fun among(
         mine: List<Song>,
@@ -42,30 +47,25 @@ internal object LikePlaces {
         datedSince: Long,
     ): List<Song> {
         if (mine.isEmpty()) return list
-        val present = list.mapTo(HashSet(list.size * 2)) { it.videoId }
-        val above = HashMap<String, MutableList<Song>>()
-        val lost = ArrayList<Song>()
-        for (s in mine.sortedByDescending { likedAt(it.videoId) }) {
-            val place = placeOf(s.videoId)
-            val holder = if (place == TOP) TOP else holder(place, present)
-            if (holder == null) lost += s else above.getOrPut(holder) { ArrayList(1) } += s
+        val rowOf = HashMap<String, Int>(list.size * 2)
+        list.forEachIndexed { i, s -> rowOf.putIfAbsent(s.videoId, i) }
+        val times = LongArray(list.size) { timeOf(list[it].videoId) }
+        fun first(older: (Long) -> Boolean): Int = times.indexOfFirst(older).let { if (it < 0) list.size else it }
+        fun row(id: String): Int {
+            val at = likedAt(id)
+            if (datedSince in 1..at) return first { it < at }
+            val place = placeOf(id)
+            if (place == TOP) return first { it < maxOf(at, 1L) }
+            holder(place, rowOf.keys)?.let { return rowOf.getValue(it) }
+            return first { it in 1 until at }
         }
+        val above = mine.sortedByDescending { likedAt(it.videoId) }.groupBy { row(it.videoId) }
         val out = ArrayList<Song>(list.size + mine.size)
-        above[TOP]?.let(out::addAll)
-        var i = 0
-        for (s in list) {
-            if (i < lost.size) {
-                val t = timeOf(s.videoId)
-                while (i < lost.size) {
-                    val at = likedAt(lost[i].videoId)
-                    if (at <= 0L || !(t in 1 until at || (t == 0L && datedSince in 1..at))) break
-                    out += lost[i++]
-                }
-            }
-            above[s.videoId]?.let(out::addAll)
+        list.forEachIndexed { i, s ->
+            above[i]?.let(out::addAll)
             out += s
         }
-        while (i < lost.size) out += lost[i++]
+        above[list.size]?.let(out::addAll)
         return out
     }
 }

@@ -289,7 +289,9 @@ object LocalLikes {
         likedAt = ::likedTime,
         timeOf = { maxOf(LikedMusicCache.likedTime(it), com.music.bitchord.data.library.LikeBook.likedAt(it)) },
         datedSince = com.music.bitchord.data.library.LikeBook.since,
-    )
+    ).also { all ->
+        TrackLog.d("BitChord", "likes: ${mine.size} of your files among ${list.size}; first: " + all.take(5).joinToString { "'${it.title}' (${likedTime(it.videoId).takeIf { t -> t > 0L } ?: com.music.bitchord.data.library.LikeBook.likedAt(it.videoId)}${if (places[it.videoId] == LikePlaces.TOP) " ^" else ""})" })
+    }
 
     /** A like just made: above every other. */
     private fun newest(id: String): String =

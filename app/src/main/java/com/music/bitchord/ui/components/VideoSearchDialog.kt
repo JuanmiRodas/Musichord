@@ -292,7 +292,7 @@ private fun HitList(hits: List<VideoHit>?, current: VideoRef?, onPick: (VideoHit
         hits == null -> Loading()
         hits.isEmpty() -> Empty(stringResource(R.string.video_mode_search_empty))
         else -> LazyColumn(Modifier.fillMaxWidth()) {
-            items(hits.take(30), key = { it.ref.encode() }) { HitRow(it, it.ref == current, onPick) }
+            items(hits.distinctBy { it.ref.encode() }.take(30), key = { it.ref.encode() }) { HitRow(it, it.ref == current, onPick) }
         }
     }
 }

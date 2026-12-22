@@ -714,9 +714,7 @@ fun DetailScreen(
             if (isArtist && onOpenLikedByArtist != null) {
                 item(key = "liked-by-artist") {
                     val likedBy by androidx.compose.runtime.produceState(emptyList<Song>(), page.browseId, page.title) {
-                        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                            runCatching { com.music.bitchord.data.LikedByArtist.songs(page.title, page.browseId) }.getOrDefault(emptyList())
-                        }
+                        com.music.bitchord.data.LikedByArtist.flow(page.title, page.browseId).collect { value = it }
                     }
                     if (likedBy.isNotEmpty()) {
                         Row(
@@ -2675,7 +2673,7 @@ private fun ArtistShelfGridPage(
                 .fillMaxSize()
                 .padding(horizontal = PAGE_GUTTER),
         ) {
-            items(shelf.items, key = { it.browseId ?: it.videoId ?: it.title }) { item ->
+            items(shelf.items.distinctBy { it.browseId ?: it.videoId ?: it.title }, key = { it.browseId ?: it.videoId ?: it.title }) { item ->
                 SectionCard(
                     item = item,
                     palette = palette,

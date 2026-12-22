@@ -76,6 +76,9 @@ class LikeSharingTest {
         assertFalse(other("Bright Day", "Someone", "5.0", 240.0, song("x", "Bright Day - 5.0 Version", album = "5.0", length = "4:04")))
         assertFalse(other("Bright Day -Red ver", "Someone", "Colours", 240.0, song("x", "Bright Day (Red Version)", album = "Colours", length = "4:00")))
         assertTrue(other("Bright Day", "Someone", "Colours", 240.0, song("x", "Bright Day (Red Version)", album = "Best", length = "4:00")))
+        // An anniversary edition of the very album it is on; not one of another album.
+        assertFalse(other("Bright Day", "Someone", "Colours", 240.0, song("x", "Bright Day (Colours -20th Anniversary Edition-)", album = "Colours -20th Anniversary Edition-", length = "4:00")))
+        assertTrue(other("Bright Day", "Someone", "Colours", 240.0, song("x", "Bright Day (Best Of -20th Anniversary Edition-)", album = "Best Of -20th Anniversary Edition-", length = "4:00")))
         for (kind in listOf("Instrumental", "without vocal", "Demo", "Remix", "Acoustic")) {
             assertTrue(kind, other("Bright Day ($kind)", "Someone", "Colours", 240.0, song("x", "Bright Day", album = "Colours", length = "4:00")))
         }
@@ -128,6 +131,18 @@ class LikeSharingTest {
         // None of them left: by date, above those from before dates were kept — never at the end.
         assertEquals("nxbc", among(listOf(Triple("x", "z", 200L)), listOf("n" to 400L, "b" to 0L, "c" to 0L)))
         assertEquals("nmxabc", among(listOf(Triple("x", null, 200L)), listOf("n" to 400L, "m" to 300L) + old))
+    }
+
+    @Test fun `likes from before never stay over a newer one`() {
+        // Liked when the list was not read yet, or tied to a song that is gone.
+        assertEquals("nxabc", among(listOf(Triple("x", LikePlaces.TOP, 50L), Triple("n", "a,b,c", 200L)), old))
+        assertEquals("nxabc", among(listOf(Triple("x", LikePlaces.TOP, 0L), Triple("n", "a,b,c", 200L)), old))
+        assertEquals("nyabc", among(listOf(Triple("y", "z", 50L), Triple("n", "a", 200L)), listOf("a" to 40L, "b" to 0L, "c" to 0L)))
+        assertEquals("myabc", among(listOf(Triple("y", LikePlaces.TOP, 50L)), listOf("m" to 400L) + old))
+        // Its place names a song far down: its date says it is the newest.
+        assertEquals("nabc", among(listOf(Triple("n", "c", 200L)), old))
+        // From before the dates were kept: where it was.
+        assertEquals("abxc", among(listOf(Triple("x", "c", 50L)), old))
     }
 
     @Test fun `an undated like goes at the end and none is lost`() {

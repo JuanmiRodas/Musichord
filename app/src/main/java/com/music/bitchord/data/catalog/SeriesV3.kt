@@ -10,7 +10,12 @@ import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.flow.flowOn
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
@@ -31,6 +36,8 @@ object SeriesV3 {
 
     private const val TAG = "BitChord"
     private const val ALBUMS_AT_ONCE = 6
+    private const val PAGES_KEPT = 4
+    private const val SONGS_KEPT_MS = 10 * 60_000L
 
     /** Whether the section [id] is dubbed songs: "dubs", or one language's own tab ("dubs-es-ES"). */
     fun isDubs(id: String): Boolean = id == "dubs" || isDubLanguage(id)
@@ -266,10 +273,12 @@ object SeriesV3 {
     }
 
     /** What [section] lists: its files, in order; null when none can be read. */
-    suspend fun section(page: Page, section: Section): List<Item>? {
-        val listed = read(page, section)
+    suspend fun section(page: Page, section: Section): List<Item>? = section(page, section, LibraryJoin())
+
+    private suspend fun section(page: Page, section: Section, library: LibraryJoin): List<Item>? {
+        val listed = read(page, section, library)
         val eds = section.endings ?: return listed
-        val more = read(page, eds)
+        val more = read(page, eds, library)
         if (listed == null && more == null) return null
         return ThemeOrder.together(
             listed.orEmpty().filterIsInstance<Item.Track>(), more.orEmpty().filterIsInstance<Item.Track>(),
@@ -277,8 +286,7 @@ object SeriesV3 {
         )
     }
 
-    private suspend fun read(page: Page, section: Section): List<Item>? {
-        val library = LibraryJoin()
+    private suspend fun read(page: Page, section: Section, library: LibraryJoin): List<Item>? {
         val out = ArrayList<Item>()
         var read = 0
         var lastShow: String? = null
@@ -530,8 +538,10 @@ object SeriesV3 {
      * [items] with the songs of its albums, read a few at a time from the top; [onRead] is given
      * the list after each few (false: no longer wanted). An album that can't be read stays a card.
      */
-    suspend fun readAlbums(page: Page, items: List<Item>, onRead: suspend (List<Item>) -> Boolean) {
-        val library = LibraryJoin()
+    suspend fun readAlbums(page: Page, items: List<Item>, onRead: suspend (List<Item>) -> Boolean) =
+        readAlbums(page, items, LibraryJoin(), onRead)
+
+    private suspend fun readAlbums(page: Page, items: List<Item>, library: LibraryJoin, onRead: suspend (List<Item>) -> Boolean) {
         val out = items.toMutableList()
         val wanted = items.indices.filter { (items[it] as? Item.Album)?.let { a -> a.songs == null } == true }
         // The first one alone: it lists the albums' folder, which the others then find listed.
@@ -547,6 +557,31 @@ object SeriesV3 {
         val got = out.count { it is Item.Album && it.songs != null }
         TrackLog.d(TAG, "series page ${page.id}: songs of $got of ${wanted.size} albums read")
     }
+
+    /** The songs of the pages asked for last, and when they were read ([songsOf]). */
+    private val songsRead = ConcurrentHashMap<String, Pair<Long, List<Song>>>()
+
+    /**
+     * BitChord Audio: every song the page [browseId] lists that can play, once each: those of its
+     * tabs first, then with those of its albums too, which are files of their own.
+     */
+    fun songsOf(browseId: String): Flow<List<Song>> = flow {
+        songsRead[browseId]?.takeIf { System.currentTimeMillis() - it.first < SONGS_KEPT_MS }?.let { emit(it.second); return@flow }
+        val (kind, id) = browseId.removePrefix(SeriesCatalog.PREFIX).split('/', limit = 2).takeIf { it.size == 2 } ?: return@flow
+        val page = page(kind, id) ?: return@flow
+        val library = LibraryJoin()
+        val items = page.sections.flatMap { section(page, it, library).orEmpty() }
+        val listed = items.mapNotNull { (it as? Item.Track)?.song }.distinctBy { it.videoId }
+        emit(listed)
+        val albums = items.filterIsInstance<Item.Album>().filter { it.ytmBrowseId == null }.distinctBy { it.id }
+        if (albums.isEmpty()) return@flow
+        var read: List<Item> = albums
+        readAlbums(page, albums, library) { read = it; true }
+        val all = (listed + read.flatMap { a -> (a as Item.Album).songs.orEmpty().mapNotNull { it.song } }).distinctBy { it.videoId }
+        if (songsRead.size >= PAGES_KEPT) songsRead.clear()
+        songsRead[browseId] = System.currentTimeMillis() to all
+        emit(all)
+    }.catch { TrackLog.w(TAG, "series page $browseId: its songs could not be read (${it.message})") }.flowOn(Dispatchers.IO)
 
     // ── Songs ──────────────────────────────────────────────────────────────
 
