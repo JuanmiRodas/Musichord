@@ -7,6 +7,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.library.CloudDocs
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.OwnFileMatcher
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.sync.Mutex
@@ -311,18 +312,23 @@ object AlbumReference {
     private val artistMemo = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     /** A title's match keys, all its names' (worked out once per title). */
-    private fun keysOf(title: String): Set<String> = keysMemo.getOrPut(title) {
+    private fun keysOf(title: String): Set<String> = keysMemo.also { if (it.size > MEMO_MAX) it.clear() }.getOrPut(title) {
         variants(title).flatMap { OwnFileMatcher.allKeys(it) + key(it) }.toSet()
     }
 
-    private fun variants(name: String): List<String> = variantsMemo.getOrPut(name) { variantsOf(name) }
+    private val TWO_NAMES = Regex("""^(.+?)\s*[(（\[【]([^)）\]】]+)[)）\]】]\s*$""")
+    private val DASHED = Regex("""\s+[-–/]\s+""")
+    private val CREDIT_SPLIT = Regex("""[\s,&＆×・/]+""")
+    private val YEARS = Regex("""\b(19|20)\d\d\b""")
+
+    private fun variants(name: String): List<String> = variantsMemo.also { if (it.size > MEMO_MAX) it.clear() }.getOrPut(name) { variantsOf(name) }
 
     private fun variantsOf(name: String): List<String> {
         val out = linkedSetOf(name.trim())
-        Regex("""^(.+?)\s*[(（\[【]([^)）\]】]+)[)）\]】]\s*$""").find(name.trim())?.let { m ->
+        TWO_NAMES.find(name.trim())?.let { m ->
             out += m.groupValues[1].trim(); out += m.groupValues[2].trim()
         }
-        name.split(Regex("""\s+[-–/]\s+""")).takeIf { it.size == 2 }?.forEach { out += it.trim() }
+        name.split(DASHED).takeIf { it.size == 2 }?.forEach { out += it.trim() }
         return out.filter { it.isNotBlank() }
     }
 
@@ -332,7 +338,7 @@ object AlbumReference {
     /** An artist credit's names as sounds, one sorted list per way it's written (松本梨香 read as matsumoto rika). */
     private fun artistTokens(a: String): List<List<String>> = variants(a).mapNotNull { v ->
         val words = if (CJK.containsMatchIn(v)) com.music.bitchord.data.sources.JapaneseReading.romajiWords(v)?.toList().orEmpty()
-        else v.split(Regex("""[\s,&＆×・/]+"""))
+        else v.split(CREDIT_SPLIT)
         words.map { skeleton(it) }.filter { it.isNotEmpty() }.sorted().takeIf { it.isNotEmpty() }
     }
 
@@ -344,7 +350,7 @@ object AlbumReference {
 
     /** One artist, however written: any of their names alike, given name and family name in either order. */
     private fun artistNear(a: String, b: String): Boolean {
-        if (artistMemo.size > 50_000) artistMemo.clear()
+        if (artistMemo.size > MEMO_MAX) artistMemo.clear()
         return artistMemo.getOrPut("$a\u0000$b") { artistNearOf(a, b) }
     }
 
@@ -410,7 +416,7 @@ object AlbumReference {
         return prev[b.length]
     }
 
-    private fun words(t: String) = t.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length >= 3 }.toSet()
+    private fun words(t: String) = t.lowercase().split(NameText.NOT_WORD).filter { it.length >= 3 }.toSet()
 
     /** Of several of yours matching [t] (one song recorded twice, "1・2・3" by two acts), the nearest in length. */
     private fun closest(t: Track, candidates: List<Song>): Song? =
@@ -617,12 +623,12 @@ object AlbumReference {
     private fun nearTitle(a: String, b: String): Boolean {
         if (sameTitle(a, b)) return true
         if (OwnFileMatcher.isLiveRelease(a) != OwnFileMatcher.isLiveRelease(b)) return false
-        val years = Regex("""\b(19|20)\d\d\b""")
+        val years = YEARS
         val ya = years.findAll(a).map { it.value }.toSet()
         val yb = years.findAll(b).map { it.value }.toSet()
         if (ya != yb) return false
         fun toks(t: String) = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD)
-            .replace(Regex("""\p{M}+"""), "").lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length >= 3 && !years.matches(it) }.toSet()
+            .replace(NameText.MARKS, "").lowercase().split(NameText.NOT_WORD).filter { it.length >= 3 && !years.matches(it) }.toSet()
         val shared = (toks(a) intersect toks(b)).size
         return if (ya.isNotEmpty()) shared >= 1 else shared >= 3
     }
@@ -634,10 +640,10 @@ object AlbumReference {
         // Song BEST OF BEST OF BEST 1997-2023" / "TV Anime "Pokemon" Theme song collection BEST
         // OF BEST OF BEST 1997-2023"): the same years, and most of the words in common.
         fun toks(t: String) = java.text.Normalizer.normalize(t, java.text.Normalizer.Form.NFD)
-            .replace(Regex("""\p{M}+"""), "").lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length >= 2 }
+            .replace(NameText.MARKS, "").lowercase().split(NameText.NOT_WORD).filter { it.length >= 2 }
         val ta = toks(a); val tb = toks(b)
         if (ta.size < 5 || tb.size < 5) return false
-        val years = Regex("""\b(19|20)\d\d\b""")
+        val years = YEARS
         if (years.findAll(a).map { it.value }.toSet() != years.findAll(b).map { it.value }.toSet()) return false
         val sa = ta.toSet(); val sb = tb.toSet()
         return (sa intersect sb).size.toDouble() / (sa union sb).size >= 0.6
@@ -711,8 +717,8 @@ object AlbumReference {
             }
             return null
         }
-        val plain = java.text.Normalizer.normalize(album, java.text.Normalizer.Form.NFD).replace(Regex("""\p{M}+"""), "")
-            .replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+        val plain = java.text.Normalizer.normalize(album, java.text.Normalizer.Form.NFD).replace(NameText.MARKS, "")
+            .replace(NameText.NOT_WORD, " ").trim()
         val out = ArrayList<Reference>()
         val seen = HashSet<String>()
         for (term in listOf(listOfNotNull(album, artist).joinToString(" "), plain).distinct()) {
@@ -752,8 +758,8 @@ object AlbumReference {
         // The store's search wants most words to be in its title: worded another way
         // ("Pokémon … Theme Song" / "TV Anime "Pokemon" Theme song collection"), it is asked
         // again without accents and marks, then by the title's most telling words alone.
-        val plain = java.text.Normalizer.normalize(album, java.text.Normalizer.Form.NFD).replace(Regex("""\p{M}+"""), "")
-            .replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim()
+        val plain = java.text.Normalizer.normalize(album, java.text.Normalizer.Form.NFD).replace(NameText.MARKS, "")
+            .replace(NameText.NOT_WORD, " ").trim()
         val telling = plain.split(' ').filter { it.isNotBlank() }.let { w ->
             val years = w.filter { Regex("""(19|20)\d\d""").matches(it) }
             (w.filter { it !in years && it.length >= 4 }.distinct().sortedByDescending { it.length }.take(3) + years).joinToString(" ")
@@ -840,8 +846,8 @@ object AlbumReference {
             get(url)
         }
         // Its words, not the exact phrase: a catalogue's wording often differs a little.
-        val words = java.text.Normalizer.normalize(album, java.text.Normalizer.Form.NFD).replace(Regex("""\p{M}+"""), "")
-            .replace(Regex("""[^\p{L}\p{N}]+"""), " ").trim().ifBlank { album.replace("\"", "") }
+        val words = java.text.Normalizer.normalize(album, java.text.Normalizer.Form.NFD).replace(NameText.MARKS, "")
+            .replace(NameText.NOT_WORD, " ").trim().ifBlank { album.replace("\"", "") }
         val q = "release:($words)" + (artist?.let { " AND artist:\"${it.replace("\"", "")}\"" } ?: "")
         val body = ask("https://musicbrainz.org/ws/2/release/?query=${enc(q)}&fmt=json&limit=5")
             ?: return emptyList()

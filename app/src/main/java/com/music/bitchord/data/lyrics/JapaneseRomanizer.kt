@@ -2,6 +2,7 @@ package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.sources.JapaneseReading
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.data.text.NameText
 
 /**
  * BitChord Audio: Japanese lyrics in romaji, read as words.
@@ -95,7 +96,7 @@ object JapaneseRomanizer {
                 if (p.spaced && isNotEmpty()) append(' ')
                 append(p.text)
             }
-        }.replace(Regex("\\s+"), " ").trim()
+        }.replace(NameText.SPACES, " ").trim()
     }
 
     /**

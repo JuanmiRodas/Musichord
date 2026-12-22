@@ -33,6 +33,7 @@ import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.PreferredSource
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.playback.revertToOriginal
 import com.music.bitchord.playback.swapToVersion
@@ -529,9 +530,9 @@ private suspend fun searchEverywhere(
 
 private fun norm(s: String): String =
     java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKD)
-        .replace(Regex("\\p{M}+"), "")
+        .replace(NameText.MARKS, "")
         .lowercase(java.util.Locale.ROOT)
-        .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
+        .replace(NameText.NOT_WORD, " ")
         .trim()
 
 private suspend fun youTubeCopyOf(song: Song): Song? {

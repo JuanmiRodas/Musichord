@@ -216,7 +216,7 @@ private fun GroupList(groups: List<LikedCleaner.Group>, selected: SnapshotStateL
         return
     }
     LazyColumn(Modifier.fillMaxSize()) {
-        items(groups, key = { g -> g.items.joinToString("|") { it.id } }) { g ->
+        items(groups.distinctBy { g -> g.items.joinToString("|") { it.id } }, key = { g -> g.items.joinToString("|") { it.id } }) { g ->
             val best = g.best.id
             Column(
                 Modifier
@@ -329,7 +329,7 @@ private fun AllList(all: List<LikedCleaner.Item>, selected: SnapshotStateList<St
                         }
                     }
                 }
-                items(list, key = { "i:$name:${it.id}" }) { item ->
+                items(list.distinctBy { it.id }, key = { "i:$name:${it.id}" }) { item ->
                     ItemRow(item, item.id in selected, isBest = false) { toggle(selected, item.id) }
                 }
             }

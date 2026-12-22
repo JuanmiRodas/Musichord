@@ -73,7 +73,7 @@ fun AutoEqDialog(onDismiss: () -> Unit) {
                 if (busy) CircularProgressIndicator(Modifier.padding(8.dp))
                 error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
                 LazyColumn(Modifier.heightIn(max = 360.dp)) {
-                    items(results, key = { it.encodedPath }) { e ->
+                    items(results.distinctBy { it.encodedPath }, key = { it.encodedPath }) { e ->
                         Column(
                             Modifier.fillMaxWidth().clickable {
                                 scope.launch {

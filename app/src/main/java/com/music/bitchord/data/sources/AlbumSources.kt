@@ -5,6 +5,7 @@ import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.jiosaavn.JioSaavnService
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import kotlin.math.abs
@@ -207,7 +208,7 @@ object AlbumSources {
     }
 
     private fun wordOverlap(a: String, b: String): Double {
-        fun words(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 }.toSet()
+        fun words(s: String) = s.lowercase().split(NameText.NOT_WORD).filter { it.length > 1 }.toSet()
         val x = words(a)
         val y = words(b)
         if (x.isEmpty() || y.isEmpty()) return 0.0

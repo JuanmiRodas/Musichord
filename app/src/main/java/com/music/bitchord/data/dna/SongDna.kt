@@ -17,6 +17,7 @@ import com.music.bitchord.data.names.NameSources
 import com.music.bitchord.data.names.NameSources.objects
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.OwnFileMatcher
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
@@ -154,19 +155,23 @@ object SongDna {
     )
     private val FEAT = Regex("""\s*(?:\(|\[)?\s*(?:feat\.?|ft\.?|featuring|with)\s+[^)\]]*[)\]]?""", RegexOption.IGNORE_CASE)
 
+    private val CREDITS = Regex("""\s*(?:,|&|/|;|、|\bfeat\.?|\bft\.?|\bx\b|×)\s*""", RegexOption.IGNORE_CASE)
+    private val NOT_A_NAME = Regex("""(?i)feat|ft\.|remaster|version|edit|live|mix|from|op|ed|ost""")
+    private val VIDEO_ID = Regex("^[A-Za-z0-9_-]{11}$")
+
     fun firstArtist(a: String): String =
-        a.split(Regex("""\s*(?:,|&|/|;|、|\bfeat\.?|\bft\.?|\bx\b|×)\s*""", RegexOption.IGNORE_CASE)).first().trim().ifBlank { a.trim() }
+        a.split(CREDITS).first().trim().ifBlank { a.trim() }
 
     /** The title without its brackets, edition notes and featured artists. */
     fun bareTitle(t: String): String =
-        t.replace(NOISE, "").replace(FEAT, " ").replace(BRACKETS, " ").replace(Regex("\\s+"), " ").trim().ifBlank { t.trim() }
+        t.replace(NOISE, "").replace(FEAT, " ").replace(BRACKETS, " ").replace(NameText.SPACES, " ").trim().ifBlank { t.trim() }
 
     /** The titles to ask with: bare, and what was in its brackets ("Wasure Saki (忘れ咲き)" → both). */
     fun titles(t: String): List<String> {
         val out = LinkedHashSet<String>()
         out += bareTitle(t)
         INNER.findAll(t).map { it.groupValues[1].trim() }
-            .filter { it.length >= 2 && !Regex("""(?i)feat|ft\.|remaster|version|edit|live|mix|from|op|ed|ost""").containsMatchIn(it) }
+            .filter { it.length >= 2 && !NOT_A_NAME.containsMatchIn(it) }
             .forEach { out += it }
         return out.filter { it.isNotBlank() }
     }
@@ -702,9 +707,9 @@ object SongDna {
 
     /** A YouTube id for [song]: its own, its link, or found by title and artist. */
     private suspend fun youTubeIdOf(song: Song): String? {
-        if (LocalLikes.isYouTubeId(song.videoId) && Regex("^[A-Za-z0-9_-]{11}$").matches(song.videoId)) return song.videoId
+        if (LocalLikes.isYouTubeId(song.videoId) && VIDEO_ID.matches(song.videoId)) return song.videoId
         runCatching { LocalLikes.sameAs(song.videoId) }.getOrNull()
-            ?.firstOrNull { LocalLikes.isYouTubeId(it) && Regex("^[A-Za-z0-9_-]{11}$").matches(it) }?.let { return it }
+            ?.firstOrNull { LocalLikes.isYouTubeId(it) && VIDEO_ID.matches(it) }?.let { return it }
         val titles = titles(song.title)
         val artist = firstArtist(song.artist)
         val found = withTimeoutOrNull(8_000) {

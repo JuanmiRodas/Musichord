@@ -64,6 +64,7 @@ object MemoryWatch {
                 delay(60 * 60_000L)
             }
         }
+        scope.launch { runCatching { HeapCount.nightly(app) } }
         // BitChord Audio: when the night hours end (07:00 by default), what the night's work left
         // in memory is let go of, so the day starts light (a morning began at 400 MB of 512).
         scope.launch {
@@ -187,6 +188,7 @@ object MemoryWatch {
                     "matcher names $names ≈ ${(names * 120L + entries * 8L) / (1024 * 1024)} MB"
                 } ?: "matcher names not held"
             }.getOrDefault("matcher ?"),
+            runCatching { "catalog pages ${com.music.bitchord.data.catalog.CatalogStore.parsedKb()} KB of text" }.getOrDefault("catalog ?"),
             runCatching { est("local likes", LocalLikes.liked.value.values) }.getOrDefault("local likes ?"),
             runCatching { est("offline lists", OfflinePlaylists.playlists.value.flatMap { it.songs }) }.getOrDefault("offline lists ?"),
             runCatching { est("downloads", com.music.bitchord.download.Downloads.savedMetadataSongs()) }.getOrDefault("downloads ?"),
@@ -221,6 +223,7 @@ object MemoryWatch {
 
     private fun freeCaches(context: Context) {
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
+        runCatching { com.music.bitchord.data.catalog.CatalogStore.releaseParsed() }
         TrackLog.d("BitChord", "picture caches let go of; ${line()}")
     }
 }

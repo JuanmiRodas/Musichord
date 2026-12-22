@@ -2,6 +2,7 @@ package com.music.bitchord.data.names
 
 import android.os.Build
 import com.music.bitchord.data.lyrics.JapaneseRomanizer
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -69,7 +70,7 @@ object AutoLatin {
         } else {
             null
         }
-        val clean = out?.replace(Regex("\\s+"), " ")?.trim()?.takeIf { it.isNotEmpty() && !DisplayNames.needsLatin(it) } ?: return null
+        val clean = out?.replace(NameText.SPACES, " ")?.trim()?.takeIf { it.isNotEmpty() && !DisplayNames.needsLatin(it) } ?: return null
         return clean.replaceFirstChar { it.uppercaseChar() }
     }
 }

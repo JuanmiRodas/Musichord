@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -93,7 +94,7 @@ object Genius {
         val titleWithoutBrackets = extractedTitle
             .replace(BRACKETED_CONTENT, " ")
             .replace(NON_ALPHANUMERIC, " ")
-            .replace(Regex("\\s+"), " ")
+            .replace(NameText.SPACES, " ")
             .trim()
 
         val searchAttempts = mutableListOf<SearchAttempt>()
@@ -313,7 +314,7 @@ object Genius {
             .replace(NOISE, " ")
             .replace(PRODUCER_TAGS, " ")
             .substringBefore(" | ")
-            .replace(Regex("\\s+"), " ")
+            .replace(NameText.SPACES, " ")
             .trim()
         return cleaned.ifBlank { text.trim() }
     }

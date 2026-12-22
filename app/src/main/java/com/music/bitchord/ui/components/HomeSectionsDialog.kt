@@ -45,7 +45,7 @@ fun HomeSectionsDialog(onDismiss: () -> Unit) {
                 if (titles.isEmpty()) {
                     item { Text(stringResource(R.string.home_sections_empty), style = MaterialTheme.typography.bodySmall) }
                 }
-                itemsIndexed(titles, key = { _, t -> t }) { i, t ->
+                itemsIndexed(titles.distinct(), key = { _, t -> t }) { i, t ->
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Checkbox(checked = t !in hidden, onCheckedChange = { HomeSections.setHidden(t, !it) })
                         Text(t, modifier = Modifier.weight(1f).padding(end = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -19,6 +19,7 @@ import androidx.compose.ui.unit.isSpecified
 import com.music.bitchord.data.model.ArtistCredit
 import com.music.bitchord.data.model.CreditSegment
 import com.music.bitchord.data.model.creditSegments
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.sharedui.resources.*
 import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.geometry.Rect
@@ -1880,7 +1881,7 @@ private fun PartyUi.badge(): PartyBadge = PartyBadge(
     hostFirstName = members.firstOrNull(PartyMember::isHost)
         ?.displayName
         ?.trim()
-        ?.split(Regex("\\s+"))
+        ?.split(NameText.SPACES)
         ?.firstOrNull()
         ?.takeIf { it.isNotBlank() },
 )

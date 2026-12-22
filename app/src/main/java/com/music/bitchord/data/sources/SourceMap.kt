@@ -6,6 +6,7 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.library.CloudDocs
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
@@ -607,7 +608,7 @@ object SourceMap {
     }
 
     private fun wordOverlap(a: String, b: String): Double {
-        fun words(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length > 1 }.toSet()
+        fun words(s: String) = s.lowercase().split(NameText.NOT_WORD).filter { it.length > 1 }.toSet()
         val x = words(a)
         val y = words(b)
         if (x.isEmpty() || y.isEmpty()) return 0.0

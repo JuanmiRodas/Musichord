@@ -30,7 +30,7 @@ object AlbumAppearances {
             ?: song.albumId
             ?: song.albumName?.takeIf { it.isNotBlank() }?.let { name ->
                 (com.music.bitchord.data.webdav.LibraryIndex.album(name).firstOrNull()
-                    ?: WebDavRepository.findFirst { f -> f.albumName?.let { OwnLibrary.sameAlbum(name, it) } == true })?.albumName
+                    ?.albumName ?: WebDavRepository.albumCredits().keys.firstOrNull { OwnLibrary.sameAlbum(name, it) })
                     ?.let { LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, it) }
             }
     }.getOrNull() ?: song.albumId
@@ -54,12 +54,14 @@ object AlbumAppearances {
         val local: Map<String, Song>,
         val library: String,
         val byKey: Map<String, List<String>>,
+        /** Your files, by the same key. */
+        val files: Map<String, List<String>>,
         val likedByKey: Map<String, List<Song>>,
         val likedById: Map<String, Song>,
         val whole: Boolean,
     )
 
-    private val EMPTY_INDEX = Index(emptyList(), emptyMap(), "", emptyMap(), emptyMap(), emptyMap(), false)
+    private val EMPTY_INDEX = Index(emptyList(), emptyMap(), "", emptyMap(), emptyMap(), emptyMap(), emptyMap(), false)
 
     private fun seconds(s: Song): Int? = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
         ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
@@ -113,7 +115,22 @@ object AlbumAppearances {
         return build(liked, library, whole = true)
     }
 
-    private fun build(liked: List<Song>, library: String, whole: Boolean): Index {
+    private val lock = Any()
+
+    /** The library's half of the index, kept until the library changes: a like changes only the other. */
+    @Volatile private var ofLibrary: Pair<String, Map<String, List<String>>>? = null
+
+    private fun libraryKeys(library: String): Map<String, List<String>> {
+        ofLibrary?.takeIf { it.first == library }?.let { return it.second }
+        val map = HashMap<String, MutableList<String>>()
+        WebDavRepository.forEachLight { s -> keyOf(s.title, s.artist)?.let { map.getOrPut(it) { ArrayList(1) } += s.videoId } }
+        ofLibrary = library to map
+        return map
+    }
+
+    private fun build(liked: List<Song>, library: String, whole: Boolean): Index = synchronized(lock) {
+        // Built meanwhile by whoever had the lock: several songs at once ask for it.
+        index?.takeIf { it.liked === liked && it.local === LocalLikes.liked.value && it.library == library && it.whole }?.let { return it }
         val byKey = HashMap<String, MutableList<String>>()
         val likedByKey = HashMap<String, MutableList<Song>>()
         val likedById = HashMap<String, Song>(liked.size * 2)
@@ -125,10 +142,8 @@ object AlbumAppearances {
                 likedByKey.getOrPut(it) { ArrayList(2) } += s
             }
         }
-        if (whole) runCatching {
-            WebDavRepository.forEachLight { s -> keyOf(s.title, s.artist)?.let { byKey.getOrPut(it) { ArrayList(2) } += s.videoId } }
-        }
-        return Index(liked, local, library, byKey, likedByKey, likedById, whole).also { index = it }
+        val files = if (whole) runCatching { libraryKeys(library) }.getOrDefault(emptyMap()) else emptyMap()
+        Index(liked, local, library, byKey, files, likedByKey, likedById, whole).also { index = it }
     }
 
     /**
@@ -170,7 +185,7 @@ object AlbumAppearances {
     fun known(song: Song): List<Album> {
         val key = keyOf(song.title, song.artist)
         val idx = index()
-        val copies = listOf(song) + (key?.let { idx.byKey[it] }.orEmpty())
+        val copies = listOf(song) + (key?.let { idx.byKey[it].orEmpty() + idx.files[it].orEmpty() }.orEmpty())
             .distinct().mapNotNull { id -> idx.likedById[id] ?: WebDavRepository.song(id) }.filter { same(song, it) }
         return copies.mapNotNull { s -> albumOf(s, if (WebDavConfig.isWebDavId(s.videoId)) "pCloud" else "YouTube Music") }
             .distinctBy { norm(it.name) }

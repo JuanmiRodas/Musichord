@@ -12,6 +12,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.FileName
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.library.CloudDocs
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
@@ -151,7 +152,7 @@ object JapaneseNames {
         val words = if (JapaneseReading.isJapanese(first)) {
             JapaneseReading.romajiWords(first)?.toList() ?: listOf(FileName.key(first))
         } else {
-            first.lowercase(Locale.ROOT).split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
+            first.lowercase(Locale.ROOT).split(NameText.NOT_WORD).filter { it.isNotEmpty() }
         }
         return words.map(JapaneseReading::soundKey).filter { it.isNotEmpty() }.sorted().joinToString("_")
     }

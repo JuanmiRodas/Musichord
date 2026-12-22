@@ -1,5 +1,7 @@
 package com.music.bitchord.data.lyrics
 
+import com.music.bitchord.data.text.NameText
+
 /**
  * BitChord Audio: the credits many lyrics open with — "作詞：…", "Composed by …",
  * "Title - Artist" — taken off the top, so the lyrics start with the first sung line
@@ -29,16 +31,21 @@ object LyricCredits {
         return lines.drop(drop)
     }
 
+    private val RIGHTS = Regex("著作权|著作權|未经|未經|版权所有|版權所有|享有本|All rights reserved", RegexOption.IGNORE_CASE)
+    private val DASHED = Regex("""\S\s[-–—]\s\S""")
+    private val QUOTED = Regex("""\S「[^」]+」\s*$""")
+    private val LABELLED = Regex("""^[^:：]{1,14}[:：]\s*\S""")
+
     private fun isCredit(t: String, index: Int): Boolean {
         if (CREDIT.containsMatchIn(t)) return true
         // Rights notices the Chinese services put on top ("TME享有本翻译作品的著作权", "未经许可…").
-        if (Regex("著作权|著作權|未经|未經|版权所有|版權所有|享有本|All rights reserved", RegexOption.IGNORE_CASE).containsMatchIn(t)) return true
+        if (RIGHTS.containsMatchIn(t)) return true
         // "Song - Artist" / "Artist「Song」" as the very first lines, short and with no sentence in it.
-        if (index <= 1 && t.length <= 60 && (Regex("""\S\s[-–—]\s\S""").containsMatchIn(t) || Regex("""\S「[^」]+」\s*$""").containsMatchIn(t)) &&
+        if (index <= 1 && t.length <= 60 && (DASHED.containsMatchIn(t) || QUOTED.containsMatchIn(t)) &&
             !t.contains(',') && !t.endsWith('?') && !t.endsWith('!')
         ) return true
         // A label and a name: "Key：Value" kept short.
-        if (t.length <= 40 && Regex("""^[^:：]{1,14}[:：]\s*\S""").containsMatchIn(t) && t.count { it == ' ' } <= 5) return true
+        if (t.length <= 40 && LABELLED.containsMatchIn(t) && t.count { it == ' ' } <= 5) return true
         return false
     }
 
@@ -122,7 +129,7 @@ object LyricCredits {
 
     /** [words] regrouped to the words of [text] (each word of the text made of whole timed words). */
     private fun regroup(words: List<LyricWord>, text: String): List<LyricWord>? {
-        val tokens = text.split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val tokens = text.split(NameText.SPACES).filter { it.isNotEmpty() }
         val out = ArrayList<LyricWord>()
         var i = 0
         for (tok in tokens) {

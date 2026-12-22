@@ -112,7 +112,7 @@ fun AlbumFileLinkDialog(request: AlbumFileLinker.Request, onDismiss: () -> Unit)
                         }
                         list.isEmpty() -> Text(stringResource(R.string.album_link_no_folder), style = MaterialTheme.typography.bodyMedium)
                         else -> LazyColumn(Modifier.heightIn(max = 420.dp)) {
-                            items(list, key = { it.url }) { f ->
+                            items(list.distinctBy { it.url }, key = { it.url }) { f ->
                                 Column(
                                     Modifier
                                         .fillMaxWidth()
@@ -132,7 +132,7 @@ fun AlbumFileLinkDialog(request: AlbumFileLinker.Request, onDismiss: () -> Unit)
                 }
             } else {
                 LazyColumn(Modifier.heightIn(max = 460.dp)) {
-                    itemsIndexed(pairs, key = { _, p -> p.song.videoId }) { index, pair ->
+                    itemsIndexed(pairs, key = { i, p -> "$i:${p.song.videoId}" }) { index, pair ->
                         var menu by remember { mutableStateOf(false) }
                         Row(
                             Modifier

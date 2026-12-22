@@ -49,6 +49,7 @@ import com.music.bitchord.data.catalog.SeriesV3.Item
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.model.playingRowMatcher
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.ui.MainViewModel.SeriesView
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
@@ -517,7 +518,7 @@ private fun searchRows(view: SeriesView, query: String): List<SRow> {
 }
 
 private fun fold(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
-    .replace(Regex("\\p{M}+"), "").lowercase()
+    .replace(NameText.MARKS, "").lowercase()
 
 // ── Rows ─────────────────────────────────────────────────────────────────
 

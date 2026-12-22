@@ -4,6 +4,7 @@ import com.music.bitchord.data.catalog.SeriesCatalog
 import com.music.bitchord.data.catalog.SeriesV3
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -42,7 +43,7 @@ object LikedByArtist {
 
     /** A name whichever way round it is written: "Utada Hikaru" is "Hikaru Utada". */
     private fun norm(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-        .split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.sorted().joinToString("")
+        .split(NameText.NOT_WORD).filter { it.isNotEmpty() }.sorted().joinToString("")
 
     /** The names a page goes by: whole, without its brackets, and the Japanese one in them. */
     private fun namesOf(page: String): Set<String> =

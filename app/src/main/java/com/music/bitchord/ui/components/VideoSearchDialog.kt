@@ -460,7 +460,7 @@ private fun PcloudBrowser(folders: List<String>, current: VideoRef?, onPick: (Vi
             l == null -> Loading()
             l.first.isEmpty() && l.second.isEmpty() -> Empty(stringResource(R.string.video_pcloud_empty_folder))
             else -> LazyColumn(Modifier.fillMaxWidth()) {
-                items(l.first, key = { it.url }) { e ->
+                items(l.first.distinctBy { it.url }, key = { it.url }) { e ->
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
                         modifier = Modifier
@@ -477,7 +477,7 @@ private fun PcloudBrowser(folders: List<String>, current: VideoRef?, onPick: (Vi
                         Text(PcloudVideos.nameOf(e.url), style = MaterialTheme.typography.bodyLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                 }
-                items(l.second, key = { it.url }) { v ->
+                items(l.second.distinctBy { it.url }, key = { it.url }) { v ->
                     val hit = v.toHit()
                     HitRow(hit, hit.ref == current, onPick)
                 }

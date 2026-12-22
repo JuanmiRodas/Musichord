@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.text.NameText
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
@@ -635,7 +636,7 @@ object LyricsTranslation {
     private fun comparable(text: String): String = text
         .trim()
         .lowercase(Locale.ROOT)
-        .replace(Regex("\\s+"), " ")
+        .replace(NameText.SPACES, " ")
 
     private suspend fun Call.awaitBody(): String = suspendCancellableCoroutine { continuation ->
         continuation.invokeOnCancellation { cancel() }

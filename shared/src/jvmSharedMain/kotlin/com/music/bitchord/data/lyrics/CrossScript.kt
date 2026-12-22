@@ -1,5 +1,6 @@
 package com.music.bitchord.data.lyrics
 
+import com.music.bitchord.data.text.NameText
 import java.text.Normalizer
 import java.util.Locale
 
@@ -33,7 +34,7 @@ object CrossScript {
     /** The consonant skeleton of a Latin-letter name. */
     fun skeleton(latin: String): String {
         var s = Normalizer.normalize(latin.replace(NOTE, " ").replace(GUEST, ""), Normalizer.Form.NFKD)
-            .replace(Regex("\\p{M}+"), "")
+            .replace(NameText.MARKS, "")
             .lowercase(Locale.ROOT)
             .filter { it in 'a'..'z' }
         s = s.replace("sh", "s").replace("ch", "t").replace("ts", "t").replace("dz", "z")

@@ -1,5 +1,6 @@
 package com.music.bitchord.data.canvas
 
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
 import com.music.bitchord.data.DebugLog as Log
@@ -270,7 +271,7 @@ object CanvasRepository {
      */
     private fun String.cleaned(): String = replace(NOISE, " ")
         .substringBefore(" | ")
-        .replace(Regex("\\s+"), " ")
+        .replace(NameText.SPACES, " ")
         .trim()
         .ifBlank { this }
 

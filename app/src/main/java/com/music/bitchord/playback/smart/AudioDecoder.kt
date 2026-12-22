@@ -196,14 +196,20 @@ object AudioDecoder {
             onChunk(toMono(buffer, info, channels), info.presentationTimeUs / 1_000_000.0, rate)
         }
 
-    /** Concatenates the decoded chunks into one contiguous buffer. */
-    private fun flatten(chunks: List<FloatArray>): FloatArray {
+    /**
+     * Concatenates the decoded chunks into one contiguous buffer.
+     *
+     * BitChord Audio: the chunks are emptied out: of the two channels of a region, the first
+     * one's were still held (as much again) while the second was put together.
+     */
+    private fun flatten(chunks: MutableList<FloatArray>): FloatArray {
         val samples = FloatArray(chunks.sumOf { it.size })
         var offset = 0
         for (chunk in chunks) {
             chunk.copyInto(samples, offset)
             offset += chunk.size
         }
+        chunks.clear()
         return samples
     }
 

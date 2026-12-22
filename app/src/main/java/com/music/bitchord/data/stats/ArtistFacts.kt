@@ -9,6 +9,7 @@ import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -269,7 +270,7 @@ object ArtistFacts {
             .replace('-', ' ')
             .replace("&", "and")
             .replace(Regex("[^a-z0-9 ]"), "")
-            .replace(Regex("\\s+"), " ")
+            .replace(NameText.SPACES, " ")
             .trim()
         if (cleaned.isEmpty()) return null
         return VOCABULARY[cleaned] ?: VOCABULARY[ALIASES[cleaned] ?: return null]

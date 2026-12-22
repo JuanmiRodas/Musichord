@@ -76,16 +76,17 @@ object LikedCleaner {
         "live", "en vivo", "directo", "acoustic", "acústic", "unplugged", "remix", "mix", "edit", "karaoke",
         "instrumental", "inst", "off vocal", "cover", "demo", "tv size", "short", "orchestra", "piano",
         "sped up", "slowed", "ライブ", "カラオケ", "リミックス", "インスト",
-    )
+    ).map { it to Regex("""(^|[^\p{L}])${Regex.escape(it)}([^\p{L}]|$)""") }
 
     /** The kind of version a title says it is ("live", "remix" …), or "" for the song itself. */
     fun versionOf(title: String): String {
         val notes = (NOTE.findAll(title).map { it.value } + listOfNotNull(DASH_NOTE.find(title)?.value))
             .joinToString(" ").lowercase(Locale.ROOT)
-        return VERSION_WORDS.filter { w -> Regex("""(^|[^\p{L}])${Regex.escape(w)}([^\p{L}]|$)""").containsMatchIn(notes) }
+        return VERSION_WORDS.filter { (_, re) -> re.containsMatchIn(notes) }.map { it.first }
             .sorted().joinToString(",")
     }
 
+    private val LOOSE_ENDS = Regex("""^[\s\-–—:|/]+|[\s\-–—:|/]+$""")
     private val QUOTED = Regex("""[『「“"](.+?)[』」”"]""")
     private val VIDEO_NOISE = Regex(
         """\b(official|oficial|music\s*video|video\s*clip|lyrics?\s*video|lyric|lyrics|audio|video|mv|pv|full|hd|4k|visualizer|letra)\b""",
@@ -106,7 +107,7 @@ object LikedCleaner {
         val stripped = title.replace(NOTE, " ")
             .let { t -> if (firstArtist.length >= 2) t.replace(firstArtist, " ", ignoreCase = true) else t }
             .replace(VIDEO_NOISE, " ")
-            .replace(Regex("""^[\s\-–—:|/]+|[\s\-–—:|/]+$"""), "")
+            .replace(LOOSE_ENDS, "")
             .let(OwnFileMatcher::key)
             .takeIf { it.length >= 2 && it != plain }
         return setOfNotNull(plain.takeIf { it.isNotEmpty() }, sound, quoted, stripped)

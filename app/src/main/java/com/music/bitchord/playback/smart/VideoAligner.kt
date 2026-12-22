@@ -148,19 +148,16 @@ object VideoAligner {
     }
 
     private fun load(f: File) {
-        val text = runCatching { f.takeIf { it.isFile }?.readText() }.getOrNull() ?: return
-        runCatching {
-            val o = org.json.JSONObject(text)
-            o.keys().forEach { k ->
-                val e = o.getJSONObject(k)
-                val a = e.getJSONArray("s")
-                val b = e.getJSONArray("v")
-                val n = min(a.length(), b.length())
-                val c = e.optJSONArray("c")
-                val cuts = c?.let { arr -> BooleanArray(n).also { f -> for (i in 0 until arr.length()) arr.optInt(i, -1).takeIf { it in 0 until n }?.let { f[it] = true } } }
-                results[k] = Timeline(LongArray(n) { a.getLong(it) }, LongArray(n) { b.getLong(it) }, cuts, e.optLong("l", 0L))
-                settled += k
-            }
+        if (!f.isFile) return
+        // BitChord Audio: one pair at a time: the file is 4 MB, and some 40 in memory once parsed whole.
+        com.music.bitchord.data.StreamJson.readRootEntries(f) { k, e ->
+            val a = e.getJSONArray("s")
+            val b = e.getJSONArray("v")
+            val n = min(a.length(), b.length())
+            val c = e.optJSONArray("c")
+            val cuts = c?.let { arr -> BooleanArray(n).also { f -> for (i in 0 until arr.length()) arr.optInt(i, -1).takeIf { it in 0 until n }?.let { f[it] = true } } }
+            results[k] = Timeline(LongArray(n) { a.getLong(it) }, LongArray(n) { b.getLong(it) }, cuts, e.optLong("l", 0L))
+            settled += k
         }
         TrackLog.d(TAG, "video sync: ${results.size} kept")
     }
@@ -168,28 +165,27 @@ object VideoAligner {
     @Synchronized
     private fun save() {
         val f = store ?: return
-        val o = org.json.JSONObject()
-        results.forEach { (k, t) ->
-            val cuts = t.cutBefore
-            if (cuts != null) {
-                // A rebuild is kept whole: its jumps fall on exact samples.
-                o.put(k, org.json.JSONObject().apply {
-                    put("s", org.json.JSONArray(t.songMs.toList()))
-                    put("v", org.json.JSONArray(t.videoMs.toList()))
-                    put("c", org.json.JSONArray(cuts.indices.filter { cuts[it] }))
-                    put("l", t.loopMs)
-                })
-                return@forEach
+        runCatching { com.music.bitchord.data.StreamJson.writeRootEntries(f, results.asSequence().map { (k, t) -> k to written(t) }) }
+    }
+
+    private fun written(t: Timeline): org.json.JSONObject {
+        val cuts = t.cutBefore
+        if (cuts != null) {
+            // A rebuild is kept whole: its jumps fall on exact samples.
+            return org.json.JSONObject().apply {
+                put("s", org.json.JSONArray(t.songMs.toList()))
+                put("v", org.json.JSONArray(t.videoMs.toList()))
+                put("c", org.json.JSONArray(cuts.indices.filter { cuts[it] }))
+                put("l", t.loopMs)
             }
-            // Every second is plenty to draw the line through.
-            val step = max(1, (1000 / (HOP_SEC * 1000)).toInt())
-            val idx = (t.songMs.indices step step).toList()
-            o.put(k, org.json.JSONObject().apply {
-                put("s", org.json.JSONArray(idx.map { t.songMs[it] }))
-                put("v", org.json.JSONArray(idx.map { t.videoMs[it] }))
-            })
         }
-        runCatching { f.writeText(o.toString()) }
+        // Every second is plenty to draw the line through.
+        val step = max(1, (1000 / (HOP_SEC * 1000)).toInt())
+        val idx = (t.songMs.indices step step).toList()
+        return org.json.JSONObject().apply {
+            put("s", org.json.JSONArray(idx.map { t.songMs[it] }))
+            put("v", org.json.JSONArray(idx.map { t.videoMs[it] }))
+        }
     }
 
     /**

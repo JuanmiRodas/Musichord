@@ -34,7 +34,7 @@ object LibraryNames {
 
     /** Letters and digits of [s], accents gone. */
     private fun plain(s: String): String = FileName.key(
-        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).replace(Regex("[\\u0300-\\u036f]"), ""),
+        java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' },
     )
 
     fun isSorting(name: String): Boolean = plain(name) in SORTING

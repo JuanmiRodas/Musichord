@@ -7,6 +7,7 @@ import com.music.bitchord.data.lyrics.SidecarLyrics
 import com.music.bitchord.data.library.LibraryRoot
 import com.music.bitchord.data.library.LibraryNames
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.remote.FileName
 import com.music.bitchord.data.remote.RemoteTagStore
 import com.music.bitchord.data.remote.RemoteTags
@@ -78,19 +79,24 @@ object WebDavRepository {
     private var lyricsIndexFile: File? = null
 
     /** Every file's size as last listed, kept on the device — a bitrate before its tags are read. */
-    private val sizes = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    // By the address's hash: 37,000 whole addresses were kept in memory for a number each.
+    @Volatile private var sizes: Map<Long, Long> = emptyMap()
+
+    private fun hashOf(url: String): Long = url.fold(1125899906842597L) { h, c -> 31 * h + c.code }
 
     @Volatile
     private var sizesFile: File? = null
 
-    fun sizeOf(url: String): Long? = sizes[url]
+    fun sizeOf(url: String): Long? = sizes[hashOf(url)]
 
     private fun saveSizes(audio: List<WebDavClient.Entry>) {
-        audio.forEach { e -> e.size?.takeIf { it > 0 }?.let { sizes[e.url] = it } }
+        val known = audio.filter { (it.size ?: 0L) > 0 }
+        if (known.isEmpty()) return
+        sizes = known.associateTo(HashMap(known.size * 2)) { hashOf(it.url) to it.size!! }
         runCatching {
             sizesFile?.let { f ->
                 f.parentFile?.mkdirs()
-                f.writeText(sizes.entries.joinToString("\n") { "${it.value}\t${it.key}" })
+                f.bufferedWriter().use { w -> known.forEach { w.append(it.size.toString()).append('\t').append(it.url).append('\n') } }
             }
         }
     }
@@ -99,11 +105,21 @@ object WebDavRepository {
         savedFile = File(context.filesDir, "remote_library/webdav.json")
         lyricsIndexFile = File(context.filesDir, "remote_library/lyrics_index.txt")
         sizesFile = File(context.filesDir, "remote_library/sizes.tsv")
+        tablesDir = File(context.filesDir, "remote_library/tables")
+        // BitChord Audio: a network that comes back, or another one: pCloud is asked again at once.
         runCatching {
-            sizesFile?.takeIf { it.isFile }?.readLines()?.forEach { line ->
+            context.getSystemService(android.net.ConnectivityManager::class.java)
+                ?.registerDefaultNetworkCallback(object : android.net.ConnectivityManager.NetworkCallback() {
+                    override fun onAvailable(network: android.net.Network) = PcloudHealth.reset()
+                })
+        }
+        runCatching {
+            val read = HashMap<Long, Long>()
+            sizesFile?.takeIf { it.isFile }?.forEachLine { line ->
                 val tab = line.indexOf('\t')
-                if (tab > 0) line.substring(0, tab).toLongOrNull()?.let { sizes[line.substring(tab + 1)] = it }
+                if (tab > 0) line.substring(0, tab).toLongOrNull()?.let { read[hashOf(line.substring(tab + 1))] = it }
             }
+            sizes = read
         }
         RemoteTagStore.init(context)
         LibraryFolders.init(context)
@@ -120,7 +136,11 @@ object WebDavRepository {
         // BitChord Audio: which folder at the top of pCloud is the Mac's library.
         LibraryRoot.init(context)
         // What earlier listings took from other folders of pCloud, out of it.
-        scope.launch { if (LibraryIndex.removeAll(LibraryRoot::outside) > 0) heldList = null }
+        scope.launch {
+            if (LibraryIndex.removeAll(LibraryRoot::outside) > 0) heldList = null
+            LibraryIndex.fillWords()
+            dropOldCopy()
+        }
         com.music.bitchord.data.library.LibraryLinks.init(context)
         com.music.bitchord.data.library.Releases.init(context)
         com.music.bitchord.data.library.LibraryCovers.init(context)
@@ -140,7 +160,10 @@ object WebDavRepository {
         runCatching { lyricsIndexFile?.takeIf { it.isFile }?.readLines()?.filter { it.isNotBlank() } }
             .getOrNull()?.let(SidecarLyrics::index)
         // And refreshed in the background, lyrics-only folders included.
-        scope.launch { refreshLyricsOnly() }
+        scope.launch {
+            readKeptTables()
+            refreshLyricsOnly()
+        }
         // BitChord Audio: the library itself too, once per start — so new
         // files, and the tags (bitrates) of files not read yet, are there for
         // playback without the library page having to be opened.
@@ -154,7 +177,8 @@ object WebDavRepository {
             // saved listing it waits for the night hours, with the app left alone; only a first
             // listing runs straight away.
             val last = startPrefs?.getLong("listed_at", 0L) ?: 0L
-            if (last == 0L) runCatching { getSongs() }
+            // BitChord Audio: a database with nothing in it (lost, or never written) is listed again too.
+            if (last == 0L || LibraryIndex.known() == 0 && saved() == null) runCatching { getSongs() }
             else if (com.music.bitchord.data.BackgroundHours.now()) com.music.bitchord.data.sources.SourceMap.fill()
             while (true) {
                 val listed = startPrefs?.getLong("listed_at", 0L) ?: 0L
@@ -270,16 +294,24 @@ object WebDavRepository {
         if (!isConfigured()) return
         val u = AppSettings.webdavUsername.value
         val p = AppSettings.webdavPassword.value
+        // BitChord Audio: twice a day. At every start it asked for these folders and read the
+        // romaji tables again, and the index of your files was made anew because of it.
+        val asked = startPrefs?.getLong("lyrics_listed_at", 0L) ?: 0L
+        if (System.currentTimeMillis() - asked < STARTUP_REFRESH_EVERY_MS && lyricsIndexFile?.isFile == true) return
         siblingTables(u, p).forEach { readAliasTable(it, u, p) }
         val folders = (LibraryFolders.folders.value.filter { it.enabled && it.kind == LibraryFolders.Kind.LYRICS }.map { it.url } +
             autoLyricsFolders(u, p)).filterNot(::isServerRoot)
-        if (folders.isEmpty()) return
+        if (folders.isEmpty()) {
+            startPrefs?.edit()?.putLong("lyrics_listed_at", System.currentTimeMillis())?.apply()
+            return
+        }
         val found = folders.mapNotNull { WebDavClient.listLibrary(it, u, p).getOrNull() }
         if (found.isEmpty()) return
         // Merged with what the music folders last contributed, kept in the file.
         val known = runCatching { lyricsIndexFile?.takeIf { it.isFile }?.readLines() }.getOrNull().orEmpty()
         publishLyrics((found.flatMap { it.lyrics.map { e -> e.url } } + known).distinct())
         found.flatMap { it.tables }.forEach { readAliasTable(it.url, u, p) }
+        startPrefs?.edit()?.putLong("lyrics_listed_at", System.currentTimeMillis())?.apply()
     }
 
     private fun publishLyrics(urls: List<String>) {
@@ -296,6 +328,21 @@ object WebDavRepository {
     private suspend fun readAliasTable(url: String, username: String, password: String) {
         val text = WebDavClient.readText(url, username, password, 4 * 1024 * 1024).getOrNull() ?: return
         com.music.bitchord.data.lyrics.LyricAliases.importCsv(text)
+        runCatching {
+            tablesDir?.let { d ->
+                d.mkdirs()
+                File(d, Integer.toHexString(url.hashCode()) + ".csv").writeText(text)
+            }
+        }
+    }
+
+    /** BitChord Audio: the romaji tables as last read, there from the start and without a connection. */
+    @Volatile private var tablesDir: File? = null
+
+    private fun readKeptTables() {
+        tablesDir?.listFiles().orEmpty().filter { it.extension == "csv" }.forEach { f ->
+            runCatching { com.music.bitchord.data.lyrics.LyricAliases.importCsv(f.readText()) }
+        }
     }
 
     /** A URL with no folder in it ("https://ewebdav.pcloud.com/"). */
@@ -343,11 +390,22 @@ object WebDavRepository {
             LibraryIndex.forEachPage { all += it }
             return all.takeIf { it.isNotEmpty() }?.also { inMemory = it }
         }
+        // BitChord Audio: only a database known to be empty, not one that hasn't been opened yet;
+        // and never the files of other folders that old copies still list.
+        if (LibraryIndex.known() != 0) return null
         val f = savedFile ?: return null
-        return SongListStore.load(f)?.songs?.takeIf { it.isNotEmpty() }?.also {
+        return SongListStore.load(f)?.songs?.filterNot { LibraryRoot.outside(it.videoId) }?.takeIf { it.isNotEmpty() }?.also {
             inMemory = it
-            scope.launch { LibraryIndex.replaceAll(it) }
+            scope.launch { if (LibraryIndex.known() == 0) LibraryIndex.replaceAll(it); dropOldCopy() }
         }
+    }
+
+    /**
+     * BitChord Audio: the old copy of the library (one JSON with every song), deleted once the
+     * database holds them: writing and reading it took more memory than anything else here.
+     */
+    private fun dropOldCopy() {
+        if ((LibraryIndex.known() ?: 0) > 0) savedFile?.takeIf { it.isFile }?.delete()
     }
 
     /**
@@ -411,6 +469,39 @@ object WebDavRepository {
     }
 
     fun findFirst(pred: (Song) -> Boolean): Song? = findAll(1, pred).firstOrNull()
+
+    /** BitChord Audio: the songs whose title, artist and album hold every one of [words] ([NameText.searchable]). */
+    fun withWords(words: List<String>, limit: Int): List<Song> {
+        if (!isConfigured()) return emptyList()
+        LibraryIndex.withWords(words, limit)?.let { return it.mapNotNull(::withLength) }
+        return findAll(limit) { s ->
+            val text = NameText.searchable("${s.title} ${s.artist} ${s.albumName.orEmpty()}")
+            words.all { it in text }
+        }
+    }
+
+    private class Credits(val version: String, val byAlbum: Map<String, List<String>>)
+
+    @Volatile private var credits: Credits? = null
+    private val creditsLock = Any()
+
+    /**
+     * BitChord Audio: the library's album names, each with the artists credited on it: 7,000
+     * names to compare instead of 25,000 songs, worked out once per library.
+     */
+    fun albumCredits(): Map<String, List<String>> {
+        if (!isConfigured()) return emptyMap()
+        val now = version()
+        credits?.takeIf { it.version == now }?.let { return it.byAlbum }
+        return synchronized(creditsLock) {
+            credits?.takeIf { it.version == now }?.byAlbum
+                ?: LibraryIndex.albumCredits().also { credits = Credits(now, it) }
+        }
+    }
+
+    /** BitChord Audio: the songs on the albums whose name [same] accepts, whole. */
+    fun onAlbums(same: (String) -> Boolean): List<Song> =
+        albumCredits().keys.filter(same).flatMap(LibraryIndex::albumNamed).mapNotNull(::withLength)
 
     /**
      * BitChord Audio: what the library is now, as a short string: it changes only when the
@@ -532,9 +623,12 @@ object WebDavRepository {
                 }
             }
         val listed = folders.mapNotNull { folder ->
-            WebDavClient.listLibrary(folder.url, username, password, maxFiles = 50_000, skip = LibraryRoot::outside)
+            val whole = WebDavClient.listLibrary(folder.url, username, password, maxFiles = 50_000, skip = LibraryRoot::outside)
                 .onFailure { TrackLog.w(TAG, "WebDAV: listing ${folder.url} failed: ${it.message}") }
-                .getOrNull()?.let { folder to it }
+            // BitChord Audio: looked for elsewhere only when the server says it isn't there, not
+            // when it doesn't answer (up to 160 more requests to a server already in trouble).
+            if (whole.isFailure && whole.exceptionOrNull() !is WebDavClient.FolderGone) return@mapNotNull null
+            whole.getOrNull()?.let { folder to it }
                 ?: movedFolder(folder.url, username, password)?.let { now ->
                     WebDavClient.listLibrary(now, username, password, maxFiles = 50_000, skip = LibraryRoot::outside).getOrNull()?.let { folder.copy(url = now) to it }
                 }
@@ -564,16 +658,16 @@ object WebDavRepository {
         val songs = songsOf(listing)
         // BitChord Audio: a listing that comes back empty over a library that wasn't is a
         // server hiccup or a moved folder, not ten thousand songs deleted: the last library stays.
-        val before = inMemory ?: saved()
-        if (songs.isEmpty() && !before.isNullOrEmpty()) {
-            TrackLog.w(TAG, "WebDAV: listing came back empty; keeping the ${before.size} songs listed before")
-            return@withContext before
+        if (songs.isEmpty() && count() > 0) {
+            TrackLog.w(TAG, "WebDAV: listing came back empty; keeping the ${count()} songs listed before")
+            lastListing = null
+            return@withContext library()
         }
         registerLyrics(listing)
         publishLyrics(listing.lyrics.map { it.url })
         inMemory = songs
-        // BitChord Audio: the JSON copy (every song in one file) only when the listing changed.
-        if (LibraryIndex.replaceAll(songs)) savedFile?.let { SongListStore.save(it, songs) }
+        LibraryIndex.replaceAll(songs)
+        dropOldCopy()
         // BitChord Audio: likes of files that have moved or been renamed, moved to them.
         // Only over a listing that reached every folder and stopped at no file limit.
         val complete = listed.size == folders.size && music.all { it.audio.size < 50_000 }
@@ -619,10 +713,11 @@ object WebDavRepository {
      * new copy too, so the next visit opens with the tags already in.
      */
     suspend fun relabeled(): List<Song>? = withContext(Dispatchers.IO) {
-        val listing = lastListing ?: return@withContext null
+        // Its tags all read, the listing is let go of: the library's database has them.
+        val listing = lastListing ?: return@withContext library().takeIf { it.isNotEmpty() }
         songsOf(listing).also { songs ->
             inMemory = songs
-            if (LibraryIndex.replaceAll(songs)) savedFile?.let { SongListStore.save(it, songs) }
+            LibraryIndex.replaceAll(songs)
         }
     }
 
@@ -630,9 +725,10 @@ object WebDavRepository {
         url: String,
         username: String,
         password: String,
-    ): Result<Unit> = WebDavClient.testConnection(url, username, password)
+    ): Result<Unit> = PcloudHealth.reset().let { WebDavClient.testConnection(url, username, password)
         .onFailure { TrackLog.w(TAG, "WebDAV: connection test to $url failed: ${it.message}") }
         .onSuccess { TrackLog.d(TAG, "WebDAV: connection test to $url ok") }
+    }
 
     /**
      * A file's best guess from its name and place, for before (or without)
@@ -753,7 +849,7 @@ object WebDavRepository {
     private fun readMissingTags(audio: List<WebDavClient.Entry>, username: String, password: String) {
         val missing = audio.filter { RemoteTagStore.get(it.url, stamp(it)) == null }
         startPrefs?.edit()?.putBoolean("tags_pending", missing.isNotEmpty())?.apply()
-        if (missing.isEmpty()) return
+        if (missing.isEmpty()) { lastListing = null; return }
         tagJob?.cancel()
         tagJob = scope.launch {
             TrackLog.d(TAG, "WebDAV: reading tags of ${missing.size} files")
@@ -798,6 +894,7 @@ object WebDavRepository {
             // The library rows carry the new tags (bitrates) without a page
             // having to be opened for it.
             runCatching { relabeled() }
+            lastListing = null
             _changes.value += 1
         }
     }

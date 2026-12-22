@@ -118,7 +118,11 @@ object WebDavClient {
             while (dirs.isNotEmpty() && foundAudio.size < maxFiles) {
                 val dir = dirs.removeFirst()
                 if (!visited.add(dir.lowercase())) continue
-                val entries = propfind(dir, username, password).getOrThrow()
+                val entries = try {
+                    propfindPatiently(dir, username, password)
+                } catch (e: WebDavException) {
+                    throw if (e.code == 404 && dir == root) FolderGone(e.message.orEmpty()) else e
+                }
                 for (entry in entries) {
                     // BitChord Audio: hidden folders and files (".bitchord-library" — the
                     // catalog and its backups, thousands of folders —, ".DS_Store", "._x.m4a")
@@ -377,7 +381,7 @@ object WebDavClient {
             val request = propfindRequest(dirUrl, depth = "1", username, password)
             Http.client.newCall(request).execute().use { response ->
                 if (response.code != 207 && response.code !in 200..299) {
-                    throw WebDavException("Listing failed with ${response.code}" + bridgeNote(response))
+                    throw WebDavException("Listing failed with ${response.code}" + bridgeNote(response), response.code)
                 }
                 val body = response.body?.string().orEmpty()
                 if (body.isBlank()) return@runCatching emptyList()
@@ -502,7 +506,25 @@ object WebDavClient {
         return candidate
     }
 
-    class WebDavException(message: String) : Exception(message)
+    open class WebDavException(message: String, val code: Int = 0) : Exception(message)
+
+    /** BitChord Audio: the folder asked for isn't there (moved, renamed), as against not answered. */
+    class FolderGone(message: String) : WebDavException(message, 404)
+
+    private val RETRY_AFTER_MS = longArrayOf(3_000, 15_000, 60_000)
+
+    /**
+     * BitChord Audio: one folder of a long walk, asked for again when it fails: a walk of
+     * thousands of folders was thrown away whole for one of them not answering.
+     */
+    private suspend fun propfindPatiently(dir: String, username: String, password: String): List<Entry> {
+        for (wait in RETRY_AFTER_MS) {
+            val error = propfind(dir, username, password).fold({ return it }, { it })
+            if (error !is java.io.IOException && (error as? WebDavException)?.code !in setOf(429, 500, 502, 503, 504)) throw error
+            kotlinx.coroutines.delay(maxOf(wait, (error as? PcloudHealth.Paused)?.waitMs ?: 0L))
+        }
+        return propfind(dir, username, password).getOrThrow()
+    }
 
     private class StreamBody(
         private val stream: InputStream,

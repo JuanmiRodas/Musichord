@@ -4,6 +4,7 @@ import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.JapaneseReading
 import com.music.bitchord.data.sources.SourceMap
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -109,7 +110,7 @@ object LyricNames {
      */
     fun cleanTitles(title: String): List<String> {
         val out = LinkedHashSet<String>()
-        fun tidy(t: String) = t.replace(GUEST_BRACKET, " ").replace(FEATURING, " ").replace(Regex("\\s+"), " ").trim(' ', '-', '~', '～', '「', '」')
+        fun tidy(t: String) = t.replace(GUEST_BRACKET, " ").replace(FEATURING, " ").replace(NameText.SPACES, " ").trim(' ', '-', '~', '～', '「', '」')
         val outer = tidy(BRACKETED.replace(title, " "))
         val outerJapanese = JapaneseReading.isJapanese(outer)
         for (m in BRACKETED.findAll(title)) {

@@ -1,5 +1,6 @@
 package com.music.bitchord.data.lyrics
 
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonArray
@@ -37,7 +38,7 @@ object ProvidedRomaji {
         if (NON_LATIN.containsMatchIn(r)) return
         // BitChord Audio: romaji spelled a syllable at a time ("a ru no na ra") is left out:
         // the dictionary's, read as words, reads better.
-        val tokens = r.split(Regex("\\s+")).filter { t -> t.any { it.isLetter() } }
+        val tokens = r.split(NameText.SPACES).filter { t -> t.any { it.isLetter() } }
         if (tokens.size >= 4 && tokens.sumOf { it.length }.toDouble() / tokens.size < 2.8) return
         if (byLine.size > 20_000) { byLine.clear(); byKey.clear() }
         byLine[o] = r

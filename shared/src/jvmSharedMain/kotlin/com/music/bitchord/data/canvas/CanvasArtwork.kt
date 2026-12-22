@@ -1,5 +1,6 @@
 package com.music.bitchord.data.canvas
 
+import com.music.bitchord.data.text.NameText
 import java.text.Normalizer
 import java.util.Locale
 
@@ -77,7 +78,7 @@ fun String.normalizeForMatch(): String =
         .replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "")
         .lowercase(Locale.ROOT)
         .replace(Regex("[^a-z0-9\\s]"), " ")
-        .replace(Regex("\\s+"), " ")
+        .replace(NameText.SPACES, " ")
         .trim()
 
 /**

@@ -37,8 +37,8 @@ object JapaneseReading {
     fun warmUp() {
         if (!starting.compareAndSet(false, true)) return
         Thread {
-            runCatching { tokenizer = com.atilika.kuromoji.ipadic.Tokenizer() }
-                .onFailure { starting.set(false) }
+            // Through the one that waits: asked for from two places at once, it was loaded twice (40 MB each).
+            if (tokenizerNow() == null) starting.set(false)
         }.apply {
             isDaemon = true
             priority = Thread.MIN_PRIORITY
@@ -78,6 +78,7 @@ object JapaneseReading {
     fun romaji(text: String): String? {
         if (!isJapanese(text)) return text
         val t = tokenizer ?: run { warmUp(); return null }
+        if (cache.size > 20_000) cache.clear()
         return cache.getOrPut(text) {
             val kana = runCatching {
                 t.tokenize(text).joinToString("") { tok ->
@@ -132,7 +133,7 @@ object JapaneseReading {
     /** Letters and digits of the romaji, with its spelling variants folded together. */
     fun soundKey(romaji: String): String {
         soundMemo[romaji]?.let { return it }
-        if (soundMemo.size > 50_000) soundMemo.clear()
+        if (soundMemo.size > 10_000) soundMemo.clear()
         return soundKeyOf(romaji).also { soundMemo[romaji] = it }
     }
 

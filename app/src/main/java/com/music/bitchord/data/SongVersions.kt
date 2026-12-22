@@ -3,6 +3,7 @@ package com.music.bitchord.data
 import android.content.Context
 import android.content.SharedPreferences
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.text.NameText
 
 /**
  * BitChord Audio: liked music videos traded for the song itself.
@@ -31,7 +32,7 @@ object SongVersions {
     /** BitChord Audio: a video's [title] without what only says that it is the video. */
     fun songTitle(title: String): String = title
         .replace(BRACKETED) { if (VIDEO_WORDS.containsMatchIn(it.value)) " " else it.value }
-        .replace(VIDEO_WORDS, " ").replace(Regex("\\s+"), " ").trim(' ', '-', '|', '/').ifBlank { title }
+        .replace(VIDEO_WORDS, " ").replace(NameText.SPACES, " ").trim(' ', '-', '|', '/').ifBlank { title }
     private val BRACKETED = Regex("[(\\[（【][^)\\]）】]*[)\\]）】]")
 
     fun looksLikeVideo(song: Song): Boolean = song.isVideo || saysVideo(song)

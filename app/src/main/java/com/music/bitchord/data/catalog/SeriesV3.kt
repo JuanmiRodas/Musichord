@@ -452,13 +452,16 @@ object SeriesV3 {
 
     /** [s] without a bracketed name in Japanese (or Chinese, Korean) script. */
     fun latinOf(s: String): String {
-        val out = s.replace(Regex("\\s*[(（]([^()（）]*)[)）]")) { m ->
+        val out = s.replace(SPACED_BRACKETS) { m ->
             if (m.groupValues[1].any { Character.UnicodeScript.of(it.code) in NATIVE }) "" else m.value
         }.trim()
         return out.ifBlank { s }
     }
 
-    private fun nativeOf(s: String): String? = Regex("[(（]([^()（）]*)[)）]").findAll(s).map { it.groupValues[1] }
+    private val SPACED_BRACKETS = Regex("\\s*[(（]([^()（）]*)[)）]")
+    private val BRACKETED = Regex("[(（]([^()（）]*)[)）]")
+
+    private fun nativeOf(s: String): String? = BRACKETED.findAll(s).map { it.groupValues[1] }
         .lastOrNull { inner -> inner.any { Character.UnicodeScript.of(it.code) in NATIVE } }
         ?: s.takeIf { t -> t.any { Character.UnicodeScript.of(it.code) in NATIVE } && t.none { it in 'A'..'z' } }
 

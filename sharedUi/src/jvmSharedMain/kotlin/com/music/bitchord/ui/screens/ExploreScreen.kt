@@ -336,7 +336,7 @@ fun MoodGenrePlaylistsScreen(
             is UiState.Error -> item {
                 MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
             }
-            is UiState.Success -> items(state.data, key = { it.title }) { shelf ->
+            is UiState.Success -> items(state.data.distinctBy { it.title }, key = { it.title }) { shelf ->
                 Shelf(shelf = shelf, onItemClick = onItemClick)
             }
         }

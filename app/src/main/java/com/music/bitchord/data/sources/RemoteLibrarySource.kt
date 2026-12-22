@@ -2,11 +2,11 @@ package com.music.bitchord.data.sources
 
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.RemoteTagStore
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.PcloudPreset
 import com.music.bitchord.data.webdav.WebDavAuth
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
-import java.text.Normalizer
 import java.util.Locale
 
 /**
@@ -49,13 +49,10 @@ class RemoteLibrarySource(
         if (com.music.bitchord.data.settings.AppSettings.sourcePreference.value ==
             com.music.bitchord.data.settings.AppSettings.SOURCE_YOUTUBE_FIRST
         ) return emptyList()
-        val words = norm(query).split(' ').filter { it.isNotBlank() }
+        val words = NameText.searchable(query).split(' ').filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
-        // BitChord Audio: looked for in the library's database, not over the whole list in memory.
-        return WebDavRepository.findAll(limit) { song ->
-            val hay = norm("${song.title} ${song.artist} ${song.albumName.orEmpty()}")
-            words.all { it in hay }
-        }
+        // BitChord Audio: looked for by the database itself, over words it already has ready.
+        return WebDavRepository.withWords(words, limit)
     }
 
     override suspend fun stream(trackId: String, request: StreamRequest): SourceStream? {
@@ -118,11 +115,4 @@ class RemoteLibrarySource(
             videoId?.let { com.music.bitchord.data.NerdStats.pickedBitrateKbps(it) }?.takeIf { it > 0 }
                 ?: YOUTUBE_TYPICAL_KBPS
     }
-
-    private fun norm(s: String): String =
-        Normalizer.normalize(s, Normalizer.Form.NFKD)
-            .replace(Regex("\\p{M}+"), "")
-            .lowercase(Locale.ROOT)
-            .replace(Regex("[^\\p{L}\\p{N}]+"), " ")
-            .trim()
 }

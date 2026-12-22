@@ -23,6 +23,7 @@ import com.music.bitchord.data.model.TopPick
 import com.music.bitchord.data.stats.ListeningStats
 import com.music.bitchord.data.stats.ReplayPeriod
 import android.util.Log
+import com.music.bitchord.data.text.NameText
 import java.io.File
 import java.time.LocalDate
 import java.time.LocalDateTime
@@ -5721,7 +5722,7 @@ private fun sameTrack(a: Song, b: Song): Boolean {
         val da = secs(a) ?: return false
         val db = secs(b) ?: return false
         if (kotlin.math.abs(da - db) > 3) return false
-        fun words(t: String) = t.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.length >= 3 }.toSet()
+        fun words(t: String) = t.lowercase().split(NameText.NOT_WORD).filter { it.length >= 3 }.toSet()
         val wa = words(a.title) + com.music.bitchord.data.sources.OwnFileMatcher.allKeys(a.title)
         val wb = words(b.title) + com.music.bitchord.data.sources.OwnFileMatcher.allKeys(b.title)
         return wa.any { it in wb }

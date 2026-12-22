@@ -8,6 +8,7 @@ import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.JapaneseReading
 import com.music.bitchord.data.sources.SourceMap
+import com.music.bitchord.data.text.NameText
 import java.text.Normalizer
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
@@ -182,9 +183,11 @@ object DownloadLayout {
         w.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.ROOT) else it.toString() }
     }
 
+    private val NOT_IN_A_NAME = Regex("""[\\/:*?"<>|\x00-\x1F]""")
+
     private fun clean(raw: String): String = raw
-        .replace(Regex("""[\\/:*?"<>|\x00-\x1F]"""), " ")
-        .replace(Regex("""\s+"""), " ")
+        .replace(NOT_IN_A_NAME, " ")
+        .replace(NameText.SPACES, " ")
         .trim()
         .trim('.')
 

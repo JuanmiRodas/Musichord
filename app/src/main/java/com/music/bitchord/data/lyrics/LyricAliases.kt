@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import android.content.Context
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -158,9 +159,13 @@ object LyricAliases {
             val set = names.toSet()
             names.forEach { n ->
                 val k = titleKey(n)
-                if (k.isNotEmpty()) titleNames[k] = titleNames[k].orEmpty() + set
+                if (k.isEmpty()) return@forEach
+                val had = titleNames[k].orEmpty()
+                // BitChord Audio: a table read again says nothing new: what is built on it stays.
+                if (had.containsAll(set)) return@forEach
+                titleNames[k] = had + set
+                added++
             }
-            added++
         }
         if (added > 0) _version.value += 1
     }
@@ -212,7 +217,7 @@ object LyricAliases {
 
     private fun norm(s: String): String =
         Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-            .replace(Regex("\\s+"), " ").trim()
+            .replace(NameText.SPACES, " ").trim()
 
     @Synchronized
     private fun save() {

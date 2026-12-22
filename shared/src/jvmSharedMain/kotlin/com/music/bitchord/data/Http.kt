@@ -122,15 +122,31 @@ object Http {
         ) {
             val header = com.music.bitchord.data.webdav.WebDavAuth.authHeader
             if (!header.isNullOrBlank()) {
-                return@Interceptor proceedWebDav(chain, request.newBuilder().header("Authorization", header).build())
+                return@Interceptor proceedWatched(chain, request.newBuilder().header("Authorization", header).build())
             }
         }
         if (com.music.bitchord.data.webdav.WebDavAuth.shouldAuthorize(request.url.host) ||
             com.music.bitchord.data.webdav.PcloudApiBridge.isPcloudHost(request.url.host)
         ) {
-            return@Interceptor proceedWebDav(chain, request)
+            return@Interceptor proceedWatched(chain, request)
         }
         chain.proceed(request)
+    }
+
+    /** BitChord Audio: [proceedWebDav], held back while pCloud isn't answering (see [PcloudHealth]). */
+    private fun proceedWatched(chain: okhttp3.Interceptor.Chain, request: okhttp3.Request): okhttp3.Response {
+        val health = com.music.bitchord.data.webdav.PcloudHealth
+        if (!com.music.bitchord.data.webdav.PcloudApiBridge.isPcloudHost(request.url.host)) return proceedWebDav(chain, request)
+        health.check()
+        val response = try {
+            proceedWebDav(chain, request)
+        } catch (e: java.io.IOException) {
+            // A request the app itself gave up on (a song skipped) says nothing about pCloud.
+            if (!chain.call().isCanceled()) health.failed(e.message ?: e.javaClass.simpleName)
+            throw e
+        }
+        if (response.code == 429 || response.code in 500..599) health.failed("HTTP ${response.code}") else health.answered()
+        return response
     }
 
     /** BitChord Audio: path prefixes known to live under the other Unicode form. */

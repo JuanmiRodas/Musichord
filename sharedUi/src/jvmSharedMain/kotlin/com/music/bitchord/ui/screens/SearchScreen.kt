@@ -1,5 +1,6 @@
 package com.music.bitchord.ui.screens
 
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.ui.components.trackArtSize
 import androidx.compose.ui.layout.ContentScale
 import com.music.bitchord.data.model.toSong
@@ -627,7 +628,7 @@ private fun LazyListScope.searchSuggestions(
     // Skip the echo of the typed text (element 0) — it's already visible in
     // the search field itself — and cap at N so the list stays compact above
     // the playable-media cards.
-    itemsIndexed(suggestions.drop(1).take(3), key = { _, term -> "suggest:$term" }) { _, term ->
+    itemsIndexed(suggestions.drop(1).distinct().take(3), key = { _, term -> "suggest:$term" }) { _, term ->
         SuggestionRow(
             term = term,
             isQueryAction = false,
@@ -729,13 +730,12 @@ private fun LazyListScope.searchTypeaheadDropdown(
             color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f),
         )
     }
-    items(typeaheadResults, key = { result ->
-        when (result) {
-            is SearchResult.Track -> "ta:track:${result.song.videoId}"
-            is SearchResult.Browse -> "ta:browse:${result.item.browseId}"
-            is SearchResult.TopTrack -> "ta:top:${result.song.videoId}"
-        }
-    }) { result ->
+    fun keyOf(result: SearchResult): String = when (result) {
+        is SearchResult.Track -> "ta:track:${result.song.videoId}"
+        is SearchResult.Browse -> "ta:browse:${result.item.browseId}"
+        is SearchResult.TopTrack -> "ta:top:${result.song.videoId}"
+    }
+    items(typeaheadResults.distinctBy(::keyOf), key = ::keyOf) { result ->
         when (result) {
             is SearchResult.Track -> TypeaheadSongRow(
                 song = result.song,
@@ -1100,7 +1100,7 @@ private fun isSeriesPage(id: String) = id.startsWith("series:") && "#album/" !in
 /** BitChord Audio: [title] is what was typed — accents, case and spacing aside — or starts with it. */
 private fun seriesNameMatches(title: String, query: String): Boolean {
     fun norm(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD)
-        .replace(Regex("\\p{M}+"), "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
+        .replace(NameText.MARKS, "").lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
     val q = norm(query)
     val t = norm(title)
     return q.length >= 3 && (t == q || t.startsWith(q))

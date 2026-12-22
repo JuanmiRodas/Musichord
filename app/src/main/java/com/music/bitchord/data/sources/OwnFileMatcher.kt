@@ -4,6 +4,7 @@ import com.music.bitchord.data.lyrics.LyricAliases
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.remote.FileName
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.WebDavRepository
 import java.text.Normalizer
 import java.util.Locale
@@ -61,24 +62,7 @@ object OwnFileMatcher {
      * Letters and digits, accents taken off Latin letters only — "Así" and
      * "Asi", "Llévame" and "Llevame" agree, while kana keep their dakuten.
      */
-    fun key(s: String): String {
-        keyMemo[s]?.let { return it }
-        if (keyMemo.size > 50_000) keyMemo.clear()
-        return keyOf(s).also { keyMemo[s] = it }
-    }
-
-    /** Names compared over and over (the Library tab's thousands of albums): normalized once. */
-    private val keyMemo = java.util.concurrent.ConcurrentHashMap<String, String>()
-
-    private fun keyOf(s: String): String {
-        val out = StringBuilder()
-        for (ch in Normalizer.normalize(s, Normalizer.Form.NFKC)) {
-            val d = Normalizer.normalize(ch.toString(), Normalizer.Form.NFD)
-            if (d[0] < '\u0250') d.filter { Character.getType(it) != Character.NON_SPACING_MARK.toInt() }.forEach(out::append)
-            else out.append(ch)
-        }
-        return out.toString().lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
-    }
+    fun key(s: String): String = NameText.key(s)
 
     private fun cleaned(title: String): String = title.replace(TRACK_NO, "").replace(EXTENSION, "").trim()
 
@@ -153,9 +137,9 @@ object OwnFileMatcher {
 
     private fun words(s: String): Set<String> =
         Normalizer.normalize(s.replace('$', 's'), Normalizer.Form.NFKD)
-            .replace(Regex("\\p{M}+"), "")
+            .replace(NameText.MARKS, "")
             .lowercase(Locale.ROOT)
-            .split(Regex("[^\\p{L}\\p{N}]+"))
+            .split(NameText.NOT_WORD)
             .filter { it.isNotEmpty() }
             .toSet()
 
@@ -221,9 +205,23 @@ object OwnFileMatcher {
 
     /** The library by every name its songs go by; rebuilt when the library changes. */
     private fun index(): Map<String, List<String>> {
-        val names = LyricAliases.version.value * 2 + if (JapaneseReading.ready) 1 else 0
+        current()?.let { return it }
+        // BitChord Audio: one at a time: several songs asked for at once each built their own.
+        return synchronized(indexLock) { current() ?: build() }
+    }
+
+    private val indexLock = Any()
+
+    private fun namesVersion() = LyricAliases.version.value * 2 + if (JapaneseReading.ready) 1 else 0
+
+    private fun current(): Map<String, List<String>>? =
+        indexed?.takeIf { indexedOf == WebDavRepository.version() && indexedNames == namesVersion() }
+
+    private fun build(): Map<String, List<String>> {
+        // The kanji readings first: without them it was built, and built again as soon as they came.
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) JapaneseReading.tokenizerNow()
+        val names = namesVersion()
         val version = WebDavRepository.version()
-        indexed?.let { map -> if (indexedOf == version && indexedNames == names) return map }
         val map = HashMap<String, MutableList<String>>()
         val cut = ArrayList<Pair<String, String>>()
         WebDavRepository.forEachLight { song ->
@@ -349,6 +347,13 @@ object OwnFileMatcher {
                     .thenByDescending { if (sameAlbum(album, it.albumName)) 1 else 0 }
                     .thenBy { if (isVideoFile(it)) 1 else 0 },
             )
+    }
+
+    /** BitChord Audio: your files with the song's name, in any of its names, whoever sings them. */
+    fun titled(title: String, artist: String): List<Song> {
+        val map = index()
+        if (map.isEmpty()) return emptyList()
+        return wantedKeys(title, artist).flatMap { map[it].orEmpty() }.distinct().take(300).mapNotNull { WebDavRepository.song(it) }
     }
 
     private const val CONFIRM_DRIFT_SEC = 2
@@ -568,13 +573,13 @@ object OwnFileMatcher {
 
     /** The bracketed notes of [title], as written (lower-cased). */
     internal fun versionNotesRaw(title: String): String =
-        Regex("""[(\[（【<＜]([^)\]）】>＞]*)[)\]）】>＞]""").findAll(title).joinToString(" ") { it.groupValues[1] } +
+        DUB_NOTES_SPLIT.findAll(title).joinToString(" ") { it.groupValues[1] } +
             " " + (UNCLOSED.find(title)?.value?.trim()?.drop(1) ?: "")
 
     /** Whether your library has songs by [artist] (under that name) on [album]. */
     private fun hasOwnTracksOn(artist: String, album: String?): Boolean {
         if (album.isNullOrBlank()) return false
-        return WebDavRepository.findFirst { f -> sameAlbum(album, f.albumName) && sameArtist(artist, f.artist) } != null
+        return WebDavRepository.albumCredits().any { (name, artists) -> sameAlbum(album, name) && artists.any { sameArtist(artist, it) } }
     }
 
     private val VIDEO_UPLOAD = Regex(
@@ -616,7 +621,7 @@ object OwnFileMatcher {
     }
 
     private fun albumWords(s: String) = s.replace(NOTE, " ").lowercase()
-        .split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotEmpty() }
+        .split(NameText.NOT_WORD).filter { it.isNotEmpty() }
 
     private val EDITION = setOf(
         "deluxe", "edition", "remaster", "remastered", "remasters", "version", "ver", "disc", "disk", "cd", "bonus",
@@ -702,6 +707,8 @@ object OwnFileMatcher {
         "rerecorded", "rerecording", "re-recorded", "re-recording", "reimagined", "reworked", "redux", "revisited",
     )
 
+    private val VERSION_WORD = Regex("""\b(${VERSION_WORDS.joinToString("|") { Regex.escape(it) }})\b""")
+
     /** The bracketed notes of a title, lower-cased: "(TV Live)" → "tv live". */
     /** Japanese version notes, read as the words above: （さくらバージョン） is a "version". */
     private val JAPANESE_VERSION = listOf(
@@ -711,14 +718,14 @@ object OwnFileMatcher {
     )
 
     private fun versionNotes(title: String): String =
-        (Regex("""[(\[（【<＜]([^)\]）】>＞]*)[)\]）】>＞]""").findAll(
+        (DUB_NOTES_SPLIT.findAll(
             JAPANESE_VERSION.fold(title) { t, (jp, en) -> t.replace(jp, " $en ") },
         ).map { it.groupValues[1] } +
             // A bracket cut off by the tag still says what it is: "(Directo Pri".
             listOfNotNull(UNCLOSED.find(title)?.value?.trim()?.drop(1)))
             .joinToString(" ")
             .lowercase(Locale.ROOT)
-            .let { notes -> Regex("""\b(${VERSION_WORDS.joinToString("|") { Regex.escape(it) }})\b""").findAll(notes).joinToString(" ") { it.value } }
+            .let { notes -> VERSION_WORD.findAll(notes).joinToString(" ") { it.value } }
 
     private fun isVideoFile(song: Song): Boolean {
         val ext = com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(song.videoId)

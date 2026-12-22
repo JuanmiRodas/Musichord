@@ -472,7 +472,7 @@ object TrackMatcher {
         }
 
         val coreString = if (containsCJK) {
-            text.replace(Regex("""[\s\p{Punct}・～〜ー-]+"""), "")
+            text.replace(CJK_NOISE, "")
         } else {
             foldLatin(words.joinToString(""))
         }
@@ -928,6 +928,8 @@ object TrackMatcher {
 
     private const val BRACKET_PASSES = 3
     private const val DASH_PASSES = 3
+
+    private val CJK_NOISE = Regex("""[\s\p{Punct}・～〜ー-]+""")
 
     private val CJK_BLOCKS = setOf(
         Character.UnicodeBlock.HIRAGANA,

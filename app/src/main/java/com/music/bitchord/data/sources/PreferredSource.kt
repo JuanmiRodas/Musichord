@@ -4,6 +4,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.FileName
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import com.music.bitchord.playback.OriginalVersion
@@ -163,7 +164,11 @@ object PreferredSource {
      * title (in any of its names), artist and length.
      */
     fun filesFor(song: Song): List<Song> {
-        val library = WebDavRepository.library()
+        if (WebDavRepository.count() == 0) return emptyList()
+        // BitChord Audio: weighed among the files that share the song's name, or all its words,
+        // not among the 25,000 of the library (this runs for every song that plays).
+        val library = (listOfNotNull(WebDavRepository.song(song.videoId)) + OwnFileMatcher.titled(song.title, song.artist) +
+            nameWords(song.title).let { if (it.isEmpty()) emptyList() else WebDavRepository.withWords(it, 300) }).distinctBy { it.videoId }
         if (library.isEmpty()) return emptyList()
         val target = TrackMatcher.Target(
             title = song.title,
@@ -180,6 +185,10 @@ object PreferredSource {
         val matched = OwnFileMatcher.matches(song.title, song.artist, target.durationSec, song.albumName)
         return (self + matched + ranked + named).distinctBy { it.videoId }
     }
+
+    /** The words of a title without its notes: "Lacrimosa (Live)" → lacrimosa. */
+    private fun nameWords(title: String): List<String> =
+        NameText.searchable(title.replace(BRACKETS, " ").ifBlank { title }).split(' ').filter { it.isNotEmpty() }.distinct().take(8)
 
     private fun secondsOf(text: String): Int? {
         val parts = text.split(':').map { it.trim().toIntOrNull() ?: return null }

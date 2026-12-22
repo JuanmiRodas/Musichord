@@ -76,7 +76,7 @@ fun ArtistGallerySheet(artist: String, apple: AppleArtistArt?, onDismiss: () -> 
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    items(list, key = { it.url }) { p ->
+                    items(list.distinctBy { it.url }, key = { it.url }) { p ->
                         Column(Modifier.clickable { open = p }) {
                             AsyncImage(
                                 model = p.url,

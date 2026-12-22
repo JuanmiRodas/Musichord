@@ -3,6 +3,7 @@ package com.music.bitchord.data.dna
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.sources.OwnFileMatcher
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -103,7 +104,7 @@ object SongResearch {
                 val artistPage = pageKey == key(artist) || (key(artist).startsWith(pageKey) && pageKey.length >= 4)
                 val songPage = pageKey.contains(key(title))
                 if (!artistPage && !songPage) continue
-                val sentences = text.split(SENTENCE).map { it.trim().replace(Regex("\\s+"), " ") }
+                val sentences = text.split(SENTENCE).map { it.trim().replace(NameText.SPACES, " ") }
                     .filter { s ->
                         val at = s.indexOf(title, ignoreCase = true)
                         at >= 0 && s.length in 40..600 && !s.startsWith("==") && !listLike(s) &&

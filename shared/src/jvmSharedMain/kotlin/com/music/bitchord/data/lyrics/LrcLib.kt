@@ -1,6 +1,7 @@
 package com.music.bitchord.data.lyrics
 
 import com.music.bitchord.data.Http
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
@@ -193,7 +194,7 @@ object LrcLib {
     private fun String.clean(): String = this
         .replace(NOISE, " ")
         .substringBefore(" | ")
-        .replace(Regex("\\s+"), " ")
+        .replace(NameText.SPACES, " ")
         .trim()
         .ifBlank { this }
 

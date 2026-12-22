@@ -982,7 +982,7 @@ fun DetailScreen(
                 val isSuggestedCurrent = playingRowMatcher(suggested, currentSong)
                 itemsIndexed(
                     suggested,
-                    key = { _, song -> "suggested-${song.videoId}" },
+                    key = { i, song -> "suggested-$i-${song.videoId}" },
                 ) { index, song ->
                     SuggestedSongRow(
                         song = song,

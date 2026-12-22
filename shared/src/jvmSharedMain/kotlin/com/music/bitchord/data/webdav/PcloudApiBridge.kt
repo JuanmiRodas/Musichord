@@ -111,7 +111,7 @@ object PcloudApiBridge {
                     "PUBLINK" -> publink(chain, request, api, "", path, bearer)
                     else -> download(chain, request, api, "", path, bearer)
                 }
-            }.onFailure { lastError = it.message }.getOrNull()
+            }.onFailure { lastError = it.message; if (it is java.io.IOException) throw it }.getOrNull()
         }
         val credentials = credentials(request.header("Authorization")) ?: return null
         lastError = null
@@ -130,7 +130,7 @@ object PcloudApiBridge {
                 "PUBLINK" -> publink(chain, request, api, signed, path)
                 else -> download(chain, request, api, signed, path)
             }
-        }.onFailure { lastError = it.message }.getOrNull()
+        }.onFailure { lastError = it.message; if (it is java.io.IOException) throw it }.getOrNull()
     }
 
     /** Set by the app: keeps a session from [finishLogin] (stored encrypted, "auth:<token>"). */
@@ -260,7 +260,13 @@ object PcloudApiBridge {
         val response = chain.proceed(Request.Builder().url(url).header("Accept", "application/json").build())
         return response.use { r ->
             val text = r.body?.string() ?: return null
-            runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+            // BitChord Audio: pCloud in trouble (a page that isn't its answer, an internal error)
+            // is said as such. Taken for "no such file", the library lost songs and covers to it.
+            val answer = runCatching { json.parseToJsonElement(text).jsonObject }.getOrNull()
+                ?: throw java.io.IOException("pCloud answered HTTP ${r.code}")
+            val code = answer["result"]?.jsonPrimitive?.intOrNull ?: 0
+            if (code in 5000..5999) throw java.io.IOException("pCloud error $code: ${answer["error"]?.jsonPrimitive?.content}")
+            answer
         }
     }
 

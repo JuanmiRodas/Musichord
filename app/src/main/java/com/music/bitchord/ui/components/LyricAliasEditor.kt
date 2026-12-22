@@ -204,7 +204,7 @@ fun LyricAliasDialog(song: Song, onDismiss: () -> Unit) {
                 }
                 if (results.isNotEmpty()) {
                     LazyColumn(Modifier.heightIn(max = 320.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        items(results, key = { it.source + "\u0000" + it.signature }) { r ->
+                        items(results.distinctBy { it.source + "\u0000" + it.signature }, key = { it.source + "\u0000" + it.signature }) { r ->
                             Column(
                                 Modifier
                                     .fillMaxWidth()

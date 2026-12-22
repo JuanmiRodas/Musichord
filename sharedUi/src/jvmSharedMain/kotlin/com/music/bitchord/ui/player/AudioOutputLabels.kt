@@ -1,6 +1,7 @@
 package com.music.bitchord.ui.player
 
 import androidx.compose.runtime.Composable
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.sharedui.resources.*
 import org.jetbrains.compose.resources.stringResource
 
@@ -14,7 +15,7 @@ import org.jetbrains.compose.resources.stringResource
  */
 @Composable
 internal fun outputLabel(device: AudioOutputDevice, accountName: String?): String {
-    val firstName = accountName?.trim()?.split(Regex("\\s+"))?.firstOrNull()?.takeIf { it.isNotBlank() }
+    val firstName = accountName?.trim()?.split(NameText.SPACES)?.firstOrNull()?.takeIf { it.isNotBlank() }
     return when {
         device.name.isNotBlank() -> device.name
         device.kind == AudioOutputKind.WIRED -> stringResource(Res.string.wired_headphones)
@@ -41,7 +42,7 @@ internal fun rememberAudioOutputName(accountName: String?): String {
         } else {
             stringResource(
                 Res.string.personal_phone,
-                accountName.trim().split(Regex("\\s+")).first(),
+                accountName.trim().split(NameText.SPACES).first(),
             )
         }
     return outputLabel(active, accountName)

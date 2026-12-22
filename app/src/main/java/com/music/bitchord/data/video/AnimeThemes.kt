@@ -5,6 +5,7 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.JapaneseReading
 import com.music.bitchord.data.sources.OwnFileMatcher
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
@@ -59,7 +60,7 @@ object AnimeThemes {
         var themes = graphql(q) ?: rest(q) ?: return@withContext null
         // Nothing for the whole of it ("OK! Rica Matsumoto": their spelling is "Rika"): the
         // last words dropped, one at a time, down to the title.
-        var words = q.split(Regex("\\s+"))
+        var words = q.split(NameText.SPACES)
         while (themes.isEmpty() && words.size > 1) {
             words = words.dropLast(1)
             themes = graphql(words.joinToString(" ")) ?: return@withContext null

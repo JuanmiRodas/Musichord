@@ -2,6 +2,7 @@ package com.music.bitchord.data.sources
 
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.video.Bilibili
 
 private const val TAG = "BitChord"
@@ -91,7 +92,7 @@ class BilibiliSource(
             var title = raw.replace(Regex("[【\\[]([^】\\]]+)[】\\]]"), " ")
             title = title.replace(Regex("[(（]([^)）]*)[)）]")) { m ->
                 if (NOT_AN_ARTIST.containsMatchIn(m.groupValues[1])) " " else m.value
-            }.replace(Regex("\\s+"), " ").trim()
+            }.replace(NameText.SPACES, " ").trim()
             val artists = tags.filterNot { NOT_AN_ARTIST.containsMatchIn(it) }.toMutableList()
             val dash = Regex("^(.+?)\\s+[-–—/／]\\s+(.+)$").find(title)
             if (dash != null) {

@@ -24,6 +24,7 @@ import kotlin.math.min
  */
 object AlbumFileLink {
     private const val TAG = "BitChord"
+    private val TITLE_PARTS = Regex("\\s+[-–—/|｜]\\s+")
 
     /** A folder of your files, as offered for a release. */
     data class Folder(
@@ -51,7 +52,7 @@ object AlbumFileLink {
         fileKeys.getOrPut(file.videoId) {
             val all = OwnFileMatcher.allKeys(file.title) +
                 // A file named "Romaji - 日本語": both halves.
-                file.title.split(Regex("\\s+[-–—/|｜]\\s+")).flatMap { OwnFileMatcher.allKeys(it) }
+                file.title.split(TITLE_PARTS).flatMap { OwnFileMatcher.allKeys(it) }
             Keys(all.filterNot { it.startsWith("~") }.toSet(), all.filter { it.startsWith("~") }.map { it.drop(1) }.toSet())
         }
     }

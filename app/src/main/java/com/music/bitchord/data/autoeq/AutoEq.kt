@@ -6,6 +6,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -208,7 +209,7 @@ object AutoEq {
     }
 
     suspend fun search(query: String, limit: Int = 100): List<AutoEqEntry> {
-        val words = query.lowercase().split(Regex("\\s+")).filter { it.isNotBlank() }
+        val words = query.lowercase().split(NameText.SPACES).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         return entries().filter { e ->
             val hay = "${e.name} ${e.source} ${e.rig.orEmpty()}".lowercase()

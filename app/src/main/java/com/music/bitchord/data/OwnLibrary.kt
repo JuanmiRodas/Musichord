@@ -7,6 +7,7 @@ import com.music.bitchord.data.model.ShelfLayout
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.ArtistLinks
 import com.music.bitchord.data.sources.OwnFileMatcher
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import kotlinx.coroutines.CoroutineScope
@@ -44,7 +45,7 @@ object OwnLibrary {
         val path = runCatching { java.net.URLDecoder.decode(t.videoId.replace("+", "%2B"), "UTF-8") }.getOrDefault(t.videoId)
         val folder = path.substringBeforeLast('/').substringAfterLast('/')
         Regex("""^(\d{4}) - """).find(folder)?.groupValues?.get(1)?.toIntOrNull()
-            ?: Regex(""" - (\d{4})\.[A-Za-z0-9]+$""").find(path)?.groupValues?.get(1)?.toIntOrNull()
+            ?: YEAR_AT_END.find(path)?.groupValues?.get(1)?.toIntOrNull()
     }.firstOrNull()
 
     /**
@@ -107,6 +108,15 @@ object OwnLibrary {
         val version = WebDavRepository.version()
         val uploads = _uploads.value
         byArtist?.takeIf { it.first == version && it.second === uploads }?.let { return it.third }
+        return synchronized(artistLock) {
+            byArtist?.takeIf { it.first == version && it.second === uploads }?.third ?: buildArtists(version, uploads)
+        }
+    }
+
+    private val artistLock = Any()
+    private val shelvesLock = Any()
+
+    private fun buildArtists(version: String, uploads: List<Song>): Map<String, List<String>> {
         val map = HashMap<String, MutableList<String>>()
         fun add(s: Song) {
             val names = s.artist.split(PARTS) + listOfNotNull(WebDavRepository.artistFolderOf(s.videoId))
@@ -217,7 +227,7 @@ object OwnLibrary {
         val size = WebDavRepository.count() + _uploads.value.size + saved.size
         compilationCache[k]?.takeIf { it.first == size }?.let { return it.second }
         // BitChord Audio: looked for by album name in the library's database, not over the whole list.
-        val songs = (WebDavRepository.findAll { s -> OwnFileMatcher.sameAlbum(name, s.albumName) } +
+        val songs = (WebDavRepository.onAlbums { OwnFileMatcher.sameAlbum(name, it) } +
             (_uploads.value + saved).filter { s -> OwnFileMatcher.sameAlbum(name, s.albumName) }).distinctBy { it.videoId }
         val artists = songs.map { OwnFileMatcher.key(it.artist.split(PARTS).first()) }.distinct()
         val out = if (artists.size >= 2) songs.sortedWith(compareBy({ it.trackNumber ?: Int.MAX_VALUE }, { it.title.lowercase() })) else emptyList()
@@ -226,6 +236,9 @@ object OwnLibrary {
         return out
     }
     private const val SEP = "\u0001"
+    private val ALBUM_SHELF = Regex("(?i)album|álbum|アルバム")
+    private val ARTIST_SHELF = Regex("(?i)artist|artista|アーティスト")
+    private val YEAR_AT_END = Regex(""" - (\d{4})\.[A-Za-z0-9]+$""")
 
     /**
      * The page your album [name] opens: your pCloud album's when it is only there; else
@@ -304,6 +317,12 @@ object OwnLibrary {
         val version = WebDavRepository.version()
         val uploads = _uploads.value
         shelvesOf?.takeIf { it.first == version && it.second === uploads }?.let { return it.third }
+        return synchronized(shelvesLock) {
+            shelvesOf?.takeIf { it.first == version && it.second === uploads }?.third ?: buildShelves(version, uploads)
+        }
+    }
+
+    private fun buildShelves(version: String, uploads: List<Song>): Pair<List<ShelfItem>, List<ShelfItem>>? {
         val library = WebDavRepository.library()
         val pool = (library + uploads).filter { !it.albumName.isNullOrBlank() }
         if (pool.isEmpty()) return null
@@ -325,12 +344,23 @@ object OwnLibrary {
             // Songs of one album by several artists open one page: one card for it (two cards
             // with the same page closed the app when the shelf was opened whole).
             .distinctBy { it.browseId }
+        // The first cover under each credited name, and under each credit whole: an artist's is
+        // looked up, not searched for among every song of the library.
+        val coverByName = HashMap<String, String>()
+        val coverByCredit = LinkedHashMap<String, String>()
+        for (s in library) {
+            val cover = s.thumbnailUrl?.takeIf { it.isNotBlank() } ?: continue
+            if (coverByCredit.putIfAbsent(s.artist, cover) == null) {
+                s.artist.split(PARTS).forEach { coverByName.putIfAbsent(OwnFileMatcher.key(it), cover) }
+            }
+        }
         val firstCover = HashMap<String, String?>()
         val artistNames = library.mapNotNull { s -> WebDavRepository.artistFolderOf(s.videoId)?.takeUnless(com.music.bitchord.data.library.LibraryNames::isSorting) ?: s.artist.split(PARTS).firstOrNull() }
             .map { it.trim() }.filter { it.isNotEmpty() }
             .distinctBy { OwnFileMatcher.key(it) }
             .sortedBy { it.lowercase() }
-        for (a in artistNames) firstCover[a] = library.firstOrNull { OwnFileMatcher.sameArtist(a, it.artist) && !it.thumbnailUrl.isNullOrBlank() }?.thumbnailUrl
+        for (a in artistNames) firstCover[a] = coverByName[OwnFileMatcher.key(a)]
+            ?: coverByCredit.entries.firstOrNull { OwnFileMatcher.sameArtist(a, it.key) }?.value
         val artists = artistNames.map { a ->
             ShelfItem(a, "$CLOUD pCloud", firstCover[a], null, LocalGroups.artistPageId(WebDavConfig.BROWSE_ID, a))
         }
@@ -352,8 +382,8 @@ object OwnLibrary {
             val i = out.indexOfFirst { pattern.containsMatchIn(it.title) }
             if (i >= 0) out[i] = out[i].copy(items = out[i].items + items) else out += HomeShelf(title = title, items = items)
         }
-        add(albums, Regex("(?i)album|álbum|アルバム"), albumsTitle)
-        add(artists, Regex("(?i)artist|artista|アーティスト"), artistsTitle)
+        add(albums, ALBUM_SHELF, albumsTitle)
+        add(artists, ARTIST_SHELF, artistsTitle)
         TrackLog.d(TAG, "own library: ${albums.size} of your albums and ${artists.size} of your artists in the Library")
         return out
     }
@@ -366,22 +396,35 @@ object OwnLibrary {
      * Your songs and albums answering [query] (pCloud, uploads, downloads), each word of
      * it found in the title, artist or album — in any script (romaji keys too).
      */
-    private val hayCache = java.util.concurrent.ConcurrentHashMap<String, String>()
-
-    /** Readies the search text of your whole library ahead, so the first search is quick. */
-    fun warmSearch() {
-        runCatching { search("\u0000warm") }
+    fun search(query: String, downloaded: List<Song> = emptyList()): Found {
+        val found = searchNow(query, downloaded)
+        // BitChord Audio: the search text of 37,000 songs (some 17 MB) serves while you are
+        // searching, and is let go of a few minutes after the last search.
+        val at = System.currentTimeMillis()
+        lastSearchAt = at
+        hayRelease.schedule({ if (lastSearchAt == at) hayCache.clear() }, HAY_KEPT_MIN, java.util.concurrent.TimeUnit.MINUTES)
+        return found
     }
 
-    fun search(query: String, downloaded: List<Song> = emptyList()): Found {
-        val words = query.split(Regex("""\s+""")).map { OwnFileMatcher.key(it) }.filter { it.isNotEmpty() }
+    private const val HAY_KEPT_MIN = 3L
+    private const val MAX_FILES_FOUND = 600
+    @Volatile private var lastSearchAt = 0L
+    private val hayCache = java.util.concurrent.ConcurrentHashMap<Long, String>()
+    private val hayRelease by lazy {
+        java.util.concurrent.Executors.newSingleThreadScheduledExecutor { r -> Thread(r, "search-release").apply { isDaemon = true } }
+    }
+
+    private fun hayId(s: Song): Long =
+        (s.videoId.hashCode().toLong() shl 32) xor ((31L * s.title.hashCode() + s.artist.hashCode()) and 0xffffffffL)
+
+    private fun searchNow(query: String, downloaded: List<Song>): Found {
+        val words = query.split(NameText.SPACES).map { OwnFileMatcher.key(it) }.filter { it.isNotEmpty() }
         if (words.isEmpty()) return Found(emptyList(), emptyList())
         // BitChord Audio: your liked songs first, then your files, uploads and downloads.
         val liked = LikedMusicCache.likedSongs.value.filter { !it.isVideo }
         val likedIds = liked.mapTo(HashSet()) { it.videoId }
-        val pool = (liked + WebDavRepository.library() + _uploads.value + downloaded).distinctBy { it.videoId }
         // The searchable text of each song, worked out once (readings of kanji are slow).
-        fun hay(s: Song): String = hayCache.getOrPut(s.videoId + "|" + s.title + "|" + s.artist) {
+        fun hay(s: Song): String = hayCache.getOrPut(hayId(s)) {
             buildString {
                 append(OwnFileMatcher.key(s.title)); append(' ')
                 append(OwnFileMatcher.key(s.artist)); append(' ')
@@ -390,7 +433,14 @@ object OwnLibrary {
             }
         }
         val q = OwnFileMatcher.key(query)
-        val hits = pool.filter { s -> val h = hay(s); words.all { it in h } }
+        fun answers(s: Song): Boolean = hay(s).let { h -> words.all { it in h } }
+        // The library is gone through in the database, a row at a time: only the files that
+        // answer are read whole, not the 37,000.
+        val files = ArrayList<Song>()
+        WebDavRepository.forEachLight { if (answers(it)) files += it }
+        val own = files.sortedBy { !OwnFileMatcher.key(it.title).startsWith(q) }.take(MAX_FILES_FOUND)
+            .mapNotNull { WebDavRepository.song(it.videoId) }
+        val hits = (liked.filter(::answers) + own + _uploads.value.filter(::answers) + downloaded.filter(::answers)).distinctBy { it.videoId }
             // The title itself first ("Lacrimosa (Live)" for "lacrimosa"), liked before the rest.
             .sortedWith(compareBy<Song>({ !OwnFileMatcher.key(it.title).startsWith(q) }, { it.videoId !in likedIds }))
         val songs = hits.distinctBy { OwnFileMatcher.key(it.title) + "|" + OwnFileMatcher.key(it.artist) + "|" + ((seconds(it) ?: 0) / 3) }.take(40)
@@ -438,7 +488,7 @@ object OwnLibrary {
         if (ka.isEmpty() || kb.isEmpty() || !WebDavRepository.named(a) || !WebDavRepository.named(b)) return false
         if (ka == kb || ArtistLinks.linked(a, kb) || ArtistLinks.linked(b, ka)) return true
         fun latin(s: String) = s.none { it.code > 0x2FF && it.isLetter() }
-        fun words(s: String) = s.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.sorted()
+        fun words(s: String) = s.lowercase().split(NameText.NOT_WORD).filter { it.isNotEmpty() }.sorted()
         if (latin(a) && latin(b)) return words(a) == words(b)
         // A kanji name against its romaji: its reading, word for word.
         fun read(s: String) = if (latin(s)) words(s).toSet() else com.music.bitchord.data.sources.JapaneseReading.romajiWords(s)
@@ -538,7 +588,7 @@ object OwnLibrary {
         }
         val out = sections.map { shelf -> if (shelf.items.any { i -> i.browseId?.let { it in inBoth } == true }) shelf.copy(items = shelf.items.map(::marked)) else shelf }.toMutableList()
         if (albums.isNotEmpty() || likedAlbums.isNotEmpty()) {
-            val i = out.indexOfFirst { s -> s.layout == ShelfLayout.CARDS && Regex("(?i)album|álbum|アルバム").containsMatchIn(s.title) }
+            val i = out.indexOfFirst { s -> s.layout == ShelfLayout.CARDS && ALBUM_SHELF.containsMatchIn(s.title) }
             val joined = if (i >= 0) likedAlbums + out[i].items + albums else likedAlbums + albums
             if (i >= 0) out[i] = out[i].copy(items = joined)
             else out.add(0, HomeShelf(title = albumsTitle, items = joined))

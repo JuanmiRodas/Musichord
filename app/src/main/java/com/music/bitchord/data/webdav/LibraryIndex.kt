@@ -7,6 +7,7 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.music.bitchord.data.SongListStore
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.text.NameText
 import org.json.JSONObject
 
 /**
@@ -22,7 +23,7 @@ object LibraryIndex {
 
     private const val TAG = "BitChord"
     private const val DB = "library_index.db"
-    private const val VERSION = 2
+    private const val VERSION = 3
 
     @Volatile private var helper: Helper? = null
 
@@ -68,7 +69,7 @@ object LibraryIndex {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE songs (id TEXT PRIMARY KEY, pos INTEGER, title TEXT, artist TEXT, album TEXT, " +
-                    "album_key TEXT, artist_key TEXT, folder TEXT, json TEXT NOT NULL, path_key TEXT)",
+                    "album_key TEXT, artist_key TEXT, folder TEXT, json TEXT NOT NULL, path_key TEXT, words TEXT)",
             )
             db.execSQL("CREATE INDEX songs_path ON songs(path_key)")
             db.execSQL("CREATE INDEX songs_album ON songs(album_key)")
@@ -80,14 +81,12 @@ object LibraryIndex {
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
             // 2: the file by its path, however its address is written. Filled by the next listing.
-            if (oldVersion == 1) {
+            if (oldVersion < 2) {
                 db.execSQL("ALTER TABLE songs ADD COLUMN path_key TEXT")
                 db.execSQL("CREATE INDEX songs_path ON songs(path_key)")
-                return
             }
-            db.execSQL("DROP TABLE IF EXISTS songs")
-            db.execSQL("DROP TABLE IF EXISTS songs_fts")
-            onCreate(db)
+            // 3: the words a search looks in, ready made. Filled in the background ([fillWords]).
+            if (oldVersion < 3) db.execSQL("ALTER TABLE songs ADD COLUMN words TEXT")
         }
     }
 
@@ -131,6 +130,7 @@ object LibraryIndex {
                 row.put("folder", folderOf(s.videoId))
                 row.put("path_key", WebDavConfig.pathKey(s.videoId))
                 row.put("json", SongListStore.json(s).toString())
+                row.put("words", wordsOf(s.title, s.artist, s.albumName))
                 db.insertWithOnConflict("songs", null, row, SQLiteDatabase.CONFLICT_REPLACE)
                 fts.clear()
                 fts.put("id", s.videoId)
@@ -142,10 +142,12 @@ object LibraryIndex {
             db.setTransactionSuccessful()
         } catch (e: Exception) {
             TrackLog.w(TAG, "library index: writing failed: ${e.message}")
+            return false
         } finally {
             runCatching { db.endTransaction() }
+            cachedCount = -1
         }
-        cachedCount = -1
+        wordsReady = true
         prefs?.edit()?.putString("signature", signature)?.apply()
         TrackLog.d(TAG, "library index: ${songs.size} songs written in ${System.currentTimeMillis() - started} ms")
         return true
@@ -183,14 +185,78 @@ object LibraryIndex {
 
     @Volatile private var cachedCount = -1
 
-    fun count(): Int {
-        if (cachedCount >= 0) return cachedCount
+    fun count(): Int = known() ?: 0
+
+    /**
+     * How many songs the database holds, or null when it can't be asked (not opened yet). Only a
+     * real answer is remembered: "0" kept from before [init] made the app take the library for an
+     * empty one at every start, and put an old copy of it back.
+     */
+    fun known(): Int? {
+        cachedCount.let { if (it >= 0) return it }
         val n = runCatching {
-            db()?.rawQuery("SELECT COUNT(*) FROM songs", null)?.use { c -> if (c.moveToFirst()) c.getInt(0) else 0 } ?: 0
-        }.getOrDefault(0)
+            db()?.rawQuery("SELECT COUNT(*) FROM songs", null)?.use { c -> if (c.moveToFirst()) c.getInt(0) else null }
+        }.getOrNull() ?: return null
         cachedCount = n
         return n
     }
+
+    // ── The words of each song, for the searches ──
+
+    private fun wordsOf(title: String?, artist: String?, album: String?): String =
+        NameText.searchable("${title.orEmpty()} ${artist.orEmpty()} ${album.orEmpty()}")
+
+    @Volatile private var wordsReady = false
+
+    /** The words of songs written before they were kept, worked out once. */
+    fun fillWords() {
+        val db = db() ?: return
+        runCatching {
+            while (true) {
+                val batch = ArrayList<Pair<String, String>>(500)
+                db.rawQuery("SELECT id, title, artist, album FROM songs WHERE words IS NULL LIMIT 500", null).use { c ->
+                    while (c.moveToNext()) batch += c.getString(0) to wordsOf(c.getString(1), c.getString(2), c.getString(3))
+                }
+                if (batch.isEmpty()) break
+                db.beginTransaction()
+                try {
+                    db.compileStatement("UPDATE songs SET words = ? WHERE id = ?").use { st ->
+                        for ((id, words) in batch) { st.bindString(1, words); st.bindString(2, id); st.executeUpdateDelete() }
+                    }
+                    db.setTransactionSuccessful()
+                } finally { db.endTransaction() }
+            }
+            wordsReady = true
+        }.onFailure { TrackLog.w(TAG, "library index: words not filled in: ${it.message}") }
+    }
+
+    /**
+     * The songs whose title, artist and album hold every one of [words] (each as
+     * [NameText.searchable] writes it), in library order. Null while the words are not all there.
+     */
+    fun withWords(words: List<String>, limit: Int): List<Song>? {
+        if (!wordsReady) return null
+        if (words.isEmpty()) return emptyList()
+        return read(
+            "SELECT json FROM songs WHERE " + words.joinToString(" AND ") { "instr(words, ?) > 0" } + " ORDER BY pos LIMIT $limit",
+            words.toTypedArray(),
+        )
+    }
+
+    /** Every album name in the library with the artist credits on it. */
+    fun albumCredits(): Map<String, List<String>> {
+        val out = LinkedHashMap<String, MutableList<String>>()
+        runCatching {
+            db()?.rawQuery("SELECT album, artist FROM songs WHERE album IS NOT NULL AND album != '' GROUP BY album, artist ORDER BY MIN(pos)", null)?.use { c ->
+                while (c.moveToNext()) out.getOrPut(c.getString(0)) { ArrayList(1) } += c.getString(1).orEmpty()
+            }
+        }
+        return out
+    }
+
+    /** The songs whose album is written exactly [album]. */
+    fun albumNamed(album: String): List<Song> =
+        read("SELECT json FROM songs WHERE album_key = ? AND album = ? ORDER BY pos", arrayOf(key(album), album))
 
     private fun read(sql: String, args: Array<String>): List<Song> = runCatching {
         val out = ArrayList<Song>()
@@ -239,7 +305,7 @@ object LibraryIndex {
 
     /** Songs whose title, artist or album hold every word of [text], up to [limit]. */
     fun search(text: String, limit: Int = 200): List<Song> {
-        val words = text.lowercase().split(Regex("""[^\p{L}\p{N}]+""")).filter { it.isNotBlank() }
+        val words = text.lowercase().split(NameText.NOT_WORD).filter { it.isNotBlank() }
         if (words.isEmpty()) return emptyList()
         val match = words.joinToString(" ") { "$it*" }
         return read(

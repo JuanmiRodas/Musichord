@@ -14,6 +14,7 @@ import com.music.bitchord.data.model.VersionTimeMap
 import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.sources.SongOrigins
 import com.music.bitchord.data.sources.TrackMatcher
+import com.music.bitchord.data.text.NameText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -416,6 +417,8 @@ object VideoMode {
         // AnimeThemes couldn't be asked: what is found instead isn't kept for good.
         var themeUnasked = false
         fun usable(ref: VideoRef) = ref.key !in unplayable && !isWrong(song, ref)
+        // Asked once: an answer that changes halfway through a sort breaks the sort.
+        val animeThemesResting = AnimeThemes.resting()
         fun restingNow(ref: VideoRef) = ref.site == VideoRef.Site.ANIMETHEMES && AnimeThemes.resting()
         val linked = linked(song)?.takeUnless { it.key in unplayable || isWrong(song, it) }
         // BitChord Audio: a song of a series page brings its own videos (SERIES_PAGES_SPEC §5): yours in
@@ -425,7 +428,7 @@ object VideoMode {
         if (linked == null) {
             val catalog = com.music.bitchord.data.catalog.CatalogSongs.videosFor(song.videoId)
                 .filterNot { it.key in unplayable || isWrong(song, it) }
-                .sortedBy { if (it.site == VideoRef.Site.ANIMETHEMES && AnimeThemes.resting()) 1 else 0 }
+                .sortedBy { if (it.site == VideoRef.Site.ANIMETHEMES && animeThemesResting) 1 else 0 }
             if (catalog.isNotEmpty()) {
                 alternatives[song.videoId] = catalog.drop(1).toMutableList()
                 TrackLog.d(TAG, "videos for '${song.title}' from its series page: ${catalog.joinToString { it.site.name.lowercase() }}")
@@ -511,7 +514,7 @@ object VideoMode {
             // ("pOKémon"); a longer one may sit anywhere in it.
             val cores = names.map(::norm).filter { it.length >= 2 }
             fun words(x: String) = Normalizer.normalize(x, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-                .split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.toSet()
+                .split(NameText.NOT_WORD).filter { it.isNotEmpty() }.toSet()
             val carried = results.filter { r ->
                 val t = norm(r.title)
                 val w = words(r.title)
@@ -570,7 +573,7 @@ object VideoMode {
         val artistKey = norm(artist)
         val cores = (names + sides).map(::norm).filter { it.length >= 2 && it != artistKey }.distinct()
         fun words(x: String) = Normalizer.normalize(x, Normalizer.Form.NFKC).lowercase(Locale.ROOT)
-            .split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }.toSet()
+            .split(NameText.NOT_WORD).filter { it.isNotEmpty() }.toSet()
         val length = song.durationMillis() / 1000
         return hits.filter { h ->
             val t = norm(h.title)

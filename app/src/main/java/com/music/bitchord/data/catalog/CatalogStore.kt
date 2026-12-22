@@ -31,6 +31,8 @@ object CatalogStore {
     /** How long a folder's listing is trusted before the next use asks pCloud again. */
     private const val FOLDER_FRESH_MS = 2L * 60 * 1000
     private const val MAX_BYTES = 2 * 1024 * 1024
+    /** Text of the files kept parsed; a parsed one takes several times this. */
+    private const val MAX_PARSED_CHARS = 3 * 1024 * 1024
 
     @Volatile private var dir: File? = null
     /** Path → sha1 of the last manifest read (pCloud's, or the copy kept here). */
@@ -39,9 +41,25 @@ object CatalogStore {
     @Volatile private var checkedAt = 0L
     private val lock = Mutex()
     /** Parsed files kept for a while: name shards, indexes and the page being looked at. */
-    private val parsed = object : LinkedHashMap<String, JSONObject>(32, 0.75f, true) {
-        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, JSONObject>?) = size > 12
+    // BitChord Audio: by their size, not by how many: twelve of the big ones (2 MB of text, some
+    // 15 MB once parsed) were most of the memory the app held.
+    private val parsed = object : android.util.LruCache<String, Parsed>(MAX_PARSED_CHARS) {
+        override fun sizeOf(key: String, value: Parsed) = value.chars.coerceAtLeast(1)
     }
+
+    private class Parsed(val json: JSONObject, val chars: Int)
+
+    private fun parse(path: String, text: String): JSONObject? {
+        val o = runCatching { JSONObject(text) }.getOrNull() ?: return null
+        parsed.put(path, Parsed(o, text.length))
+        return o
+    }
+
+    /** What the parsed files take, as text, in KB (for the memory census). */
+    fun parsedKb(): Int = parsed.size() / 1024
+
+    /** The parsed pages let go of when memory is short; read again from the phone when asked for. */
+    fun releaseParsed() = parsed.evictAll()
 
     /** Path → pCloud's "size|date" of the copy kept here (stamps.json). */
     private val localStamps = java.util.concurrent.ConcurrentHashMap<String, String>()
@@ -140,8 +158,10 @@ object CatalogStore {
         if (now - (folderListedAt[folder] ?: 0L) < FOLDER_FRESH_MS) return
         val root = SeriesCatalog.rootUrl() ?: return
         val url = root + (if (folder.isEmpty()) "" else SeriesCatalog.encodePath(folder) + "/")
-        val listing = WebDavClient.listFiles(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value).getOrNull() ?: return
+        val listing = WebDavClient.listFiles(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value).getOrNull()
+        // BitChord Audio: not answered either: the copies here serve until the next time.
         folderListedAt[folder] = now
+        if (listing == null) return
         for (e in listing) {
             if (e.isCollection) continue
             val name = java.text.Normalizer.normalize(e.displayName, java.text.Normalizer.Form.NFC)
@@ -170,19 +190,15 @@ object CatalogStore {
     suspend fun json(path: String): JSONObject? {
         // Checked with pCloud first: a copy brought again drops its parsed one.
         withContext(Dispatchers.IO) { ensureFresh(path) }
-        synchronized(parsed) { parsed[path] }?.let { return it }
-        val o = text(path)?.let { runCatching { JSONObject(it) }.getOrNull() } ?: return null
-        synchronized(parsed) { parsed[path] = o }
-        return o
+        parsed.get(path)?.let { return it.json }
+        return runCatching { dir?.let { File(it, path) }?.takeIf { it.isFile }?.readText() }.getOrNull()?.let { parse(path, it) }
     }
 
     /** Only the copy kept here, without asking pCloud (for the search, which mustn't wait). */
     fun localJson(path: String): JSONObject? {
-        synchronized(parsed) { parsed[path] }?.let { return it }
+        parsed.get(path)?.let { return it.json }
         val f = dir?.let { File(it, path) }?.takeIf { it.isFile } ?: return null
-        val o = runCatching { JSONObject(f.readText()) }.getOrNull() ?: return null
-        synchronized(parsed) { parsed[path] = o }
-        return o
+        return runCatching { f.readText() }.getOrNull()?.let { parse(path, it) }
     }
 
     private suspend fun fetch(path: String): String? {
@@ -193,7 +209,7 @@ object CatalogStore {
             TrackLog.d(TAG, "series catalog v3: $path doesn't match its sha1 in the manifest (being rewritten?) — kept anyway")
         }
         runCatching { write(path, text) }
-        synchronized(parsed) { parsed.remove(path) }
+        parsed.remove(path)
         return text
     }
 

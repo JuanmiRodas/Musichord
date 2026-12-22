@@ -40,6 +40,7 @@ import com.music.bitchord.R
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.RemoteTagStore
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.text.NameText
 import com.music.bitchord.data.webdav.LibraryFolders
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
@@ -177,7 +178,7 @@ fun PcloudBrowserDialog(request: PcloudBrowser.Request, controller: MediaControl
                         Text(stringResource(R.string.source_search_none), modifier = Modifier.padding(16.dp))
                     }
                     LazyColumn {
-                        items(results, key = { it.videoId }) { s ->
+                        items(results.distinctBy { it.videoId }, key = { it.videoId }) { s ->
                             BrowserRow(
                                 Icons.Rounded.MusicNote,
                                 "${s.title} · ${s.artist}",
@@ -219,10 +220,10 @@ fun PcloudBrowserDialog(request: PcloudBrowser.Request, controller: MediaControl
                             }
                         }
                         LazyColumn {
-                            items(l.folders, key = { it.url }) { f ->
+                            items(l.folders.distinctBy { it.url }, key = { it.url }) { f ->
                                 BrowserRow(Icons.Rounded.Folder, nameOf(f), null) { path = path + f.url }
                             }
-                            items(l.files, key = { it.url }) { f ->
+                            items(l.files.distinctBy { it.url }, key = { it.url }) { f ->
                                 val tags = RemoteTagStore.get(f.url, RemoteTagStore.Stamp(f.size, f.modified))
                                 BrowserRow(Icons.Rounded.MusicNote, nameOf(f), tags?.qualityLabel) {
                                     if (request.pickFor != null) {
@@ -244,8 +245,8 @@ fun PcloudBrowserDialog(request: PcloudBrowser.Request, controller: MediaControl
 /** Files of yours whose title, artist, album, folder or romaji contain every word of [query]. */
 private fun searchLibrary(query: String): List<Song> {
     fun norm(x: String) = java.text.Normalizer.normalize(x, java.text.Normalizer.Form.NFKD)
-        .replace(Regex("\\p{M}+"), "").lowercase()
-    val words = norm(query).split(Regex("\\s+")).filter { it.isNotBlank() }
+        .replace(NameText.MARKS, "").lowercase()
+    val words = norm(query).split(NameText.SPACES).filter { it.isNotBlank() }
     if (words.isEmpty()) return emptyList()
     return WebDavRepository.library().asSequence().filter { s ->
         val url = WebDavConfig.fileUrlOf(s.videoId)
