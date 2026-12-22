@@ -50,6 +50,8 @@ object AlbumAppearances {
     // the index held the whole library before, for as long as the app ran.
     private class Index(
         val liked: List<Song>,
+        /** The songs liked only here (files of yours), too. */
+        val local: Map<String, Song>,
         val library: String,
         val byKey: Map<String, List<String>>,
         val likedByKey: Map<String, List<Song>>,
@@ -57,19 +59,24 @@ object AlbumAppearances {
         val whole: Boolean,
     )
 
-    private val EMPTY_INDEX = Index(emptyList(), "", emptyMap(), emptyMap(), emptyMap(), false)
+    private val EMPTY_INDEX = Index(emptyList(), emptyMap(), "", emptyMap(), emptyMap(), emptyMap(), false)
 
     private fun seconds(s: Song): Int? = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
         ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
 
     /** BitChord Audio: the same recording — not just the same title (see OwnFileMatcher.sameRecording). */
-    private fun same(a: Song, b: Song): Boolean = a.videoId == b.videoId ||
-        (!com.music.bitchord.data.sources.NotSame.blocked(a.videoId, b.videoId) &&
-            com.music.bitchord.data.sources.OwnFileMatcher.sameRecording(
-                a.title, a.albumName, seconds(a),
-                b.title, b.albumName, seconds(b),
-                artist = a.artist.ifBlank { b.artist },
-            ))
+    private fun same(one: Song, other: Song): Boolean {
+        if (one.videoId == other.videoId) return true
+        if (com.music.bitchord.data.sources.NotSame.blocked(one.videoId, other.videoId)) return false
+        // Each as its own file says it is, not as the list it is shown in does.
+        val a = com.music.bitchord.data.sources.RecordingIdentity.of(one)
+        val b = com.music.bitchord.data.sources.RecordingIdentity.of(other)
+        return com.music.bitchord.data.sources.OwnFileMatcher.sameRecording(
+            a.title, a.albumName, seconds(a),
+            b.title, b.albumName, seconds(b),
+            artist = a.artist.ifBlank { b.artist },
+        )
+    }
 
     @Volatile
     private var index: Index? = null
@@ -89,7 +96,7 @@ object AlbumAppearances {
     private fun index(): Index {
         val liked = LikedMusicCache.likedSongs.value
         val library = WebDavRepository.version()
-        index?.takeIf { it.liked === liked && it.library == library && it.whole }?.let { return it }
+        index?.takeIf { it.liked === liked && it.local === LocalLikes.liked.value && it.library == library && it.whole }?.let { return it }
         // BitChord Audio: on the main thread (every star on screen asks) the index is never
         // built there: the last one (or empty while starting) answers while the whole one
         // is built aside.
@@ -110,7 +117,8 @@ object AlbumAppearances {
         val byKey = HashMap<String, MutableList<String>>()
         val likedByKey = HashMap<String, MutableList<Song>>()
         val likedById = HashMap<String, Song>(liked.size * 2)
-        liked.forEach { s ->
+        val local = LocalLikes.liked.value
+        (liked + local.values).forEach { s ->
             likedById[s.videoId] = s
             keyOf(s.title, s.artist)?.let {
                 byKey.getOrPut(it) { ArrayList(2) } += s.videoId
@@ -120,7 +128,7 @@ object AlbumAppearances {
         if (whole) runCatching {
             WebDavRepository.forEachLight { s -> keyOf(s.title, s.artist)?.let { byKey.getOrPut(it) { ArrayList(2) } += s.videoId } }
         }
-        return Index(liked, library, byKey, likedByKey, likedById, whole).also { index = it }
+        return Index(liked, local, library, byKey, likedByKey, likedById, whole).also { index = it }
     }
 
     /**
@@ -140,13 +148,13 @@ object AlbumAppearances {
             }
         }
         if (LikeLookup.isLiked(song)) return song
-        val key = keyOf(song.title, song.artist) ?: return null
-        return index().likedByKey[key].orEmpty()
-            .firstOrNull {
-                !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, it.videoId) &&
-                    same(song, it) &&
-                    LikeLookup.status(it.videoId) != com.music.bitchord.data.model.LikeStatus.INDIFFERENT
-            }
+        fun still(s: Song) = LikeLookup.status(s.videoId) != com.music.bitchord.data.model.LikeStatus.INDIFFERENT
+        val named = keyOf(song.title, song.artist)?.let { key ->
+            index().likedByKey[key].orEmpty().firstOrNull { same(song, it) && still(it) }
+        }
+        // BitChord Audio: else the liked song it is under another spelling (romaji, Japanese), the
+        // way pages and search find it: every list with a star says the same.
+        return named ?: runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull()?.takeIf(::still)
     }
 
     private fun albumOf(s: Song, source: String): Album? {

@@ -18,9 +18,10 @@ import java.io.FileOutputStream
  *
  * - The latest change wins, wherever it comes from and in whatever order they arrive. At the
  *   same instant, the un-like does.
- * - YouTube Music is a copy of this list. It gives no dates, so listing a song un-liked here
- *   doesn't bring it back; a song it had and no longer lists was un-liked there — only when its
- *   whole list was read, and never many at once ([youtubeListed]).
+ * - YouTube Music is a copy of this list. It gives no dates, so still listing a song un-liked
+ *   here doesn't bring it back; only one that had left its list and is back among its newest was
+ *   liked there again. A song it had and no longer lists was un-liked there — when its whole
+ *   list was read, or the page the song should be on — and never many at once ([youtubeListed]).
  * - An id belongs to one entry. Two entries found to be the same recording become one, unless
  *   [separate] says they are not (a live and its studio song).
  *
@@ -60,6 +61,8 @@ class LikeLedger(
         val info: Info,
         /** Its ids YouTube took the like of but hasn't listed: some it never does. */
         val told: Set<String> = emptySet(),
+        /** Un-liked, and YouTube's list was read since without it: there again, it was liked there. */
+        val away: Boolean = false,
     )
 
     private val entries = LinkedHashMap<String, Entry>()
@@ -102,7 +105,7 @@ class LikeLedger(
         val wins = at > e.at || e.by.isEmpty() || (at == e.at && !like && e.liked)
         if (wins) {
             put(e.copy(
-                liked = like, at = at, by = by,
+                liked = like, at = at, by = by, away = false,
                 on = if (like) e.on + main else emptySet(),
                 off = if (like) e.off - main else e.off,
             ))
@@ -154,6 +157,33 @@ class LikeLedger(
         write()
     }
 
+    /**
+     * [ids] of [id]'s entry are another recording after all: an entry of their own, liked when one
+     * of them held the like (each side keeps the date).
+     */
+    @Synchronized
+    fun split(id: String, ids: Set<String>): Entry? {
+        val e = entryOf(id) ?: return null
+        val out = e.ids.intersect(ids)
+        if (out.isEmpty() || out.size == e.ids.size) return null
+        fun part(key: String, mine: Set<String>, info: Info): Entry {
+            val on = e.on intersect mine
+            return e.copy(key = key, ids = mine, on = on, off = e.off intersect mine, seen = e.seen intersect mine, told = e.told intersect mine, liked = e.liked && on.isNotEmpty(), info = info)
+        }
+        put(part(e.key, e.ids - out, e.info))
+        val other = part(freeKey(out.first()), out, Info())
+        put(other)
+        write()
+        return other
+    }
+
+    /** What the entry [key] is called. */
+    @Synchronized
+    fun named(key: String, info: Info) {
+        entries[key]?.let { put(it.copy(info = it.info.or(info))) }
+        write()
+    }
+
     /** Only this copy loses the like (a duplicate cleaned, a version replaced); the last one, all of it. */
     @Synchronized
     fun drop(id: String, at: Long, by: String, info: Info = Info()): Entry? {
@@ -170,19 +200,24 @@ class LikeLedger(
     class Listed(val likes: List<Entry>, val unlikes: List<Entry>, val held: List<Entry>)
 
     /**
-     * YouTube lists [songs]; [whole]: that is all of its list, asked for at [since] (a like made
-     * while it was being read isn't missing from it).
+     * YouTube lists [songs], newest first; [whole]: that is all of its list, asked for at [since]
+     * (a like made while it was being read isn't missing from it). When it is only its first page,
+     * [missing] are the songs that should be on it and aren't.
      */
     @Synchronized
-    fun youtubeListed(songs: List<Pair<String, Info>>, whole: Boolean, since: Long, by: String = "youtube"): Listed {
+    fun youtubeListed(songs: List<Pair<String, Info>>, whole: Boolean, since: Long, by: String = "youtube", missing: Collection<String> = emptySet()): Listed {
         val likes = ArrayList<Entry>()
         val listed = songs.mapTo(HashSet(songs.size * 2)) { it.first }
-        for ((id, info) in songs) {
+        songs.forEachIndexed { place, (id, info) ->
             val known = entryOf(id)
                 // A song whose YouTube id changed: the same recording, not a new like.
                 ?: entries.values.firstOrNull { sameSong(it, info) }?.also { put(it.copy(ids = it.ids + id)) }?.let { entryOf(id) }
             if (known == null) {
                 val e = Entry(freeKey(id), setOf(id), setOf(id), emptySet(), setOf(id), true, since, by, info)
+                put(e)
+                likes += e
+            } else if (!known.liked && known.away && place < NEWEST && id !in known.off && since > known.at + SETTLED_MS) {
+                val e = known.copy(liked = true, at = since, by = by, on = setOf(id), seen = known.seen + id, away = false, info = known.info.or(info))
                 put(e)
                 likes += e
             } else if (id !in known.seen || id in known.told || (known.liked && id !in known.on && id !in known.off)) {
@@ -194,18 +229,27 @@ class LikeLedger(
                 ))
             }
         }
+        for (e in entries.values.toList()) {
+            if (!e.liked && !e.away && since > e.at + SETTLED_MS && e.ids.none(listed::contains)) put(e.copy(away = true))
+        }
         val gone = ArrayList<Entry>()
         val held = ArrayList<Entry>()
+        fun unliked(e: Entry) {
+            val now = e.copy(liked = false, on = emptySet(), seen = emptySet(), told = emptySet(), at = since, by = by, away = true)
+            put(now)
+            gone += now
+        }
+        if (!whole && missing.isNotEmpty() && seenIsListed) {
+            val out = missing.mapNotNullTo(LinkedHashSet(), ::entryOf)
+                .filter { it.liked && it.at + SETTLED_MS < since && it.seen.isNotEmpty() && it.seen.none(listed::contains) }
+            if (out.size > MOST_ON_A_PAGE) held += out else out.forEach(::unliked)
+        }
         if (whole) {
             val before = entries.values.count { it.liked && it.seen.isNotEmpty() }
-            val missing = entries.values.filter { it.liked && it.at < since && it.seen.isNotEmpty() && it.seen.none(listed::contains) }
-            if (missing.size > maxOf(MOST_AT_ONCE, before / 50)) held += missing
-            else if (!seenIsListed) for (e in missing) put(e.copy(seen = emptySet(), told = e.told + e.seen))
-            else for (e in missing) {
-                val now = e.copy(liked = false, on = emptySet(), seen = emptySet(), told = emptySet(), at = since, by = by)
-                put(now)
-                gone += now
-            }
+            val out = entries.values.filter { it.liked && it.at < since && it.seen.isNotEmpty() && it.seen.none(listed::contains) }
+            if (out.size > maxOf(MOST_AT_ONCE, before / 50)) held += out
+            else if (!seenIsListed) for (e in out) put(e.copy(seen = emptySet(), told = e.told + e.seen))
+            else out.forEach(::unliked)
             if (held.isEmpty()) {
                 for (e in entries.values.toList()) {
                     val left = e.seen.filterTo(LinkedHashSet(), listed::contains)
@@ -281,7 +325,7 @@ class LikeLedger(
     @Synchronized
     fun document(): Map<String, String> = entries.values.associate { e ->
         // In one order, so two devices that know the same say the same.
-        e.key to json(e.copy(ids = e.ids.toSortedSet(), on = e.on.toSortedSet(), off = e.off.toSortedSet(), seen = emptySet(), told = emptySet())).toString()
+        e.key to json(e.copy(ids = e.ids.toSortedSet(), on = e.on.toSortedSet(), off = e.off.toSortedSet(), seen = emptySet(), told = emptySet(), away = false)).toString()
     }
 
     /** Entries from another device's [document]: each by its date, whatever the order. */
@@ -444,6 +488,7 @@ class LikeLedger(
     private fun array(ids: Collection<String>) = JsonArray(ids.map(::JsonPrimitive))
 
     private fun json(e: Entry) = buildJsonObject {
+        if (e.away) put("away", JsonPrimitive(true))
         put("k", JsonPrimitive(e.key))
         put("ids", array(e.ids))
         if (e.on.isNotEmpty()) put("on", array(e.on))
@@ -467,13 +512,19 @@ class LikeLedger(
             key = str("k")!!, ids = set("ids"), on = set("on"), off = set("off"), seen = set("yt"),
             liked = str("like") == "true", at = str("at")?.toLongOrNull() ?: 0L, by = str("by").orEmpty(),
             info = Info(str("t").orEmpty(), str("a").orEmpty(), str("l"), (o["s"] as? JsonPrimitive)?.intOrNull, str("c")),
-            told = set("told"),
+            told = set("told"), away = str("away") == "true",
         )
     }
 
     companion object {
         /** Un-likes YouTube's list may show at once (or 2 % of it): more is YouTube failing, not you. */
         const val MOST_AT_ONCE = 25
+        /** And that its first page may show at once. */
+        const val MOST_ON_A_PAGE = 5
+        /** How near the top of YouTube's list a song liked again there is. */
+        const val NEWEST = 50
+        /** YouTube's list takes a while to show a change. */
+        const val SETTLED_MS = 10 * 60_000L
         const val BEFORE = "before"
     }
 }

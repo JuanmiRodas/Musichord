@@ -435,11 +435,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             for (attempt in 1..2) {
                 kotlinx.coroutines.delay(if (attempt == 1) 4_000 else 15_000)
                 if (likeSeq[videoId] != seq) return@launch
-                val fresh = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull()?.songs ?: return@launch
+                val fresh = LikedMusicCache.refreshNewest(_activeProfileId.value) ?: return@launch
                 val listed = fresh.any { it.videoId == videoId }
-                val profile = _activeProfileId.value
-                val saved = LikedMusicCache.load(profile)?.songs.orEmpty()
-                LikedMusicCache.merge(fresh, saved)?.let { LikedMusicCache.save(profile, it) }
                 val ok = (status == LikeStatus.LIKE) == listed
                 com.music.bitchord.data.TrackLog.d(
                     "BitChord",
@@ -1178,84 +1175,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun setLike(videoId: String, status: LikeStatus, shown: LikeStatus? = null) {
+    fun setLike(videoId: String, status: LikeStatus, shown: LikeStatus? = null) = setLike(videoId, status, shown, itself = false)
+
+    /** [itself]: on [videoId] and no other — the song a star's heart was found to be ([com.music.bitchord.data.LocalLikes.heartOf]). */
+    private fun setLike(videoId: String, status: LikeStatus, shown: LikeStatus?, itself: Boolean) {
         val local = com.music.bitchord.data.LocalLikes
         // Capture metadata and current status before markUnliked drops this song from LikedMusicCache:
         // downstream artist checks and BitChordLikes need the song's title/artist even if never played,
         // and previous must not race with LikedMusicCache.likedIds updating.
         val wasInLikedCache = videoId in LikedMusicCache.likedIds.value
-        val targetSong = LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == videoId }
-            ?: local.seenSong(videoId)
-            ?: local.liked.value[videoId]
+        val targetSong = LikedMusicCache.songOf(videoId) ?: local.known(videoId)
         targetSong?.let(local::saw)
+        // BitChord Audio: another copy of a liked song (your file, another upload) — the heart is
+        // the liked one's, the very one the star goes by. Never from a song that is itself in
+        // Liked Music: un-liking it would leave it liked and take the other away.
+        val heart = if (itself || (status != LikeStatus.LIKE && wasInLikedCache)) null else local.heartOf(videoId, targetSong)
         com.music.bitchord.data.library.LikeBook.tap(videoId, targetSong, status == LikeStatus.LIKE)
         val previous = shown ?: likeStatusOf(videoId)
-        // BitChord Audio: an un-like takes the song out everywhere it is liked — every copy of
-        // it (your file, its YouTube upload, a local like) — and stays (see LikedMusicCache.alive).
-        // Taking it out of only the copy playing let the others bring it back to Liked Music.
-        if (status != LikeStatus.LIKE) {
-            // Your own copies of it (files, local likes) — never another YouTube song: a
-            // link to one (the song version a video was swapped for, another upload) made
-            // un-liking one take the other out of Liked Music too.
-            val same = local.sameAs(videoId)
-                .filter { it == videoId || !local.isYouTubeId(it) }.toSet()
-            com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId (same song: ${same.joinToString()})")
-            LikedMusicCache.markUnliked(same)
-            same.forEach { id ->
-                if (id != videoId) {
-                    com.music.bitchord.data.library.LikeBook.tap(id, null, false)
-                    local.liked.value[id]?.let { local.setLocal(it, false) }
-                    LikeState.set(id, status)
-                    dropFromLikedLists(id)
-                    if (local.isYouTubeId(id) && id in LikedMusicCache.likedIds.value) {
-                        viewModelScope.launch { YtMusicRepository.rate(id, LikeStatus.INDIFFERENT) }
-                    }
-                }
-            }
-            // BitChord Audio: the copy Liked Music actually holds may be another id than the one
-            // un-liked — the music video a song version stands in for, the song a video was
-            // shown as. Un-liking one left the other in Liked Music (and on the device). Its
-            // twins there — same title and artist, one of them a video or the conversion's
-            // other half — go too.
-            val twins = likedTwinsOf(videoId) - same
-            if (twins.isNotEmpty()) {
-                com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId — also its copies in Liked Music: ${twins.joinToString()}")
-                LikedMusicCache.markUnliked(twins)
-                twins.forEach { id ->
-                    com.music.bitchord.data.library.LikeBook.tap(id, null, false)
-                    LikeState.set(id, status)
-                    dropFromLikedLists(id)
-                    viewModelScope.launch { YtMusicRepository.rate(id, LikeStatus.INDIFFERENT) }
-                }
-            }
-            // BitChord Audio: every id song-links.json gives this recording (your file, its other
-            // places, its YouTube songs — never a cover or another version): un-liked too, so no
-            // other copy of the same recording brings it back. Only those YouTube still has
-            // liked are asked of YouTube, 4 s apart.
-            val linked = runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }
-                .getOrDefault(emptySet()).filterNot { UUID_LIKE.matches(it) }.toSet() - same - twins - videoId
-            if (linked.isNotEmpty()) {
-                com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId — also the recording's other ids in song-links: ${linked.joinToString()}")
-                LikedMusicCache.markUnliked(linked)
-                val onYouTube = linked.filter { local.isYouTubeId(it) && it in LikedMusicCache.likedIds.value }
-                linked.forEach { id ->
-                    local.liked.value[id]?.let { local.setLocal(it, false) }
-                    LikeState.set(id, status)
-                    dropFromLikedLists(id)
-                }
-                if (onYouTube.isNotEmpty()) viewModelScope.launch {
-                    for (id in onYouTube) {
-                        YtMusicRepository.rate(id, LikeStatus.INDIFFERENT)
-                        kotlinx.coroutines.delay(4_000)
-                    }
-                }
-            }
+        if (status == LikeStatus.LIKE) {
+            // Whatever kept a copy of it un-liked no longer does.
+            (local.sameAs(videoId) + runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }.getOrDefault(emptySet()).filter(LikedMusicCache::wasUnliked))
+                .forEach(LikedMusicCache::clearUnliked)
+            com.music.bitchord.data.TrackLog.d("BitChord", "like: liked $videoId" + if (heart != null) " — its heart is $heart's" else "")
         } else {
-            local.sameAs(videoId).forEach(LikedMusicCache::clearUnliked)
-            // BitChord Audio: and the recording's other ids in song-links, un-liked with it.
-            runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }.getOrDefault(emptySet())
-                .filter(LikedMusicCache::wasUnliked).forEach(LikedMusicCache::clearUnliked)
-            com.music.bitchord.data.TrackLog.d("BitChord", "like: liked $videoId")
+            unlikeCopies(videoId, targetSong, status)
+        }
+        if (heart != null) {
+            LikeState.set(videoId, status)
+            com.music.bitchord.data.library.LikeBook.link(heart, videoId)
+            setLike(heart, status, previous, itself = true)
+            return
         }
         // BitChord Audio: a song that isn't YouTube's (your pCloud file, a
         // JioSaavn copy) is liked on YouTube when it's there — so Liked Music
@@ -1263,17 +1212,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!local.isYouTubeId(videoId)) {
             setLikeOfOwn(videoId, status, previous)
             return
-        }
-        // BitChord Audio: another upload of a liked song — the heart is the liked one's.
-        // Never redirect an un-like away from a song that is itself in Liked Music: otherwise
-        // un-liking it un-likes the linked track while leaving this one liked on YouTube Music.
-        if (status == LikeStatus.LIKE || !wasInLikedCache) {
-            local.youTubeOf(videoId)?.takeIf { it != videoId }?.let { liked ->
-                LikeState.set(videoId, status)
-                com.music.bitchord.data.library.LikeBook.link(liked, videoId)
-                setLike(liked, status, previous)
-                return
-            }
         }
         if (!requireSignIn()) return
         if (previous == status) return
@@ -1304,6 +1242,39 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (!com.music.bitchord.data.library.LikeBook.leads || status == LikeStatus.DISLIKE) LikeState.set(videoId, previous)
                 },
             )
+        }
+    }
+
+    /**
+     * BitChord Audio: an un-like takes the song out everywhere it is liked, and it stays out (see
+     * [LikedMusicCache.alive]): taken out of only the copy playing, the others brought it back.
+     * Its copies are your files and likes here of it, its twins in Liked Music ([likedTwinsOf]:
+     * the video a song stands in for), and every id the song links give the recording — never a
+     * cover, another version, or a YouTube song only tied to it by a link kept here.
+     */
+    private fun unlikeCopies(videoId: String, song: Song?, status: LikeStatus) {
+        val local = com.music.bitchord.data.LocalLikes
+        val book = com.music.bitchord.data.library.LikeBook
+        val linked = runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, song) }.getOrDefault(emptySet())
+            .filterNot(com.music.bitchord.data.library.LibraryLinks::isReference)
+        val told = local.sameAs(videoId).filterTo(LinkedHashSet()) { !local.isYouTubeId(it) && !com.music.bitchord.data.library.LibraryLinks.isReference(it) }
+        told += likedTwinsOf(videoId)
+        val copies = told + linked - videoId
+        com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId" + if (copies.isEmpty()) "" else " and its copies: ${copies.joinToString()}")
+        val onYouTube = copies.filter { local.isYouTubeId(it) && it in LikedMusicCache.likedIds.value }
+        LikedMusicCache.markUnliked(copies + videoId)
+        for (id in copies) {
+            // The recording's own ids go with the tap itself.
+            if (id !in linked) book.tap(id, null, false)
+            local.liked.value[id]?.let { local.setLocal(it, false) }
+            LikeState.set(id, status)
+            dropFromLikedLists(id)
+        }
+        if (onYouTube.isNotEmpty()) viewModelScope.launch {
+            for (id in onYouTube) {
+                YtMusicRepository.rate(id, LikeStatus.INDIFFERENT)
+                kotlinx.coroutines.delay(4_000)
+            }
         }
     }
 
@@ -1390,12 +1361,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun setLikeOfOwn(id: String, status: LikeStatus, shown: LikeStatus? = null) {
         val local = com.music.bitchord.data.LocalLikes
-        local.youTubeOf(id)?.let { yt ->
-            LikeState.set(id, status)
-            com.music.bitchord.data.library.LikeBook.link(yt, id)
-            setLike(yt, status, shown)
-            return
-        }
         // Liked here (YouTube hasn't it): un-liked here, and gone from Liked Music.
         if (status != LikeStatus.LIKE && id in local.liked.value) {
             LikeState.set(id, status)
@@ -1410,7 +1375,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (yt != null) {
                 local.link(song, yt)
                 com.music.bitchord.data.library.LikeBook.link(yt.videoId, id)
-                setLike(yt.videoId, status, shown)
+                setLike(yt.videoId, status, shown, itself = true)
             } else {
                 local.setLocal(song, status == LikeStatus.LIKE)
                 if (status != LikeStatus.LIKE) dropFromLikedLists(id)
@@ -1462,8 +1427,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     private suspend fun swapLikeForSong(video: Song): Song? {
         if (!com.music.bitchord.data.LocalLikes.isYouTubeId(video.videoId)) return null
+        // YouTube's own pairing; else its song by the name the video has (corrected by you or not).
         val song = runCatching { YtMusicRepository.resolveAudio(video.copy(isVideo = true)) }.getOrNull()
             ?.takeIf { it.videoId != video.videoId && !it.isVideo }
+            ?: runCatching {
+                com.music.bitchord.data.LocalLikes.findOnYouTube((com.music.bitchord.data.edits.MetadataEdits.applied(video) ?: video).copy(isVideo = true))
+            }.getOrNull()
             ?: return null
         return swapLike(video, song)
     }
@@ -1496,7 +1465,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             LikedMusicCache.load(profile)?.songs?.let { list ->
                 val at = list.indexOfFirst { it.videoId == video.videoId }
                 // The next few likes after it: when one is un-liked later, the next one still holds the place.
-                if (at >= 0) LikedMusicCache.place(song.videoId, list.drop(at + 1).filter { it.videoId != song.videoId }.take(8).joinToString(",") { it.videoId }.ifEmpty { null })
+                if (at >= 0) LikedMusicCache.place(song.videoId, com.music.bitchord.data.LikePlaces.above(list, at + 1, song.videoId))
                 LikedMusicCache.save(profile, swapIn(list))
             }
         }
@@ -1527,7 +1496,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // 1. YouTube Music's song: its own pairing, then a search by the (corrected) name.
             if (_signedIn.value && com.music.bitchord.data.LocalLikes.isYouTubeId(video.videoId)) {
                 val song = runCatching { swapLikeForSong(video) }.getOrNull()
-                    ?: runCatching { findSongVersion(shown)?.let { swapLike(video, it) } }.getOrNull()
                 if (song != null) {
                     com.music.bitchord.data.SongVersions.remember(video, "song:" + song.videoId, song.videoId)
                     say(app.getString(R.string.convert_song_done_yt, song.title, song.albumName ?: song.artist))
@@ -1551,18 +1519,6 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // 3. Another source's copy: the version picker, searched with the corrected name.
             say(app.getString(R.string.convert_song_none))
             com.music.bitchord.ui.components.LikeVersionPicker.open(shown)
-        }
-    }
-
-    /** The song on YouTube Music for [s] (title in any script, artist, not karaoke). */
-    private suspend fun findSongVersion(s: Song): Song? {
-        val found = YtMusicRepository.search("${s.title} ${s.artist}", com.music.bitchord.data.model.SearchFilter.SONGS).getOrNull().orEmpty()
-            .mapNotNull { (it as? com.music.bitchord.data.model.SearchResult.Track)?.song ?: (it as? com.music.bitchord.data.model.SearchResult.TopTrack)?.song }
-            .filter { !it.isVideo }
-        return found.firstOrNull { c ->
-            com.music.bitchord.data.sources.OwnFileMatcher.allKeys(c.title).any { it in com.music.bitchord.data.sources.OwnFileMatcher.allKeys(s.title) } &&
-                s.artist.split(",", "&", "·").any { a -> com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(a.trim(), c.artist) } &&
-                !Regex("(?i)karaoke|カラオケ|off vocal|instrumental").containsMatchIn(c.title + " " + c.albumName.orEmpty())
         }
     }
 
@@ -1651,7 +1607,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** The heart: liked becomes neutral, anything else becomes liked. */
     fun toggleLike(videoId: String) {
-        val previous = likeStatusOf(videoId)
+        // BitChord Audio: as the star shows it ([com.music.bitchord.data.LikeLookup] also knows the
+        // links looked up per song): a full star is always un-liked by the tap, never liked again.
+        val previous = likeStatuses.value[videoId]
+            ?: runCatching { com.music.bitchord.data.LikeLookup.status(videoId) }.getOrNull()
+            ?: LikeStatus.INDIFFERENT
         setLike(
             videoId,
             if (previous == LikeStatus.LIKE) LikeStatus.INDIFFERENT else LikeStatus.LIKE,
@@ -2575,7 +2535,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     val liked = runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull() ?: continue
                     if (liked.videoId != song.videoId) batch[song.videoId] = liked.videoId
                 }
-                if (batch.isNotEmpty()) com.music.bitchord.data.LocalLikes.aliasAll(batch)
+                if (batch.isNotEmpty()) com.music.bitchord.data.LocalLikes.aliasFound(batch)
             }
         }
         // BitChord Audio: an album or playlist page's songs that are a liked song — the same
@@ -2597,7 +2557,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     if (liked.videoId != song.videoId) batch[song.videoId] = liked.videoId
                 }
                 if (batch.isNotEmpty()) {
-                    com.music.bitchord.data.LocalLikes.aliasAll(batch)
+                    com.music.bitchord.data.LocalLikes.aliasFound(batch)
                     com.music.bitchord.data.TrackLog.d("BitChord", "hearts: ${batch.size} song(s) of '${page.title}' are liked songs from another release")
                 }
             }
@@ -5758,6 +5718,3 @@ private fun sameTrack(a: Song, b: Song): Boolean {
         val wb = words(b.title) + com.music.bitchord.data.sources.OwnFileMatcher.allKeys(b.title)
         return wa.any { it in wb }
     }
-
-/** BitChord Audio: a BITCHORD_ID (the recording's own reference in song-links), not a song's id. */
-private val UUID_LIKE = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")

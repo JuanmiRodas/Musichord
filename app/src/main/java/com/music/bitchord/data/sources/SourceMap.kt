@@ -195,6 +195,10 @@ object SourceMap {
     private val counterparts = ConcurrentHashMap<String, String>()
     private val noCounterpart: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
+    /** What [noCounterpart] was worked out against. */
+    private class NoneAsOf(val liked: List<Song>, val links: Int, val notSame: Int)
+    @Volatile private var noneAsOf: NoneAsOf? = null
+
     @Volatile
     private var likedIndex: Pair<List<Song>, Map<String, List<Song>>>? = null
 
@@ -207,8 +211,14 @@ object SourceMap {
      * acoustic version is a song of its own, with its own heart.
      */
     fun likedSongFor(file: Song): Song? {
+        // BitChord Audio: "not liked" holds only while your likes and the links stay as they are:
+        // kept for the whole run, a song liked later (or looked at while the list was loading)
+        // went on showing an empty star on its other copies.
+        val liked = LikedMusicCache.likedSongs.value
+        val asOf = NoneAsOf(liked, com.music.bitchord.data.library.LibraryLinks.version.value, NotSame.version.value)
+        noneAsOf.let { if (it == null || it.liked !== asOf.liked || it.links != asOf.links || it.notSame != asOf.notSame) { noCounterpart.clear(); noneAsOf = asOf } }
         if (file.videoId in noCounterpart) return null
-        return likedSongFor(file, strict = true).also { if (it == null) noCounterpart += file.videoId }
+        return likedSongFor(file, strict = true).also { if (it == null && liked.isNotEmpty()) noCounterpart += file.videoId }
     }
 
     /**
@@ -218,7 +228,9 @@ object SourceMap {
      */
     fun likedSongInQueue(file: Song): Song? = likedSongFor(file, strict = true) ?: likedSongFor(file, strict = false)
 
-    private fun likedSongFor(file: Song, strict: Boolean): Song? {
+    private fun likedSongFor(asked: Song, strict: Boolean): Song? {
+        // BitChord Audio: a file weighed by its own album and length, not those of the list it is in.
+        val file = RecordingIdentity.of(asked).copy(title = asked.title, artist = asked.artist)
         val liked = LikedMusicCache.load(LikedMusicCache.lastProfile)?.songs.orEmpty()
         if (liked.isEmpty()) return null
         // BitChord Audio: the song links say which recording this is, and which liked song.
@@ -237,7 +249,7 @@ object SourceMap {
                 )
             }
         val found = byMap ?: run {
-            val index = likedIndex?.takeIf { it.first.size == liked.size && it.first.firstOrNull()?.videoId == liked.firstOrNull()?.videoId }?.second ?: buildIndex(liked)
+            val index = likedIndex?.takeIf { it.first === liked }?.second ?: buildIndex(liked)
             val keys = OwnFileMatcher.titleKeys(file.title) + runCatching { OwnFileMatcher.soundKeys(file.title) }.getOrDefault(emptySet())
             val seconds = seconds(file.durationText)
             keys.flatMap { index[it].orEmpty() }.distinct()
@@ -259,7 +271,9 @@ object SourceMap {
                 }
                 .minByOrNull { s -> kotlin.math.abs((seconds(s.durationText) ?: 0) - (seconds ?: 0)) }
         }
-        if (found != null) counterparts[file.videoId] = found.videoId
+        // Only a strict match is kept: one found for a Liked Music queue (whatever its length) is no
+        // answer for an album page.
+        if (found != null && strict) counterparts[file.videoId] = found.videoId
         return found
     }
 

@@ -226,7 +226,16 @@ object LikedMusicCache {
     /** When [id] was last liked in the app, 0 when not known; and every un-like with its time (for [com.music.bitchord.data.library.LikeBook]). */
     fun likedTime(id: String): Long = likedAt?.getLong(id, 0L) ?: 0L
     fun unlikes(): Map<String, Long> = unliked?.all.orEmpty().mapNotNull { (k, v) -> (v as? Long)?.let { k to it } }.toMap()
-    fun titleOf(id: String): String? = _likedSongs.value.firstOrNull { it.videoId == id }?.title
+    fun titleOf(id: String): String? = songOf(id)?.title
+
+    /** BitChord Audio: the song [id] is in Liked Music, and all of them by id: worked out once per version of the list. */
+    fun songOf(id: String): Song? = byId()[id]
+    internal fun byId(): Map<String, Song> {
+        val list = _likedSongs.value
+        indexed?.takeIf { it.first === list }?.let { return it.second }
+        return list.associateBy { it.videoId }.also { indexed = list to it }
+    }
+    @Volatile private var indexed: Pair<List<Song>, Map<String, Song>>? = null
 
     private val unlikedAgain = java.util.Collections.synchronizedSet(HashSet<String>())
     private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
@@ -318,10 +327,10 @@ object LikedMusicCache {
     /**
      * BitChord Audio: a song liked in place of its music video — YouTube files
      * the new like at the top; here it stays where the video was, just before
-     * [before] (the like that followed the video).
+     * the likes that followed the video ([place], see [LikePlaces]).
      */
-    fun place(songId: String, before: String?) {
-        placements?.edit()?.putString(songId, before ?: "")?.apply()
+    fun place(songId: String, place: String?) {
+        placements?.edit()?.putString(songId, place ?: "")?.apply()
     }
 
     /** [songs] with each placed song moved back to where its video was. */
@@ -331,8 +340,8 @@ object LikedMusicCache {
         // still liked holds the place — an older one naming only one is kept as it was.
         val present = songs.mapTo(HashSet()) { it.videoId }
         val wanted = all.mapNotNull { (k, v) ->
-            (v as? String)?.split(',')?.map { it.trim() }?.filter { it.isNotEmpty() && it != k }
-                ?.let { ids -> (ids.firstOrNull { it in present } ?: ids.firstOrNull())?.let { k to it } }
+            val place = v as? String
+            (LikePlaces.holder(place, present - k) ?: LikePlaces.named(place).firstOrNull { it != k })?.let { k to it }
         }.toMap()
         if (wanted.isEmpty()) return songs
         val moving = songs.filter { it.videoId in wanted }
@@ -465,18 +474,37 @@ object LikedMusicCache {
      * after it is kept as it was.
      */
     fun merge(fresh0: List<Song>, saved: List<Song>): List<Song>? {
-        LikeBook.youtubeListed(fresh0, whole = false)
         val fresh = alive(fresh0)
-        if (fresh.isEmpty()) return null
+        if (fresh.isEmpty()) { LikeBook.youtubeListed(fresh0, whole = false); return null }
         val savedIndex = HashMap<String, Int>(saved.size * 2)
         saved.forEachIndexed { i, s -> savedIndex.putIfAbsent(s.videoId, i) }
         // A song re-liked since sits on the fresh page but deep in the saved list; anchoring on
         // it would drop everything above it. Only an anchor near the top is believed.
         val reach = fresh.size + 50
-        val anchor = fresh.asReversed().firstNotNullOfOrNull { savedIndex[it.videoId]?.takeIf { i -> i < reach } } ?: return null
+        val anchor = fresh.asReversed().firstNotNullOfOrNull { savedIndex[it.videoId]?.takeIf { i -> i < reach } }
         val inFresh = fresh.mapTo(HashSet()) { it.videoId }
+        // BitChord Audio: saved above that song and not on the page: un-liked on YouTube, unless
+        // it hasn't listed them yet, which the book knows. Seen now, not on the nightly read.
+        LikeBook.youtubeListed(fresh0, whole = false, missing = if (anchor == null) emptySet() else goneFrom(saved.take(anchor), inFresh))
+        if (anchor == null) return null
         val merged = (fresh + starred(saved.drop(anchor + 1)).filterNot { it.videoId in inFresh }).distinctBy { it.videoId }
         return placed(withHeld(merged, saved.take(anchor + 1)))
+    }
+
+    /** [above]'s songs that aren't in [fresh]; one placed by hand says nothing, its row isn't where YouTube has it. */
+    private fun goneFrom(above: List<Song>, fresh: Set<String>): Set<String> {
+        val byHand = placements?.all.orEmpty()
+        return above.mapNotNullTo(LinkedHashSet()) { s -> s.videoId.takeIf { it !in fresh && it !in byHand } }
+    }
+
+    /**
+     * BitChord Audio: YouTube's newest likes read again and merged into the saved list.
+     * @return what YouTube lists, or null when it didn't answer.
+     */
+    suspend fun refreshNewest(profile: String? = lastProfile): List<Song>? {
+        val fresh = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull()?.songs ?: return null
+        merge(fresh, load(profile)?.songs.orEmpty())?.let { save(profile, it) }
+        return fresh
     }
 
     /**

@@ -34,15 +34,14 @@ object LikeLookup {
     private fun statusOf(videoId: String, song: Song?): LikeStatus? {
         val overrides = LikeState.overrides.value
         overrides[videoId]?.let { return it }
-        if (LocalLikes.liked.value.containsKey(videoId)) return LikeStatus.LIKE
-        if (videoId in LikedMusicCache.likedIds.value) return LikeStatus.LIKE
-        LocalLikes.youTubeOf(videoId, song)?.let { yt ->
-            overrides[yt]?.let { return it }
-            if (yt in LikedMusicCache.likedIds.value) return LikeStatus.LIKE
-            // BitChord Audio: linked to a song liked only here (not on YouTube).
-            if (LocalLikes.liked.value.containsKey(yt)) return LikeStatus.LIKE
+        if (LocalLikes.hasLike(videoId)) return LikeStatus.LIKE
+        // The same songs, in the same order, a tap on the star acts on.
+        var tapped: LikeStatus? = null
+        for (heart in LocalLikes.heartsOf(videoId, song)) {
+            if (LocalLikes.hasLike(heart)) return LikeStatus.LIKE
+            tapped = tapped ?: overrides[heart]
         }
-        return null
+        return tapped
     }
 
     fun isLiked(videoId: String): Boolean = status(videoId) == LikeStatus.LIKE

@@ -35,7 +35,12 @@ object AlbumVersionContext {
         val baseTitleKeys: Set<String>,
         val durationSec: Int?,
         val kinds: Set<String>,
-    )
+    ) {
+        /** The version the title itself names ("~tri.Version~", "(2009 ver.)"), or "". */
+        val named: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
+            OwnFileMatcher.versionLabel(title).orEmpty() + OwnFileMatcher.kindsOf(title, null).sorted().joinToString("")
+        }
+    }
 
     internal data class ArtistAlbumProfile(
         val alternateAlbums: Set<String>,
@@ -90,6 +95,13 @@ object AlbumVersionContext {
         a.kinds != b.kinds ||
             (a.durationSec != null && b.durationSec != null && abs(a.durationSec - b.durationSec) > DIVERGENT_DRIFT_SEC)
 
+    /**
+     * BitChord Audio: divergent with nothing in the titles to say so, which is what makes an album
+     * suspect. A compilation of songs that each say they are another version hides nothing: the
+     * titles keep them apart, and its songs are the ones their singles and albums have.
+     */
+    private fun isUntoldDivergent(a: TrackInfo, b: TrackInfo): Boolean = isDivergent(a, b) && a.named == b.named
+
     private fun isSame(a: TrackInfo, b: TrackInfo): Boolean =
         a.kinds == b.kinds &&
             a.durationSec != null && b.durationSec != null &&
@@ -119,6 +131,7 @@ object AlbumVersionContext {
 
                 var pairSame = 0
                 var pairDiff = 0
+                var untold = false
                 for (tA in aTracks) {
                     val candidates = bTracks.filter { sharesKey(tA, it) }
                     if (candidates.isEmpty()) continue
@@ -133,11 +146,14 @@ object AlbumVersionContext {
                             },
                     ) ?: continue
                     when {
-                        isDivergent(tA, best) -> pairDiff++
+                        isDivergent(tA, best) -> {
+                            pairDiff++
+                            if (isUntoldDivergent(tA, best)) untold = true
+                        }
                         isSame(tA, best) -> pairSame++
                     }
                 }
-                if (pairDiff >= 2 && pairDiff * 100 >= (pairDiff + pairSame) * 40) {
+                if (untold && pairDiff >= 2 && pairDiff * 100 >= (pairDiff + pairSame) * 40) {
                     incompatiblePairs += pairKey(aKey, bKey)
                 }
             }
@@ -154,6 +170,7 @@ object AlbumVersionContext {
 
             var sameCount = 0
             var diffCount = 0
+            var untold = false
             val divergentOtherAlbums = LinkedHashSet<String>()
 
             for (tA in aTracks) {
@@ -169,13 +186,14 @@ object AlbumVersionContext {
                     val divOthers = others.filter { isDivergent(tA, it) }
                     if (divOthers.isNotEmpty()) {
                         diffCount++
+                        if (divOthers.any { isUntoldDivergent(tA, it) }) untold = true
                         divOthers.forEach { divergentOtherAlbums += it.albumKey }
                     }
                 }
             }
 
             val overlap = sameCount + diffCount
-            if (diffCount >= 2 &&
+            if (untold && diffCount >= 2 &&
                 overlap > 0 && diffCount * 100 >= overlap * 50 &&
                 (divergentOtherAlbums.size >= 2 || explicitVersionTracks >= 2)
             ) {

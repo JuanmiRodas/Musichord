@@ -156,26 +156,9 @@ object Releases {
             ?: com.music.bitchord.data.LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == videoId }
             ?: com.music.bitchord.data.LocalLikes.seenSong(videoId)
             ?: return false
-        if (LibraryLinks.isOtherArtist(info.artist, song.artist)) return true
-        if (info.title.isNotBlank() && song.title.isNotBlank()) {
-            val infoKinds = com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(info.title, null)
-            val songKinds = com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(song.title, song.albumName)
-            if (infoKinds != songKinds) return true
-        }
         val rec = info.file?.let(LibraryLinks::fileIdOf)?.let(LibraryLinks::recFor)
-        if (com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(
-                info.artist.ifBlank { song.artist },
-                rec?.album,
-                song.albumName,
-            )
-        ) return true
-        val recSec = rec?.seconds
-        val songSec = secondsOf(song.durationText)
-        val isVideo = song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)
-        if (!isVideo && recSec != null && recSec > 0 && songSec != null && kotlin.math.abs(recSec - songSec) > 4.5) {
-            return true
-        }
-        return false
+        val own = com.music.bitchord.data.sources.RecordingIdentity.of(song)
+        return com.music.bitchord.data.sources.RecordingIdentity.conflicts(info.title, info.artist, rec?.album, rec?.seconds, own)
     }
 
     /** Biblioteca's file id of the recording [videoId] is, when the Mac mapped it. */
@@ -193,13 +176,16 @@ object Releases {
         val info = cached(videoId) ?: return null
         if (otherRecording(info, videoId, song)) return null
         val liked = com.music.bitchord.data.LikedMusicCache.likedIds.value
-        val likedSongs = com.music.bitchord.data.LikedMusicCache.likedSongs.value.associateBy { it.videoId }
+        val likedSongs = com.music.bitchord.data.LikedMusicCache.byId()
         val songSec = song?.durationText?.let(::secondsOf)
         val isVideo = song != null && (song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song))
         return info.ytm.firstOrNull {
             if (it == videoId || it !in liked) return@firstOrNull false
             if (com.music.bitchord.data.sources.NotSame.blocked(videoId, it)) return@firstOrNull false
             if (otherRecording(info, it)) return@firstOrNull false
+            // BitChord Audio: the song links name both: they have to agree on what they are.
+            val its = likedSongs[it]
+            if (its != null && (song ?: com.music.bitchord.data.LocalLikes.known(videoId))?.let { s -> com.music.bitchord.data.sources.RecordingIdentity.otherNumber(s.title, its.title) } == true) return@firstOrNull false
             val otherSec = likedSongs[it]?.durationText?.let(::secondsOf)
             if (!isVideo && songSec != null && otherSec != null && kotlin.math.abs(songSec - otherSec) > 4) return@firstOrNull false
             true

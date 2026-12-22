@@ -6,13 +6,13 @@ import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.OwnFileMatcher
-import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.sources.TrackMatcher
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import org.json.JSONObject
 
 /**
@@ -40,8 +40,8 @@ object LocalLikes {
         prefs?.contains(GONE + id) == true || LikedMusicCache.wasUnliked(id)
 
     /** BitChord Audio: when the like of [id] here was made (0 when not known). */
-    fun likedTime(id: String): Long =
-        runCatching { prefs?.getString(LIKED + id, null)?.let { JSONObject(it).optLong("at", 0L) } }.getOrNull() ?: 0L
+    fun likedTime(id: String): Long = times[id] ?: 0L
+    private val times = java.util.concurrent.ConcurrentHashMap<String, Long>()
 
     /** BitChord Audio: every like taken away here, with its time. */
     fun unlikes(): Map<String, Long> = prefs?.all.orEmpty().mapNotNull { (k, v) ->
@@ -75,9 +75,13 @@ object LocalLikes {
             when {
                 k.startsWith(LINK) && v is String -> links[k.removePrefix(LINK)] = v
                 k.startsWith(LIKED) && v is String -> songFrom(v)?.let {
-                    liked[k.removePrefix(LIKED)] = it
-                    runCatching { JSONObject(v).optString("anchor").takeIf(String::isNotEmpty) }.getOrNull()
-                        ?.let { a -> anchors[k.removePrefix(LIKED)] = a }
+                    val id = k.removePrefix(LIKED)
+                    liked[id] = it
+                    runCatching {
+                        val o = JSONObject(v)
+                        o.optString("anchor").takeIf(String::isNotEmpty)?.let { a -> places[id] = a }
+                        times[id] = o.optLong("at", 0L)
+                    }
                 }
             }
         }
@@ -85,9 +89,14 @@ object LocalLikes {
         _liked.value = liked
     }
 
-    fun isYouTubeId(id: String): Boolean =
-        !WebDavConfig.isWebDavId(id) && SourceRegistry.parseTrackKey(id) == null &&
-            !id.startsWith("content://") && !id.startsWith("file://")
+    /**
+     * BitChord Audio: whether [id] is a song or video of YouTube's: eleven characters, always.
+     * Whatever is none of the other kinds used to count, so the Mac's references ("bc-…") were
+     * sent to YouTube as songs, refused, and held up the likes behind them.
+     */
+    fun isYouTubeId(id: String): Boolean = YOUTUBE_ID.matches(id)
+
+    private val YOUTUBE_ID = Regex("[A-Za-z0-9_-]{11}")
 
     /** [replacement] played in [original]'s place: a heart on it is a heart on [original]. */
     fun link(replacement: Song, original: Song) {
@@ -100,36 +109,25 @@ object LocalLikes {
         CloudBackup.soon(PREFS)
     }
 
+    /** The song [id] is, from whatever here knows it: played, liked, your file, or the Mac's song links. */
+    internal fun known(id: String): Song? = seen[id] ?: _liked.value[id]
+        ?: LikedMusicCache.songOf(id)
+        ?: WebDavRepository.song(id)
+        ?: runCatching { com.music.bitchord.data.library.LibraryLinks.songFor(id) }.getOrNull()?.copy(videoId = id)
+
     /** Whether [id] and [targetId] can share a heart given whatever metadata is known for both. */
     private fun compatibleLink(id: String, targetId: String, song: Song?): Boolean {
         if (com.music.bitchord.data.sources.NotSame.blocked(id, targetId)) return false
-        val a = song ?: seen[id] ?: _liked.value[id] ?: WebDavRepository.song(id) ?: return true
-        val b = seen[targetId] ?: _liked.value[targetId]
-            ?: LikedMusicCache.likedSongs.value.firstOrNull { it.videoId == targetId }
-            ?: WebDavRepository.song(targetId)
-            ?: return true
-        if (a.artist.isNotBlank() && b.artist.isNotBlank() &&
-            !OwnFileMatcher.sameArtist(a.artist, b.artist) &&
-            !com.music.bitchord.data.sources.ArtistLinks.linked(a.artist, b.artist)
-        ) return false
-        if (a.title.isNotBlank() && b.title.isNotBlank()) {
-            val bothAlbums = !a.albumName.isNullOrBlank() && !b.albumName.isNullOrBlank()
-            val ka = OwnFileMatcher.kindsOf(a.title, a.albumName.takeIf { bothAlbums })
-            val kb = OwnFileMatcher.kindsOf(b.title, b.albumName.takeIf { bothAlbums })
-            if (ka != kb) return false
-        }
-        if (com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(
-                a.artist.ifBlank { b.artist },
-                a.albumName,
-                b.albumName,
-            )
-        ) return false
-        val isVideo = a.isVideo || b.isVideo ||
-            SongVersions.looksLikeVideo(a) || SongVersions.looksLikeVideo(b)
-        val sa = seconds(a)
-        val sb = seconds(b)
-        if (!isVideo && sa != null && sb != null && kotlin.math.abs(sa - sb) > 4) return false
-        return true
+        val a = song ?: known(id) ?: return true
+        val b = known(targetId) ?: return true
+        // BitChord Audio: each as its own file says it is, not as the list it is shown in does.
+        val mine = com.music.bitchord.data.sources.RecordingIdentity.of(a)
+        val liked = com.music.bitchord.data.sources.RecordingIdentity.of(b)
+        return !com.music.bitchord.data.sources.RecordingIdentity.conflicts(
+            liked.title, liked.artist, liked.albumName, seconds(liked)?.toDouble(), mine,
+            video = liked.isVideo || SongVersions.looksLikeVideo(liked),
+            loneAlbum = false,
+        )
     }
 
     /**
@@ -143,6 +141,35 @@ object LocalLikes {
                 ?.takeIf { compatibleLink(id, it, song) }
             ?: runCatching { com.music.bitchord.data.library.Releases.likedCopyOf(id, song) }.getOrNull()
                 ?.takeIf { compatibleLink(id, it, song) }
+
+    /**
+     * BitChord Audio: the songs whose heart [id] may share, nearest first — the YouTube song it is
+     * tied to, then the liked release of that one. The star shows the first of them that has a
+     * like, and a tap acts on that same one ([heartOf]): asked in two different ways, a song with
+     * an empty star was found liked under another name when tapped, and its like went nowhere.
+     */
+    fun heartsOf(id: String, song: Song? = null): Sequence<String> = sequence {
+        val been = hashSetOf(id)
+        var at = id
+        while (been.size <= 3) {
+            val next = youTubeOf(at, song.takeIf { at == id })?.takeIf(been::add) ?: break
+            if (at != id && !compatibleLink(id, next, song)) break
+            yield(next)
+            at = next
+        }
+    }
+
+    /** Whether [id] itself is liked: tapped, in Liked Music, or only here. */
+    fun hasLike(id: String): Boolean = when (LikeState.overrides.value[id]) {
+        null -> id in LikedMusicCache.likedIds.value || id in _liked.value
+        else -> LikeState.overrides.value[id] == com.music.bitchord.data.model.LikeStatus.LIKE
+    }
+
+    /** The song a tap on [id]'s star likes or un-likes: the liked one it shares a heart with, else its YouTube song. */
+    fun heartOf(id: String, song: Song? = null): String? {
+        val hearts = heartsOf(id, song).toList()
+        return hearts.firstOrNull(::hasLike) ?: hearts.firstOrNull()
+    }
 
     /** BitChord Audio: every id known to be the same song as [id] (your file, other uploads, the liked one). */
     fun sameAs(id: String): Set<String> {
@@ -172,7 +199,17 @@ object LocalLikes {
     fun alias(id: String, likedId: String) {
         if (id == likedId || _links.value[id] == likedId) return
         if (com.music.bitchord.data.sources.NotSame.blocked(id, likedId)) return
-        _links.value = _links.value + (id to likedId)
+        _links.update { it + (id to likedId) }
+    }
+
+    /**
+     * BitChord Audio: many [alias]es at once, found for the songs of a page or a search. Added to
+     * the library's ([aliasAll]), never in their place: put in through it, each page opened threw
+     * away the shared hearts of the whole library and of every page before it.
+     */
+    fun aliasFound(pairs: Map<String, String>) {
+        val valid = pairs.filter { (k, v) -> k != v && !com.music.bitchord.data.sources.NotSame.blocked(k, v) }
+        if (valid.isNotEmpty()) _links.update { it + valid }
     }
 
     /**
@@ -182,12 +219,12 @@ object LocalLikes {
      */
     fun aliasAll(pairs: Map<String, String>) {
         val stored = prefs?.all?.keys?.filter { it.startsWith(LINK) }?.mapTo(HashSet()) { it.removePrefix(LINK) }.orEmpty()
-        val keep = _links.value.filter { (k, v) ->
-            (k in stored || k !in fromLibrary) && !com.music.bitchord.data.sources.NotSame.blocked(k, v)
-        }
         val valid = pairs.filter { (k, v) -> k != v && !com.music.bitchord.data.sources.NotSame.blocked(k, v) }
+        val before = fromLibrary
         fromLibrary = valid.keys
-        _links.value = keep + valid
+        _links.update { now ->
+            now.filter { (k, v) -> (k in stored || k !in before) && !com.music.bitchord.data.sources.NotSame.blocked(k, v) } + valid
+        }
     }
 
     /** The ids [aliasAll] put in, so a new set replaces them rather than piling up. */
@@ -204,20 +241,31 @@ object LocalLikes {
             TrackLog.d("BitChord", "likes: '${old.title}' not moved to $why — that copy was un-liked")
             return false
         }
-        val at = likedTime(oldId)
-        val anchor = anchors[oldId]
-        val kept = now.copy(thumbnailUrl = now.thumbnailUrl ?: old.thumbnailUrl, durationText = now.durationText ?: old.durationText)
-        anchors.remove(oldId)
-        anchor?.let { anchors[kept.videoId] = it }
-        _liked.value = _liked.value - oldId + (kept.videoId to kept)
-        prefs?.edit()
-            ?.remove(LIKED + oldId)
-            ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
-            ?.apply()
-        com.music.bitchord.data.library.LikeBook.move(oldId, kept)
+        val kept = carry(old, now)
         TrackLog.d("BitChord", "likes: '${old.title}' — the like moves to $why (${runCatching { java.net.URLDecoder.decode(kept.videoId.substringAfterLast('/'), "UTF-8") }.getOrDefault(kept.videoId)})")
         CloudBackup.soon(PREFS)
         return true
+    }
+
+    /** The like of [old] held by [now] from here on: its date and its place kept, with the cover or length [now] lacks. */
+    private fun carry(old: Song, now: Song): Song {
+        val kept = now.copy(thumbnailUrl = now.thumbnailUrl ?: old.thumbnailUrl, durationText = now.durationText ?: old.durationText)
+        val at = likedTime(old.videoId)
+        val place = places.remove(old.videoId)
+        times.remove(old.videoId)
+        _liked.update { it - old.videoId }
+        prefs?.edit()?.remove(LIKED + old.videoId)?.apply()
+        keep(kept, place, at)
+        com.music.bitchord.data.library.LikeBook.move(old.videoId, kept)
+        return kept
+    }
+
+    /** [song]'s like here as given, written down. */
+    private fun keep(song: Song, place: String?, at: Long) {
+        place?.let { places[song.videoId] = it }
+        times[song.videoId] = at
+        _liked.update { it + (song.videoId to song) }
+        prefs?.edit()?.putString(LIKED + song.videoId, songJson(song, place, at))?.remove(GONE + song.videoId)?.apply()
     }
 
     /** A song seen playing, so a heart tapped on it knows its name. */
@@ -228,48 +276,21 @@ object LocalLikes {
     fun songFor(id: String): Song? =
         seen[id] ?: _liked.value[id] ?: WebDavRepository.song(id)
 
-    /**
-     * BitChord Audio: where in Liked Music each song liked here belongs — the
-     * YouTube song that was newest when it was liked. It is shown just above
-     * that one, so later likes go above it instead of under it forever.
-     */
-    private val anchors = java.util.concurrent.ConcurrentHashMap<String, String>()
+    /** BitChord Audio: where in Liked Music each song liked here belongs ([LikePlaces]). */
+    private val places = java.util.concurrent.ConcurrentHashMap<String, String>()
 
-    fun anchorOf(id: String): String? = anchors[id]
+    /** BitChord Audio: [mine] in their places among [list]. */
+    fun placeAmong(mine: List<Song>, list: List<Song>): List<Song> = LikePlaces.among(
+        mine, list,
+        placeOf = { places[it] },
+        likedAt = ::likedTime,
+        timeOf = { maxOf(LikedMusicCache.likedTime(it), com.music.bitchord.data.library.LikeBook.likedAt(it)) },
+        datedSince = com.music.bitchord.data.library.LikeBook.since,
+    )
 
-    /**
-     * BitChord Audio: [mine] placed among [list] — each above the song that
-     * was newest when it was liked; one with no such song left (or liked
-     * before this was kept) goes at the end, not over every newer like.
-     */
-    fun placeAmong(mine: List<Song>, list: List<Song>): List<Song> {
-        if (mine.isEmpty()) return list
-        val byAnchor = mine.groupBy { anchors[it.videoId] }
-        val ids = list.mapTo(HashSet()) { it.videoId }
-        val out = ArrayList<Song>(list.size + mine.size)
-        // Liked here before anything was on YouTube's list at all.
-        byAnchor[TOP]?.let(out::addAll)
-        for (song in list) {
-            byAnchor[song.videoId]?.let(out::addAll)
-            out += song
-        }
-        // BitChord Audio: a like whose anchor has left the list (the song above which it was
-        // liked was un-liked or replaced since) goes by when it was liked: above the first song
-        // liked before it, not at the very end of the list where nobody sees a new like.
-        val orphans = byAnchor.filterKeys { it != TOP && (it == null || it !in ids) }.values.flatten()
-        if (orphans.isEmpty()) return out
-        val dated = orphans.map { it to likedTime(it.videoId) }.sortedByDescending { it.second }
-        val known = out.map { s -> if (isYouTubeId(s.videoId)) LikedMusicCache.likedTime(s.videoId) else likedTime(s.videoId) }
-        val result = ArrayList<Song>(out.size + orphans.size)
-        var i = 0
-        for (k in out.indices) {
-            val t = known[k]
-            while (i < dated.size && dated[i].second > 0L && t in 1 until dated[i].second) result += dated[i++].first
-            result += out[k]
-        }
-        while (i < dated.size) result += dated[i++].first
-        return result
-    }
+    /** A like just made: above every other. */
+    private fun newest(id: String): String =
+        LikePlaces.above(LikedMusicCache.likedSongs.value, 0, id) ?: LikePlaces.TOP
 
     /** BitChord Audio: the song's cover now — your file's folder art when the like saved none. */
     fun withCover(song: Song): Song {
@@ -287,8 +308,6 @@ object LocalLikes {
             }.getOrNull()
         return if (!thumb.isNullOrBlank()) song.copy(thumbnailUrl = thumb) else song
     }
-
-    private const val TOP = "^"
 
     /** BitChord Audio: covers (and lengths) found for liked songs that had none: id → (cover, length). */
     private val found = java.util.concurrent.ConcurrentHashMap<String, Pair<String?, String?>>()
@@ -329,8 +348,7 @@ object LocalLikes {
                         if (!(url.contains("googleusercontent") || url.contains("ytimg") || url.contains("mzstatic"))) continue
                         p.edit().putString(FORMER_COVER + id, url).apply()
                         val cleared = s.copy(thumbnailUrl = null)
-                        _liked.value = _liked.value + (id to cleared)
-                        p.edit().putString(LIKED + id, songJson(cleared, anchors[id], likedTime(id))).apply()
+                        keep(cleared, places[id], likedTime(id))
                         redone++
                     }
                     p.edit().putBoolean("covers_v3", true).apply()
@@ -355,8 +373,7 @@ object LocalLikes {
                 if (!s.thumbnailUrl.isNullOrBlank()) {
                     val length = inLibrary(id)?.durationText ?: continue
                     val updated = s.copy(durationText = length)
-                    _liked.value = _liked.value + (id to updated)
-                    prefs?.edit()?.putString(LIKED + id, songJson(updated, anchors[id], likedTime(id)))?.apply()
+                    keep(updated, places[id], likedTime(id))
                     continue
                 }
                 val shown = withCover(s)
@@ -408,8 +425,7 @@ object LocalLikes {
                 if (cover == null && length == null) continue
                 found[id] = cover to length
                 val updated = s.copy(thumbnailUrl = s.thumbnailUrl ?: cover, durationText = s.durationText ?: length)
-                _liked.value = _liked.value + (id to updated)
-                prefs?.edit()?.putString(LIKED + id, songJson(updated, anchors[id], likedTime(id)))?.apply()
+                keep(updated, places[id], likedTime(id))
                 TrackLog.d("BitChord", "likes: a cover for '${s.title}' — ${cover?.take(60) ?: "none"}")
             }
             }
@@ -482,7 +498,10 @@ object LocalLikes {
             outer@ for (k in ka) {
                 val bucket = byKey[k] ?: continue
                 for (cand in bucket) {
-                    if (cand.videoId != s.videoId && cand.videoId !in gone && sameSong(s, cand)) {
+                    // BitChord Audio: a like is only taken away on a length that agrees (or the same album).
+                    if (cand.videoId != s.videoId && cand.videoId !in gone && sameSong(s, cand) &&
+                        ((seconds(s) != null && seconds(cand) != null) || OwnFileMatcher.sameAlbum(s.albumName, cand.albumName))
+                    ) {
                         twin = cand
                         break@outer
                     }
@@ -526,18 +545,8 @@ object LocalLikes {
             val match = pool.filter { dec(it.videoId) !in taken && !unlikedHere(it.videoId) && sameSong(old, it) }
                 .minByOrNull { if (dec(it.videoId).substringBeforeLast('/') == folder) 0 else 1 }
                 ?: continue
-            val at = likedTime(old.videoId)
-            val anchor = anchors[old.videoId]
-            val kept = match.copy(thumbnailUrl = match.thumbnailUrl ?: old.thumbnailUrl, durationText = match.durationText ?: old.durationText)
-            anchors.remove(old.videoId)
-            anchor?.let { anchors[kept.videoId] = it }
-            _liked.value = _liked.value - old.videoId + (kept.videoId to kept)
-            prefs?.edit()
-                ?.remove(LIKED + old.videoId)
-                ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
-                ?.apply()
+            val kept = carry(old, match)
             taken += dec(kept.videoId)
-            com.music.bitchord.data.library.LikeBook.move(old.videoId, kept)
             moved++
             TrackLog.d("BitChord", "likes: '${old.title}' moved in pCloud — the like follows it to ${dec(kept.videoId).substringAfterLast('/')}")
         }
@@ -580,18 +589,8 @@ object LocalLikes {
             val folder = dec(old.videoId).substringBeforeLast('/')
             val match = files.filter { dec(it.videoId) !in taken && !unlikedHere(it.videoId) && sameSong(old, it) }
                 .minByOrNull { if (dec(it.videoId).substringBeforeLast('/') == folder) 0 else 1 } ?: continue
-            val at = likedTime(old.videoId)
-            val anchor = anchors[old.videoId]
-            val kept = match.copy(thumbnailUrl = match.thumbnailUrl ?: old.thumbnailUrl, durationText = match.durationText ?: old.durationText)
-            anchors.remove(old.videoId)
-            anchor?.let { anchors[kept.videoId] = it }
-            _liked.value = _liked.value - old.videoId + (kept.videoId to kept)
-            prefs?.edit()
-                ?.remove(LIKED + old.videoId)
-                ?.putString(LIKED + kept.videoId, songJson(kept, anchor, at))
-                ?.apply()
+            val kept = carry(old, match)
             taken += dec(kept.videoId)
-            com.music.bitchord.data.library.LikeBook.move(old.videoId, kept)
             moved++
             TrackLog.d("BitChord", "likes: '${old.title}' renamed in pCloud — the like follows it to ${dec(kept.videoId).substringAfterLast('/')}")
         }
@@ -608,9 +607,7 @@ object LocalLikes {
         if (old.title == song0.title && old.artist == song0.artist) return
         // Only the names change: the cover, album and length it had stay.
         val song = old.copy(title = song0.title, artist = song0.artist, albumName = song0.albumName ?: old.albumName)
-        val anchor = anchors[song.videoId] ?: TOP
-        _liked.value = _liked.value + (song.videoId to song)
-        prefs?.edit()?.putString(LIKED + song.videoId, songJson(song, anchor, likedTime(song.videoId)))?.apply()
+        keep(song, places[song.videoId], likedTime(song.videoId))
         CloudBackup.soon(PREFS)
         TrackLog.d("BitChord", "likes: '${old.title}' · ${old.artist} shown as your file: '${song.title}' · ${song.artist}")
     }
@@ -677,10 +674,9 @@ object LocalLikes {
 
     /** BitChord Audio: as the one list of likes has it ([com.music.bitchord.data.library.LikeBook]); nobody else is told. */
     fun put(song: Song, at: Long) {
-        val anchor = LikedMusicCache.likedSongs.value.firstOrNull { it.videoId != song.videoId }?.videoId ?: TOP
-        anchors[song.videoId] = anchor
-        _liked.value = _liked.value + (song.videoId to song)
-        prefs?.edit()?.putString(LIKED + song.videoId, songJson(song, anchor, at))?.remove(GONE + song.videoId)?.apply()
+        // An old like put back goes by its date, not above every newer one.
+        val recent = at == 0L || at > System.currentTimeMillis() - 24 * 60 * 60_000L
+        keep(song, if (recent) newest(song.videoId) else null, at)
         CloudBackup.soon(PREFS)
     }
 
@@ -702,10 +698,7 @@ object LocalLikes {
                 TrackLog.d("BitChord", "likes: '${song.title}' is liked already ('${twin.title}'); not liked twice")
                 return
             }
-            val anchor = LikedMusicCache.likedSongs.value.firstOrNull { it.videoId != id }?.videoId ?: TOP
-            anchors[id] = anchor
-            _liked.value = _liked.value + (id to song)
-            prefs?.edit()?.putString(LIKED + id, songJson(song, anchor, System.currentTimeMillis()))?.remove(GONE + id)?.apply()
+            keep(song, newest(id), System.currentTimeMillis())
         } else {
             _liked.value = _liked.value - id
             // Marked, so pCloud's copy doesn't bring it back — with its time (BitChord Audio),
@@ -719,36 +712,58 @@ object LocalLikes {
         if (share && !com.music.bitchord.data.library.LikeBook.leads) com.music.bitchord.data.library.BitChordLikes.record(song, like)
     }
 
-    /** The YouTube song [song] is, by name, artist and length — or null. */
+    /**
+     * The YouTube song [song] is, or null: by its name, then its Japanese names; the same artist,
+     * kind of version and length. The one search for it, whoever asks: a like made here, the
+     * weekly look for the likes YouTube lacked ([LikeLinker]), and the song of a music video.
+     */
     suspend fun findOnYouTube(song: Song): Song? {
-        val seconds = song.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
-            ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
-        val results = YtMusicRepository.search("${song.title} ${song.artist}", SearchFilter.SONGS).getOrNull().orEmpty()
-            .mapNotNull {
-                when (it) {
-                    is SearchResult.Track -> it.song
-                    is SearchResult.TopTrack -> it.song
-                    else -> null
-                }
-            }
-            .filterNot { it.isVideo }
-            .filterNot { com.music.bitchord.data.sources.NotSame.blocked(song.videoId, it.videoId) }
-            .filter { r ->
-                val rSec = TrackMatcher.secondsOf(r.durationText)
-                OwnFileMatcher.kindsOf(song.title, song.albumName) == OwnFileMatcher.kindsOf(r.title, r.albumName) &&
-                    (seconds == null || rSec == null || kotlin.math.abs(seconds - rSec) <= 4)
-            }
-        val target = TrackMatcher.Target(title = song.title, artist = song.artist, album = song.albumName, durationSec = seconds)
-        val keys = OwnFileMatcher.titleKeys(song.title)
-        return (TrackMatcher.ranked(results, target).firstOrNull()
+        // A video's length is its own (an intro, a longer end): it says nothing of the song's.
+        val video = song.isVideo || SongVersions.looksLikeVideo(song)
+        val seconds = if (video) null else seconds(song)
+        val title = if (video) SongVersions.songTitle(song.title) else song.title
+        val artists = song.artist.split(',', '&', '·').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf(song.artist) }
+        val results = songsFor("$title ${song.artist}").filter { r ->
+            r.videoId != song.videoId && !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId) &&
+                OwnFileMatcher.kindsOf(title, song.albumName) == OwnFileMatcher.kindsOf(r.title, r.albumName) &&
+                !com.music.bitchord.data.sources.RecordingIdentity.otherNumber(title, r.title) &&
+                seconds(r).let { seconds == null || it == null || kotlin.math.abs(seconds - it) <= 4 }
+        }
+        // "Artist - Title": the artist's name alone is no title.
+        val keys = OwnFileMatcher.titleKeys(title).let { k -> if (video && k.size > 1) k - artists.map(OwnFileMatcher::key).toSet() else k }
+        // A video becomes a song only by its very name and artist, never by likeness.
+        val found = (if (video) null else TrackMatcher.ranked(results, TrackMatcher.Target(title = title, artist = song.artist, album = song.albumName, durationSec = seconds)).firstOrNull())
             ?: results.firstOrNull { r ->
-                OwnFileMatcher.titleKeys(r.title).any { it in keys } &&
-                    OwnFileMatcher.sameArtist(song.artist, r.artist)
-            }).also { found ->
-                if (found == null) TrackLog.d("BitChord", "likes: no YouTube match for '${song.title}' among " +
-                    results.take(4).joinToString { "'${it.title}' · ${it.artist} ${it.durationText}" })
+                OwnFileMatcher.titleKeys(r.title).any { it in keys } && artists.any { OwnFileMatcher.sameArtist(it, r.artist) }
             }
+            ?: findByJapaneseNames(song, title, seconds)
+        if (found == null) TrackLog.d("BitChord", "likes: no YouTube match for '${song.title}' among " +
+            results.take(4).joinToString { "'${it.title}' · ${it.artist} ${it.durationText}" })
+        return found
     }
+
+    private suspend fun findByJapaneseNames(song: Song, title: String, seconds: Int?): Song? {
+        val names = runCatching { com.music.bitchord.data.sources.JapaneseNames.of(song) }.getOrNull()?.takeUnless { it.isEmpty } ?: return null
+        fun keysOf(t: String) = OwnFileMatcher.titleKeys(t) + runCatching { OwnFileMatcher.soundKeys(t) }.getOrDefault(emptySet())
+        val keys = keysOf(title)
+        for (q in names.queries(song.artist).take(3)) {
+            songsFor(q).firstOrNull { r ->
+                val rSec = seconds(r)
+                r.videoId != song.videoId && !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId) &&
+                    keysOf(r.title).any { it in keys } &&
+                    (seconds == null || rSec == null || kotlin.math.abs(seconds - rSec) <= 3) &&
+                    OwnFileMatcher.sameRecording(title, song.albumName, seconds, r.title, r.albumName, rSec, lengthsChecked = true) &&
+                    (OwnFileMatcher.sameArtist(song.artist, r.artist) || names.artists.any { OwnFileMatcher.sameArtist(it, r.artist) })
+            }?.let { return it }
+            kotlinx.coroutines.delay(500)
+        }
+        return null
+    }
+
+    private suspend fun songsFor(query: String): List<Song> =
+        YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull().orEmpty()
+            .mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
+            .filterNot { it.isVideo }
 
     private fun songJson(s: Song, anchor: String? = null, at: Long? = null): String = JSONObject().apply {
         anchor?.let { put("anchor", it) }

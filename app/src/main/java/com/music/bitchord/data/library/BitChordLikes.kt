@@ -91,7 +91,7 @@ object BitChordLikes {
         // BitChord Audio: every id of the recording (song-links), so an un-like of one copy is
         // known for the copy the Mac liked too.
         val ids = (setOf(id) + runCatching { LibraryLinks.membersOf(id, song) }.getOrDefault(emptySet()))
-            .filterNot { Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}").matches(it) }
+            .filterNot(LibraryLinks::isReference)
         if (ids.size > 1) o.put("ids", org.json.JSONArray(ids.toList()))
         synchronized(this) {
             val before = p.getString(PENDING, "") ?: ""

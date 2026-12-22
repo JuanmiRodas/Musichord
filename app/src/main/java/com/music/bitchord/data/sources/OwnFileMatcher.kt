@@ -545,11 +545,26 @@ object OwnFileMatcher {
         val kb = kindsOf(titleB, albumB)
         if (ka != kb) return false
         if ("live" in ka && !sameAlbum(albumA, albumB)) return false
+        // BitChord Audio: "keep on" and "keep on ~tri.Version~" are two songs, whatever they last.
+        if ((versionLabel(titleA) == null) != (versionLabel(titleB) == null)) return false
         if (!artist.isNullOrBlank() && AlbumVersionContext.areIncompatibleAlbums(artist, albumA, albumB)) return false
         if (lengthsChecked) return true
         if (secondsA != null && secondsB != null) return abs(secondsA - secondsB) <= MAX_DRIFT_SEC
         return sameAlbum(albumA, albumB) || (albumA.isNullOrBlank() && albumB.isNullOrBlank())
     }
+
+    private val LABEL = Regex("""[~〜～]([^~〜～]+)[~〜～]?|\s[-–—](?=[^\s\-–—])([^\-–—]+)[-–—]?\s*$""")
+    private val LABEL_WORD = Regex("""\b(ver|version|versi[oó]n|mix|remix|arrange|edit|edition|edici[oó]n)\b|バージョン|ヴァージョン""")
+
+    /**
+     * BitChord Audio: the version a title names outside brackets, as a key: "keep on ~tri.Version~"
+     * and "keep on -tri. Version" → "triversion". Null when it names none, or only says it is the
+     * original or the album's. (Bracketed notes are [kindsOf]'s.)
+     */
+    internal fun versionLabel(title: String): String? = LABEL.findAll(title)
+        .map { Normalizer.normalize(it.groupValues[1].ifEmpty { it.groupValues[2] }, Normalizer.Form.NFKC).lowercase(Locale.ROOT) }
+        .firstOrNull { LABEL_WORD.containsMatchIn(it) && !ORIGINAL_OR_ALBUM_VER.containsMatchIn(it) }
+        ?.let(::key)?.takeIf { it.isNotEmpty() }
 
     /** The bracketed notes of [title], as written (lower-cased). */
     private fun versionNotesRaw(title: String): String =

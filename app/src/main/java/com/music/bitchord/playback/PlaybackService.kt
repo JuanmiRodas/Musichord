@@ -4419,8 +4419,11 @@ class PlaybackService : MediaLibraryService() {
         LikeState.set(videoId, target)
         com.music.bitchord.data.library.LikeBook.tap(videoId, com.music.bitchord.data.LocalLikes.songFor(videoId), target == LikeStatus.LIKE)
         refreshCustomLayouts()
+        // BitChord Audio: your file's YouTube song; with none the like is kept here only.
+        val local = com.music.bitchord.data.LocalLikes
+        val rated = local.heartOf(videoId)?.takeIf(local::isYouTubeId) ?: videoId.takeIf(local::isYouTubeId) ?: return
         favoriteActionJob = scope.launch {
-            YtMusicRepository.rate(videoId, target)
+            YtMusicRepository.rate(rated, target)
                 .onFailure {
                     // BitChord Audio: kept here all the same; YouTube is told when it can be.
                     if (!com.music.bitchord.data.library.LikeBook.leads) LikeState.set(videoId, previous)

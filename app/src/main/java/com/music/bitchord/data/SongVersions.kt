@@ -28,6 +28,12 @@ object SongVersions {
             ")",
     )
 
+    /** BitChord Audio: a video's [title] without what only says that it is the video. */
+    fun songTitle(title: String): String = title
+        .replace(BRACKETED) { if (VIDEO_WORDS.containsMatchIn(it.value)) " " else it.value }
+        .replace(VIDEO_WORDS, " ").replace(Regex("\\s+"), " ").trim(' ', '-', '|', '/').ifBlank { title }
+    private val BRACKETED = Regex("[(\\[（【][^)\\]）】]*[)\\]）】]")
+
     fun looksLikeVideo(song: Song): Boolean = song.isVideo || saysVideo(song)
 
     /** Only what the title says — the automatic pass never goes by the video flag alone. */

@@ -12,6 +12,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.NotSame
 import com.music.bitchord.data.sources.OwnFileMatcher
+import com.music.bitchord.data.sources.RecordingIdentity
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -66,6 +67,11 @@ object LikeBook {
     val unliked: Map<String, Long>? get() = if (leads) unlikedIds else null
     @Volatile private var unlikedIds: Map<String, Long>? = null
 
+    /** When [id]'s like was made, 0 when not known; and since when likes are dated here (0: they aren't). */
+    fun likedAt(id: String): Long = book?.entryOf(id)?.takeIf { it.liked }?.at ?: 0L
+    @Volatile var since: Long = 0L
+        private set
+
     /** Whether [id] itself holds a like here, whatever YouTube lists. */
     fun holds(id: String): Boolean = book?.entryOf(id)?.let { it.liked && id in it.on && id !in it.off } == true
 
@@ -86,6 +92,9 @@ object LikeBook {
         YtMusicRepository.onRated = { id, status -> later(settle = false) { it.youtubeTold(id, status == LikeStatus.LIKE) } }
         scope.launch {
             if (!file.isFile) return@launch
+            // As it was (both lists: what you like here and what YouTube listed) before entries are put apart ([putApart]).
+            val copy = File(context.filesDir, "like_book_before_apart.jsonl")
+            if (!copy.exists()) runCatching { file.copyTo(copy) }
             runCatching { open() }.onSuccess {
                 started(it)
                 if (it.unreadable > 0) TrackLog.w(TAG, "like book: ${it.unreadable} line(s) cut short left out")
@@ -104,6 +113,7 @@ object LikeBook {
                 }.onFailure { TrackLog.w(TAG, "like book: the likes not copied: ${it.message}") }
             }
             val b = book ?: return@launch
+            withContext(line) { runCatching { putApart(b) }.onFailure { TrackLog.w(TAG, "like book: ${it.message}") } }
             CloudDocs.register(DOC, object : CloudDocs.Store {
                 override val dated get() = true
                 override fun snapshot() = b.document()
@@ -136,6 +146,25 @@ object LikeBook {
         }
     }
 
+    /**
+     * Songs only a number tells apart ("Theme" and "Theme 2009") that a wrong tie had made one
+     * entry: each gets its own again, with the like that was made on it.
+     */
+    private fun putApart(b: LikeLedger) {
+        val apart = ArrayList<LikeLedger.Entry>()
+        for (e in b.all()) {
+            if (e.ids.size < 2 || e.info.title.isBlank()) continue
+            val named = e.ids.groupBy { LibraryLinks.recFor(it)?.title.orEmpty() }
+            for ((title, ids) in named) {
+                if (title.isBlank() || !RecordingIdentity.otherNumber(e.info.title, title)) continue
+                b.split(ids.first(), ids.toSet())?.let { b.named(it.key, infoOf(LocalLikes.known(ids.first()))); apart += it }
+            }
+        }
+        if (apart.isEmpty()) return
+        TrackLog.d(TAG, "like book: ${apart.size} songs had another one's like, by a number in the title: " + apart.take(SHOWN).joinToString { it.ids.first() })
+        after(b)
+    }
+
     private fun started(b: LikeLedger) {
         book = b
         after(b)
@@ -158,6 +187,7 @@ object LikeBook {
     @Synchronized
     private fun after(b: LikeLedger) {
         val gone = HashMap<String, Long>()
+        since = b.all().maxOfOrNull { if (it.by == LikeLedger.BEFORE) it.at else 0L } ?: 0L
         for (e in b.all()) if (!e.liked) e.ids.forEach { gone[it] = e.at } else e.off.forEach { gone[it] = Long.MAX_VALUE }
         unlikedIds = gone
         if (!LEADS) return
@@ -204,7 +234,8 @@ object LikeBook {
                 }
                 m.size > 1 -> take += m.sortedByDescending { LocalLikes.rank(local.getValue(it)) }.drop(1)
                 m.isEmpty() -> {
-                    val id = e.on.lastOrNull { LocalLikes.isYouTubeId(it) && it !in e.off } ?: e.on.firstOrNull() ?: continue
+                    val id = e.on.lastOrNull { LocalLikes.isYouTubeId(it) && it !in e.off }
+                        ?: e.on.firstOrNull { !LibraryLinks.isReference(it) } ?: continue
                     val song = LocalLikes.songFor(id) ?: songOf(id, e.info)
                     if (song.title.isBlank()) continue
                     if (LocalLikes.isYouTubeId(id)) add += song else { LocalLikes.put(song, e.at); here++ }
@@ -231,8 +262,11 @@ object LikeBook {
     private const val MOST_TAKEN = 150
 
     private val tellLock = Mutex()
-    /** Songs YouTube refused, left alone for a day. */
-    private val refused = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    /**
+     * Songs left alone for a day: those YouTube refused, and those it was told of once already
+     * (its list goes on showing some it took the un-like of, and it was told over and over).
+     */
+    private val leftAlone = java.util.concurrent.ConcurrentHashMap<Pair<String, Boolean>, Long>()
 
     /**
      * YouTube Music told what it lacks. What you just did goes at once; many together (the
@@ -242,43 +276,48 @@ object LikeBook {
         val b = book ?: return@withLock
         if (!leads || AppSettings.meteredConnection.value == null) return@withLock
         val now = System.currentTimeMillis()
-        val waiting = b.forYouTube(LocalLikes::isYouTubeId).filter { (id, _) -> now - (refused[id] ?: 0L) > 24 * 60 * 60_000L }
+        val waiting = b.forYouTube(LocalLikes::isYouTubeId).filter { (id, like) -> now - (leftAlone[id to like] ?: 0L) > DAY_MS }
         // Un-likes in bulk from the copy of the old likes would be a mistake of it, not yours.
         val old = waiting.filter { (id, like) -> !like && b.entryOf(id)?.by == LikeLedger.BEFORE }
         if (old.size > LikeLedger.MOST_AT_ONCE) TrackLog.w(TAG, "like book: ${old.size} old un-likes YouTube still lists; not touched")
-        val todo = if (old.size > LikeLedger.MOST_AT_ONCE) waiting - old.keys else waiting
+        val due = if (old.size > LikeLedger.MOST_AT_ONCE) waiting - old.keys else waiting
+        if (due.isEmpty()) return@withLock
+        // The newest first; at once only what was just done, however many older ones wait.
+        val byDate = due.entries.sortedByDescending { b.entryOf(it.key)?.at ?: 0L }
+        val todo = if (all || due.size <= AT_ONCE) byDate else byDate.filter { now - (b.entryOf(it.key)?.at ?: 0L) < DAY_MS }.take(AT_ONCE)
+        if (todo.size < due.size) TrackLog.d(TAG, "like book: ${due.size - todo.size} songs to tell YouTube Music about, tonight")
         if (todo.isEmpty()) return@withLock
-        if (!all && todo.size > AT_ONCE) {
-            TrackLog.d(TAG, "like book: ${todo.size} songs to tell YouTube Music about, tonight")
-            return@withLock
-        }
         var likes = 0; var unlikes = 0; var inARow = 0
         val failed = ArrayList<String>()
         for ((id, like) in todo) {
             if (all && (AppSettings.meteredConnection.value != false || !NightShift.breathe())) break
             // Changed its mind meanwhile.
             if (b.isLiked(id) != like && id !in b.entryOf(id)?.off.orEmpty()) continue
-            if (YtMusicRepository.rate(id, if (like) LikeStatus.LIKE else LikeStatus.INDIFFERENT).isSuccess) {
+            val told = YtMusicRepository.rate(id, if (like) LikeStatus.LIKE else LikeStatus.INDIFFERENT)
+            if (told.isSuccess) {
                 b.youtubeTold(id, like)
+                leftAlone[id to like] = now
+                leftAlone.remove(id to !like)
                 if (like) likes++ else unlikes++
                 inARow = 0
             } else {
+                // A song it won't take says nothing of the next; YouTube not answering does.
+                if (NOT_A_SONG.containsMatchIn(told.exceptionOrNull()?.message.orEmpty())) leftAlone[id to like] = now
+                else if (++inARow >= 3) { failed += id; break }
                 failed += id
-                // One song it won't take, or YouTube not answering at all.
-                if (++inARow >= 3) break
                 delay(2_000)
                 if (AppSettings.meteredConnection.value == null) break
             }
             delay(YT_PAUSE_MS)
         }
-        // YouTube was answering: those songs are what it won't take.
-        if (likes + unlikes > 0) failed.forEach { refused[it] = now }
         TrackLog.d(TAG, "like book: YouTube Music told of $likes likes and $unlikes un-likes" + if (failed.isNotEmpty()) "; ${failed.size} not taken, tried again later" else "")
         if (failed.isNotEmpty() && !all) tellSoon(30 * 60_000L)
     }
 
     private const val AT_ONCE = 10
     private const val YT_PAUSE_MS = 4_000L
+    private const val DAY_MS = 24 * 60 * 60_000L
+    private val NOT_A_SONG = Regex("invalid: 40[04]")
 
     /** A change made here, told to the Mac. */
     private fun share(e: LikeLedger.Entry?, id: String, song: Song?) {
@@ -291,6 +330,7 @@ object LikeBook {
     /** Liked or un-liked by you on this phone — whether or not YouTube can be told now. */
     fun tap(id: String, song: Song?, like: Boolean) {
         val at = System.currentTimeMillis()
+        leftAlone.remove(id to like)
         later { b ->
             val was = b.isLiked(id)
             val e = b.change(like, at, PHONE, idsOf(id, song), infoOf(song), LibraryLinks.referenceOf(id))
@@ -339,7 +379,7 @@ object LikeBook {
         val named = o.optJSONArray("ids")?.let { a -> (0 until a.length()).map { i -> a.optString(i) } }.orEmpty()
         later { b ->
             if (path.isNotBlank()) LibraryLinks.fileIdOf(path)?.let(ids::add)
-            ids += named.filter { it.isNotBlank() && !UUID.matches(it) }
+            ids += named.filter { it.isNotBlank() && !LibraryLinks.isReference(it) }
             ids.firstOrNull()?.let { main ->
                 val was = b.isLiked(main)
                 val e = b.change(like, at, source.removeSuffix(".jsonl"), ids + idsOf(main, null), info, LibraryLinks.referenceOf(main))
@@ -350,9 +390,23 @@ object LikeBook {
         }
     }
 
-    /** What YouTube Music lists as liked, just read; [whole]: all of it, asked for at [since]. */
-    fun youtubeListed(songs: List<Song>, whole: Boolean, since: Long = System.currentTimeMillis()) = later { b ->
-        val r = b.youtubeListed(songs.filter { LocalLikes.isYouTubeId(it.videoId) }.map { it.videoId to infoOf(it) }, whole, since, YOUTUBE)
+    /** Songs missing from YouTube's first page once: un-liked there when it says so again a minute later. */
+    private val doubted = HashMap<String, Long>()
+
+    /**
+     * What YouTube Music lists as liked, just read; [whole]: all of it, asked for at [since];
+     * [missing]: the songs its first page should have and hasn't ([LikedMusicCache.merge]).
+     */
+    fun youtubeListed(songs: List<Song>, whole: Boolean, since: Long = System.currentTimeMillis(), missing: Set<String> = emptySet()) = later { b ->
+        val sure = if (whole) emptySet() else {
+            // Only those it had listed: one it was just told of may take a while to show.
+            val out = missing.filterTo(HashSet()) { id -> b.entryOf(id)?.let { it.liked && it.seen.isNotEmpty() } == true }
+            doubted.keys.retainAll(out)
+            val fresh = out.filter { doubted.putIfAbsent(it, since) == null }
+            if (fresh.isNotEmpty() && out.size <= LikeLedger.MOST_ON_A_PAGE) outside.launch { delay(ASK_AGAIN_MS); LikedMusicCache.refreshNewest() }
+            out.filterTo(HashSet()) { since - doubted.getValue(it) >= ASK_AGAIN_MS - 5_000 }
+        }
+        val r = b.youtubeListed(songs.filter { LocalLikes.isYouTubeId(it.videoId) }.map { it.videoId to infoOf(it) }, whole, since, YOUTUBE, sure)
         r.unlikes.forEach { LikeHistory.add(LikeHistory.Op.UNLIKE, it.info.title, it.info.artist, LikeHistory.From.YOUTUBE) }
         if (r.likes.isNotEmpty()) TrackLog.d(TAG, "like book: ${r.likes.size} liked on YouTube Music: ${named(r.likes)}")
         if (r.unlikes.isNotEmpty()) TrackLog.d(TAG, "like book: ${r.unlikes.size} no longer liked on YouTube Music: ${named(r.unlikes)}")
@@ -413,16 +467,15 @@ object LikeBook {
     }
 
     private const val SHOWN = 15
+    private const val ASK_AGAIN_MS = 60_000L
     private fun named(list: List<LikeLedger.Entry>) =
         list.take(SHOWN).joinToString { "${it.on.firstOrNull() ?: it.ids.first()} '${it.info.title}' (${it.by} at ${it.at})" }
 
     // ── Songs ──────────────────────────────────────────────────────────────
 
-    private val UUID = Regex("[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
-
     /** [id] first, then every other id its recording is known by. */
     private fun idsOf(id: String, song: Song?): List<String> =
-        (listOf(id) + runCatching { LibraryLinks.membersOf(id, song) }.getOrDefault(emptySet()).filterNot(UUID::matches)).distinct()
+        (listOf(id) + runCatching { LibraryLinks.membersOf(id, song) }.getOrDefault(emptySet()).filterNot(LibraryLinks::isReference)).distinct()
 
     private fun infoOf(s: Song?): LikeLedger.Info = if (s == null) LikeLedger.Info() else LikeLedger.Info(
         s.title, s.artist, s.albumName?.takeIf { it.isNotBlank() },
@@ -438,6 +491,7 @@ object LikeBook {
     private fun separate(a: LikeLedger.Entry, b: LikeLedger.Entry): Boolean {
         if (a.ids.any { x -> b.ids.any { NotSame.blocked(x, it) } }) return true
         if (a.info.title.isBlank() || b.info.title.isBlank()) return false
+        if (RecordingIdentity.otherNumber(a.info.title, b.info.title)) return true
         val albums = a.info.album != null && b.info.album != null
         return OwnFileMatcher.kindsOf(a.info.title, a.info.album.takeIf { albums }) != OwnFileMatcher.kindsOf(b.info.title, b.info.album.takeIf { albums })
     }

@@ -334,16 +334,11 @@ object LibraryLinks {
         return out.filterTo(LinkedHashSet()) { it == id || !NotSame.blocked(id, it) }
     }
 
-    @Volatile private var likedMap: Pair<List<Song>, Map<String, Song>>? = null
+    private fun likedById(): Map<String, Song> = LikedMusicCache.byId()
 
-    /** Liked Music by id, worked out once per version of the list. */
-    private fun likedById(): Map<String, Song> {
-        val list = LikedMusicCache.likedSongs.value
-        likedMap?.takeIf { it.first === list }?.let { return it.second }
-        val map = list.associateBy { it.videoId }
-        likedMap = list to map
-        return map
-    }
+    /** Whether [id] is one of the Mac's references to a recording (its BITCHORD_ID), not a copy of it. */
+    fun isReference(id: String): Boolean = REFERENCE.matches(id)
+    private val REFERENCE = Regex("(?:bc-)?[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
     /** The stable reference (BITCHORD_ID) of the song [videoId] is, when the links know it. */
     fun referenceOf(videoId: String?): String? = recFor(videoId)?.id
@@ -433,9 +428,6 @@ object LibraryLinks {
             !artistInPath(songArtist, recArtist) && !artistInPath(recArtist, songArtist)
     }
 
-    private fun secondsOf(text: String?): Int? = text?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
-        ?.takeIf { it.isNotEmpty() }?.fold(0) { acc, n -> acc * 60 + n }?.takeIf { it > 0 }
-
     /**
      * Whether [song] is clearly another recording than [rec]: another artist (cover), another
      * version kind (e.g. anniversary re-recording, live, acoustic, remix), or a non-video track
@@ -443,27 +435,28 @@ object LibraryLinks {
      */
     internal fun isOtherRecording(rec: Rec, song: Song?): Boolean {
         if (song == null) return false
-        if (isOtherArtist(rec.artist, song.artist)) return true
-        if (rec.title.isNotBlank() && song.title.isNotBlank()) {
-            val recKinds = com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(
-                rec.title,
-                rec.album.takeIf { !song.albumName.isNullOrBlank() },
-            )
-            val songKinds = com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(song.title, song.albumName)
-            if (recKinds != songKinds) return true
-        }
-        if (com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(
-                rec.artist.ifBlank { song.artist },
-                rec.album,
-                song.albumName,
-            )
-        ) return true
-        val isVideo = song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)
-        val songSec = secondsOf(song.durationText)
-        if (!isVideo && rec.seconds > 0 && songSec != null && kotlin.math.abs(rec.seconds - songSec) > 4.5) {
-            return true
-        }
-        return false
+        // BitChord Audio: the recording's own file is that recording, under whatever release it is listed.
+        if (isFileOf(rec, song.videoId)) return false
+        return com.music.bitchord.data.sources.RecordingIdentity.conflicts(rec.title, rec.artist, rec.album, rec.seconds, asRecorded(rec, song))
+    }
+
+    private fun isFileOf(rec: Rec, id: String): Boolean = WebDavConfig.isWebDavId(id) && key(id) == fileKeyOf(rec.file)
+
+    /**
+     * BitChord Audio: [song], one of the ids of [rec], with the recording's own details rather than
+     * those of the list it was in: all of them for the recording's file; for its other places and
+     * old files the album only (their length and title still have to agree).
+     */
+    internal fun asRecorded(rec: Rec, song: Song): Song {
+        if (!WebDavConfig.isWebDavId(song.videoId)) return song
+        val album = rec.album ?: song.albumName
+        if (!isFileOf(rec, song.videoId)) return song.copy(albumName = album)
+        return song.copy(
+            title = rec.title.ifBlank { song.title },
+            artist = rec.artist.ifBlank { song.artist },
+            albumName = album,
+            durationText = rec.seconds.takeIf { it > 0 }?.let(::formatSeconds) ?: song.durationText,
+        )
     }
 
     internal fun isOtherRecordingId(rec: Rec, id: String): Boolean =

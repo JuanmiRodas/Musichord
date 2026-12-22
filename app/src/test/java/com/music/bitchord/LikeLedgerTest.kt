@@ -33,6 +33,70 @@ class LikeLedgerTest {
         }
     }
 
+    private val min = 60_000L
+
+    @Test fun `a song gone from YouTube's first page was un-liked there, never many at once`() {
+        val l = ledger()
+        val all = (1..30).map { "y$it" to Info("t$it") }
+        l.youtubeListed(all, whole = true, since = min)
+        // Not asked about, not missing: a page only shows the newest.
+        assertTrue(l.youtubeListed(all.take(10), whole = false, since = 100 * min).unlikes.isEmpty())
+        val r = l.youtubeListed(all.take(10) - all[3], whole = false, since = 101 * min, missing = listOf("y4"))
+        assertEquals(listOf("y4"), r.unlikes.map { it.key }); assertFalse(l.isLiked("y4"))
+        assertTrue("nothing to tell YouTube", l.forYouTube(::yt).isEmpty())
+        val many = l.youtubeListed(emptyList(), whole = false, since = 102 * min, missing = all.take(10).map { it.first })
+        assertTrue(many.unlikes.isEmpty()); assertTrue(l.isLiked("y1"))
+    }
+
+    @Test fun `a like just made or never listed isn't taken as un-liked when the page lacks it`() {
+        val l = ledger()
+        l.change(true, 100 * min, "phone", listOf("y1"))
+        l.youtubeTold("y1", true)
+        assertTrue(l.youtubeListed(listOf("y9" to Info("z")), whole = false, since = 200 * min, missing = listOf("y1")).unlikes.isEmpty())
+        l.youtubeListed(listOf("y1" to Info("a")), whole = false, since = 201 * min)
+        l.change(true, 210 * min, "phone", listOf("y1"))
+        assertTrue(l.youtubeListed(listOf("y9" to Info("z")), whole = false, since = 211 * min, missing = listOf("y1")).unlikes.isEmpty())
+        assertTrue(l.isLiked("y1"))
+    }
+
+    @Test fun `liked again on YouTube comes back, still listed there doesn't`() {
+        val f = File(tmp.root, "again")
+        var l = ledger(f)
+        val rest = (1..60).map { "y$it" to Info("t$it") }
+        l.youtubeListed(listOf("y0" to Info("a")) + rest, whole = true, since = min)
+        l.change(false, 100 * min, "phone", listOf("y0"))
+        l.youtubeTold("y0", false)
+        // Slow to leave the list: told again, not liked again.
+        assertTrue(l.youtubeListed(listOf("y0" to Info("a")) + rest, whole = false, since = 120 * min).likes.isEmpty())
+        assertEquals(mapOf("y0" to false), l.forYouTube(::yt))
+        l.youtubeTold("y0", false)
+        l.youtubeListed(rest, whole = false, since = 130 * min)
+        l = ledger(f)
+        // Deep in the list it is the old like, not a new one.
+        assertTrue(l.youtubeListed(rest + ("y0" to Info("a")), whole = false, since = 140 * min).likes.isEmpty())
+        l.youtubeTold("y0", false)
+        val r = l.youtubeListed(listOf("y0" to Info("a")) + rest, whole = false, since = 150 * min)
+        assertEquals("y0", r.likes.single().key); assertTrue(l.isLiked("y0"))
+        assertTrue(l.forYouTube(::yt).isEmpty())
+    }
+
+    @Test fun `two recordings made one entry are put apart with the like of each`() {
+        val f = File(tmp.root, "apart")
+        val l = ledger(f)
+        l.youtubeListed(listOf("y1" to Info("theme")), whole = true, since = 5)
+        l.link("y1", "f2"); l.link("y1", "y2")
+        l.change(true, 50, "phone", listOf("f2"))
+        val other = l.split("f2", setOf("f2", "y2"))!!
+        assertTrue(other.liked); assertEquals(setOf("f2"), other.on); assertEquals(50L, other.at)
+        for (x in listOf(l, ledger(f))) {
+            assertEquals(setOf("y1"), x.entryOf("y1")!!.ids); assertTrue(x.isLiked("y1"))
+            assertEquals(mapOf("y2" to true), x.forYouTube(::yt))
+        }
+        l.change(false, 60, "phone", listOf("f2"))
+        assertTrue(l.isLiked("y1")); assertFalse(l.isLiked("y2"))
+        assertNull(l.split("y1", setOf("y1")))
+    }
+
     @Test fun `an old un-like that arrives late doesn't undo a later like`() {
         val l = ledger()
         l.change(true, 100, "phone", listOf("f1"))
