@@ -2256,8 +2256,8 @@ class PlaybackService : MediaLibraryService() {
      * The cover for a receiver: one it can fetch as it is, else served by the
      * phone (a cover inside a pCloud file, a password-protected folder image).
      */
-    private fun castArtwork(item: MediaItem): String? {
-        val art = item.mediaMetadata.artworkUri ?: return null
+    private suspend fun castArtwork(item: MediaItem): String? {
+        val art = item.mediaMetadata.artworkUri?.let { RemoteArtworkStore.readable(it.toString()) }?.let(Uri::parse) ?: return null
         val open = (art.scheme == "http" || art.scheme == "https") &&
             !com.music.bitchord.data.webdav.WebDavAuth.shouldAuthorize(art.host.orEmpty())
         if (open) return art.toString()

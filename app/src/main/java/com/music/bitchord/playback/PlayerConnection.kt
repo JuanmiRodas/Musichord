@@ -915,7 +915,7 @@ fun Song.toMediaItem(): MediaItem {
             // YouTube cover goes at the size every video has: a larger one is a
             // 404 for an old upload, and a blank lock screen.
             // BitChord Audio: a cover picked for the song, or the one saved with a download, first.
-            .setArtworkUri((com.music.bitchord.data.model.ArtworkOverrides.lookup?.invoke(this)?.let { artworkAt(NOTIFICATION_ART_PX) } ?: Downloads.savedArtwork(videoId) ?: artworkAt(NOTIFICATION_ART_PX)?.let { youTubeThumbnailFallback(it) ?: it })?.toUri())
+            .setArtworkUri((com.music.bitchord.data.model.ArtworkOverrides.lookup?.invoke(this)?.let { artworkAt(NOTIFICATION_ART_PX) } ?: Downloads.savedArtwork(videoId) ?: copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.ownFirst(this)).artworkAt(NOTIFICATION_ART_PX)?.let { youTubeThumbnailFallback(it) ?: it })?.toUri())
             // System media surfaces (One UI's Now Bar, Android Auto, Assistant)
             // classify a session by its media type; untyped sessions get treated
             // as generic audio and lose the music-specific card.

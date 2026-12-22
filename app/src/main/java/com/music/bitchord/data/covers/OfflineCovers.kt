@@ -146,6 +146,8 @@ object OfflineCovers {
             for (s in songs) {
                 if (!com.music.bitchord.data.NightShift.breathe()) break
                 val url = s.artworkAt(544) ?: continue
+                // The picture inside your own file: the download made from it has it too.
+                if (url.startsWith(com.music.bitchord.data.remote.RemoteArtworkStore.EMBEDDED)) continue
                 // Copies kept before were often the download's own picture: each is replaced by
                 // its address's once, on Wi-Fi; the old one stays until the new one is here.
                 val had = localFor(url)

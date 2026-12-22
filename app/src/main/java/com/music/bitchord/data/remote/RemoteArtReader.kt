@@ -96,12 +96,25 @@ object RemoteArtReader {
         }
     }
 
-    /** Extracts the embedded picture at [url], or null when there is none. */
+    /**
+     * Extracts the embedded picture at [url], or null when there is none. BitChord Audio: throws
+     * when the file couldn't be read, so that isn't taken for a file without a picture.
+     */
     suspend fun picture(url: String, isSmb: Boolean): EmbeddedArt.Picture? =
         withContext(Dispatchers.IO) {
-            val reader = if (isSmb) smb(url) else http(url)
+            val source = if (isSmb) smb(url) else http(url)
+            var failure: Throwable? = null
+            val reader = object : EmbeddedArt.Reader by source {
+                override fun read(offset: Long, length: Int): ByteArray =
+                    try {
+                        source.read(offset, length)
+                    } catch (e: Exception) {
+                        failure = e
+                        throw e
+                    }
+            }
             try {
-                runCatching { EmbeddedArt.extract(reader) }.getOrNull()
+                EmbeddedArt.extract(reader) ?: failure?.let { throw it }
             } finally {
                 runCatching { reader.close() }
             }

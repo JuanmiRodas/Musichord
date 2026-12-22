@@ -48,7 +48,8 @@ object CoverMatch {
         }
     }.getOrNull()
 
-    private fun bytes(url: String): ByteArray? = runCatching {
+    private fun bytes(address: String): ByteArray? = runCatching {
+        val url = kotlinx.coroutines.runBlocking { com.music.bitchord.data.remote.RemoteArtworkStore.readable(address) } ?: return null
         when {
             url.startsWith("http") -> Http.client.newCall(Request.Builder().url(url).build()).execute().use { r ->
                 if (r.isSuccessful) r.body?.bytes() else null

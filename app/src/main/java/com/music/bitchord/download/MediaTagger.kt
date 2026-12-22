@@ -409,18 +409,23 @@ object MediaTagger {
         return fetchCover(url, track.videoId)
     }
 
-    private fun fetchCover(url: String, logId: String): Artwork? {
+    private fun fetchCover(address: String, logId: String): Artwork? {
         return runCatching {
-            val request = okhttp3.Request.Builder().url(url).build()
-            Http.client.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) return@runCatching null
-                val raw = response.body?.bytes() ?: return@runCatching null
-                val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
-                val scaled = downscale(bitmap, COVER_MAX_SIDE)
-                val out = ByteArrayOutputStream()
-                scaled.compress(Bitmap.CompressFormat.JPEG, 92, out)
-                Artwork(out.toByteArray(), "image/jpeg")
-            }
+            // BitChord Audio: a picture inside a pCloud file, as the file it was extracted to.
+            val url = kotlinx.coroutines.runBlocking { com.music.bitchord.data.remote.RemoteArtworkStore.readable(address) }
+                ?: return@runCatching null
+            val raw = if (url.startsWith("file:")) {
+                File(java.net.URI(url)).readBytes()
+            } else {
+                Http.client.newCall(okhttp3.Request.Builder().url(url).build()).execute().use { response ->
+                    if (response.isSuccessful) response.body?.bytes() else null
+                }
+            } ?: return@runCatching null
+            val bitmap = BitmapFactory.decodeByteArray(raw, 0, raw.size) ?: return@runCatching null
+            val scaled = downscale(bitmap, COVER_MAX_SIDE)
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 92, out)
+            Artwork(out.toByteArray(), "image/jpeg")
         }.onFailure { Log.d(TAG, "no cover saved for $logId: ${it.message}") }.getOrNull()
     }
 

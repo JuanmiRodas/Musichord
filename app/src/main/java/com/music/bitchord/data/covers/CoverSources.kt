@@ -118,8 +118,8 @@ object CoverSources {
         val p = AppSettings.webdavPassword.value
         val files = filesOf(song)
         for (f in files) {
-            RemoteArtworkStore.resolveArt(context, f.copy(thumbnailUrl = null))?.let { out += Cover(it, "pCloud", "in the file") }
-            f.thumbnailUrl?.let { out += Cover(it, "pCloud", "folder") }
+            RemoteArtworkStore.ownPicture(context, f)?.let { out += Cover(it, "pCloud", "in the file") }
+            folderCover(f)?.let { out += Cover(it, "pCloud", "folder") }
         }
         // Pictures in each file's folder: cover.jpg, folder.jpg, scans.
         for (dir in files.mapNotNull { WebDavConfig.fileUrlOf(it.videoId)?.substringBeforeLast('/')?.plus("/") }.distinct().take(2)) {
@@ -133,6 +133,10 @@ object CoverSources {
         }?.thumbnailUrl?.let { out += Cover(it.artworkAt(1200) ?: it, "YouTube Music", "liked song") }
         return out
     }
+
+    /** The cover beside [file], not the one inside it. */
+    private fun folderCover(file: Song): String? =
+        file.thumbnailUrl?.let { if (it.startsWith(RemoteArtworkStore.EMBEDDED)) RemoteArtworkStore.embeddedFallback(it) else it }
 
     private suspend fun youtube(song: Song, queries: List<String>): List<Cover> {
         val out = ArrayList<Cover>()
@@ -261,9 +265,9 @@ object CoverSources {
         for (m in mates.take(30)) {
             val files = runCatching { filesOf(m) }.getOrDefault(emptyList()).take(1)
             for (f in files) {
-                runCatching { RemoteArtworkStore.resolveArt(context, f.copy(thumbnailUrl = null)) }.getOrNull()
+                runCatching { RemoteArtworkStore.ownPicture(context, f) }.getOrNull()
                     ?.let { out += Cover(it, "Album file", m.title) }
-                f.thumbnailUrl?.let { out += Cover(it, "Album file", m.title) }
+                folderCover(f)?.let { out += Cover(it, "Album file", m.title) }
             }
             if (files.isEmpty()) m.thumbnailUrl?.let { out += Cover(it.artworkAt(1200) ?: it, "Album song", m.title) }
         }

@@ -39,7 +39,8 @@ fun rememberRemoteArtworkUrl(song: Song?): String? {
     }
     if (picked != null) return picked
     val key = song?.let { it.videoId to it.thumbnailUrl }
-    var resolved by remember(key) { mutableStateOf(song?.thumbnailUrl) }
+    // BitChord Audio: a folder's cover saved with the song gives way to the song's own.
+    var resolved by remember(key) { mutableStateOf(song?.let(com.music.bitchord.data.library.LibraryCovers::ownFirst)) }
     LaunchedEffect(key) {
         if (song != null && song.thumbnailUrl == null &&
             (song.videoId.startsWith("webdav:") || song.videoId.startsWith("smb:"))
