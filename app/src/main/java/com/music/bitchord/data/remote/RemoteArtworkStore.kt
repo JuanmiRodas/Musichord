@@ -6,8 +6,11 @@ import com.music.bitchord.data.model.Song
 import java.io.File
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -24,12 +27,12 @@ import kotlinx.coroutines.withContext
  *
  * Disk names are content-blind hashes of the track id: ids embed full URLs
  * with slashes and escapes that must never reach the filesystem. A
- * server-side overwrite keeps serving the stale copy — accepted, since
- * revalidating would cost a request per row per list.
+ * server-side overwrite is noticed at the next listing of the library: the
+ * file's size and date are part of the name (see [keyOf]).
  */
 object RemoteArtworkStore {
 
-    private const val MAX_DIR_BYTES = 100L * 1024 * 1024
+    private const val MAX_DIR_BYTES = 250L * 1024 * 1024
     private const val NONE = ""
     private val EXTENSIONS = arrayOf("jpg", "png", "webp", "gif", "bmp", "bin")
 
@@ -38,42 +41,76 @@ object RemoteArtworkStore {
     private val claimed = ConcurrentHashMap.newKeySet<String>()
     private val inFlightLock = Mutex()
 
+    @Volatile private var app: Context? = null
+
+    fun init(context: Context) {
+        app = context.applicationContext
+    }
+
     /**
      * A drawable art URI for [song]: its own thumbnail when it has one, else
      * the extracted embedded picture, else null. Never throws.
+     *
+     * BitChord Audio: the song's own picture (the one inside its file) always comes first; its
+     * folder's cover only stands in for a file with none. A folder can be a compilation, or
+     * hold several releases, and its cover is then not the song's.
      */
     suspend fun resolveArt(context: Context, song: Song): String? {
-        song.thumbnailUrl?.let { return it }
-        // BitChord Audio: the album cover the library chose, before the picture inside the file
-        // (often the single's or the first album's, not this album's).
-        com.music.bitchord.data.library.LibraryCovers.coverFor(song.videoId)?.let { return it }
-        val key = song.videoId
-        memory[key]?.let { return it.takeIf { uri -> uri !== NONE && uri.isNotEmpty() } }
+        val given = song.thumbnailUrl
+        if (given != null && !given.startsWith(EMBEDDED)) return given
+        val id = given?.let(::embeddedId) ?: song.videoId
+        return ownPicture(context, if (id == song.videoId) song else song.copy(videoId = id, localUri = null))
+            ?: com.music.bitchord.data.library.LibraryCovers.coverFor(id)
+            ?: given?.let(::embeddedFallback)
+    }
+
+    /** BitChord Audio: the picture inside [song]'s own file, extracted and kept; null when it has none. */
+    suspend fun ownPicture(context: Context, song: Song): String? {
+        val key = keyOf(song.videoId)
         val appContext = context.applicationContext
-        withContext(Dispatchers.IO) { diskHit(appContext, key) }?.let {
-            memory[key] = it
-            return it
-        }
-        val job = inFlightLock.withLock {
-            inFlight.getOrPut(key) { CompletableDeferred() }
-        }
-        if (claimed.add(key)) {
-            try {
-                job.complete(extractAndStore(appContext, song, key))
-            } catch (e: Throwable) {
-                job.completeExceptionally(e)
-                throw e
-            } finally {
-                claimed.remove(key)
-                inFlightLock.withLock {
-                    inFlight.remove(key, job)
+        // Asked again when the row that was reading it went away before it finished.
+        repeat(3) {
+            memory[key]?.let { return it.takeIf { uri -> uri.isNotEmpty() } }
+            withContext(Dispatchers.IO) { diskHit(appContext, key) }?.let {
+                memory[key] = it
+                return it
+            }
+            val job = inFlightLock.withLock {
+                inFlight.getOrPut(key) { CompletableDeferred() }
+            }
+            if (claimed.add(key)) {
+                try {
+                    job.complete(extractAndStore(appContext, song, key))
+                } catch (e: Throwable) {
+                    job.completeExceptionally(e)
+                    if (e is CancellationException) throw e
+                } finally {
+                    claimed.remove(key)
+                    inFlightLock.withLock {
+                        inFlight.remove(key, job)
+                    }
                 }
             }
+            val outcome = runCatching { job.await() }
+            currentCoroutineContext().ensureActive()
+            // A file that couldn't be read isn't a file without a picture: not remembered.
+            if (outcome.exceptionOrNull() is CancellationException) return@repeat
+            if (outcome.isFailure) return null
+            val result = outcome.getOrNull()
+            if (memory.size > 10_000) memory.clear()
+            memory[key] = result ?: NONE
+            return result
         }
-        val result = runCatching { job.await() }.getOrNull()
-        if (memory.size > 10_000) memory.clear()
-        memory[key] = result ?: NONE
-        return result
+        return null
+    }
+
+    /**
+     * BitChord Audio: what [videoId]'s picture is kept under: the id and the version of the file
+     * last listed, so a cover the Mac writes into it is read again instead of the old copy.
+     */
+    private fun keyOf(videoId: String): String {
+        val version = com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(videoId)?.let(RemoteTagStore::stampOf) ?: return videoId
+        return "$videoId|${version.size}|${version.modified}"
     }
 
     private suspend fun extractAndStore(context: Context, song: Song, key: String): String? =
@@ -97,11 +134,12 @@ object RemoteArtworkStore {
     /** BitChord Audio: [videoId]'s cached picture replaced (a new cover was written into the file). */
     fun replace(context: Context, videoId: String, bytes: ByteArray, mime: String) {
         val dir = File(context.applicationContext.cacheDir, "remote_art").apply { mkdirs() }
-        val hash = cacheKey(videoId)
+        val key = keyOf(videoId)
+        val hash = cacheKey(key)
         for (ext in EXTENSIONS) File(dir, "$hash.$ext").takeIf { it.isFile }?.delete()
         val file = File(dir, "$hash.${extensionFor(mime)}")
         runCatching { file.outputStream().use { it.write(bytes) } }
-        memory[videoId] = Uri.fromFile(file).toString()
+        memory[key] = Uri.fromFile(file).toString()
     }
 
     private fun diskHit(context: Context, key: String): String? {
@@ -127,9 +165,9 @@ object RemoteArtworkStore {
         else -> "bin"
     }
 
-    private fun cacheKey(videoId: String): String {
+    private fun cacheKey(key: String): String {
         val digest = MessageDigest.getInstance("SHA-1")
-        return digest.digest(videoId.toByteArray(Charsets.UTF_8))
+        return digest.digest(key.toByteArray(Charsets.UTF_8))
             .joinToString("") { "%02x".format(it) }
     }
 
@@ -151,14 +189,34 @@ object RemoteArtworkStore {
      */
     const val EMBEDDED = "bc-embedded:"
 
-    fun embeddedUrlFor(videoId: String): String = EMBEDDED + videoId
+    /** [fallback]: the picture shown when the file has none inside (its folder's cover). */
+    fun embeddedUrlFor(videoId: String, fallback: String? = null): String =
+        EMBEDDED + videoId + if (fallback.isNullOrBlank()) "" else FALLBACK + fallback
+
+    /** Between the file and its fallback: a '#' in either address is always escaped. */
+    private const val FALLBACK = '#'
+
+    internal fun embeddedId(url: String): String = url.removePrefix(EMBEDDED).substringBefore(FALLBACK)
+
+    internal fun embeddedFallback(url: String): String? =
+        url.substringAfter(FALLBACK, "").takeIf { url.startsWith(EMBEDDED) && it.isNotEmpty() }
+
+    /**
+     * BitChord Audio: [url] for code that reads a picture's bytes itself, not through Coil: an
+     * address of [embeddedUrlFor] becomes the extracted file's (or its fallback's); any other
+     * stays as it is.
+     */
+    suspend fun readable(url: String): String? {
+        if (!url.startsWith(EMBEDDED)) return url
+        return resolveArt(app ?: return embeddedFallback(url), Song(videoId = embeddedId(url), title = "", artist = "", thumbnailUrl = url))
+    }
 
     class CoilInterceptor : coil3.intercept.Interceptor {
         override suspend fun intercept(chain: coil3.intercept.Interceptor.Chain): coil3.request.ImageResult {
             val data = chain.request.data.toString()
             if (!data.startsWith(EMBEDDED)) return chain.proceed()
-            val id = data.removePrefix(EMBEDDED)
-            val song = Song(videoId = id, title = "", artist = "", thumbnailUrl = null)
+            val id = embeddedId(data)
+            val song = Song(videoId = id, title = "", artist = "", thumbnailUrl = data)
             val art = runCatching { resolveArt(chain.request.context, song) }.getOrNull()
                 ?: return coil3.request.ErrorResult(null, chain.request, IllegalStateException("No embedded picture in $id"))
             return chain.withRequest(chain.request.newBuilder().data(art).build()).proceed()

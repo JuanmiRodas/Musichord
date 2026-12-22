@@ -204,11 +204,16 @@ object LocalGroups {
         }
     }
 
+    /** BitChord Audio: a pCloud folder's own cover, not the one inside its first song. */
+    private fun releaseCover(songs: List<Song>): String? =
+        songs.firstOrNull()?.takeIf { com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(it.videoId) }
+            ?.let { com.music.bitchord.data.library.LibraryCovers.coverFor(it.videoId) }
+
     private fun album(folderId: String, name: String, songs: List<Song>) = LocalGroup(
         browseId = albumPageId(folderId, name),
         title = name,
         subtitle = songs.firstOrNull()?.artist.orEmpty(),
-        thumbnailUrl = songs.firstNotNullOfOrNull { it.thumbnailUrl },
+        thumbnailUrl = releaseCover(songs) ?: songs.firstNotNullOfOrNull { it.thumbnailUrl },
         type = BrowseType.ALBUM,
         songs = songs.sortedForAlbum(),
     )
@@ -226,7 +231,7 @@ object LocalGroups {
         browseId = directoryPageId(folderId, path),
         title = path.substringAfterLast('/').ifBlank { path },
         subtitle = path.substringBeforeLast('/', "").readablePath(),
-        thumbnailUrl = songs.firstNotNullOfOrNull { it.thumbnailUrl },
+        thumbnailUrl = releaseCover(songs) ?: songs.firstNotNullOfOrNull { it.thumbnailUrl },
         type = BrowseType.PLAYLIST,
         songs = songs.sortedByTitle(),
     )

@@ -152,6 +152,7 @@ object WebDavRepository {
         com.music.bitchord.data.library.Releases.init(context)
         com.music.bitchord.data.library.ArtistPages.init(context)
         com.music.bitchord.data.library.LibraryCovers.init(context)
+        com.music.bitchord.data.remote.RemoteArtworkStore.init(context)
         com.music.bitchord.data.library.LikesImport.init(context)
         com.music.bitchord.data.library.BitChordLikes.init(context)
         com.music.bitchord.data.sources.JapaneseNames.init(context)
@@ -713,8 +714,10 @@ object WebDavRepository {
             // Covers: "cover - <Album>.jpg" beside the file or one folder up
             // (your layout files them in the artist folder), else any cover.
             val nearby = artByDir[dirKey(entry.url)].orEmpty() + artByDir[parentDirKey(entry.url)].orEmpty()
-            // BitChord Audio: the album cover the library chose (covers.json) before any picture file.
-            song.copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.coverFor(entry.url) ?: artworkFor(entry.url, nearby, song.albumName))
+            // BitChord Audio: the picture inside the file first, the song's own; then the cover the
+            // library chose for its folder (covers.json), then a picture file beside it.
+            val folder = com.music.bitchord.data.library.LibraryCovers.coverFor(entry.url) ?: artworkFor(entry.url, nearby, song.albumName)
+            song.copy(thumbnailUrl = folder?.let { com.music.bitchord.data.remote.RemoteArtworkStore.embeddedUrlFor(song.videoId, it) })
         }.let { songs ->
             // BitChord Audio: "Inuyasha Openings" in a file's tag is no album: its release's name.
             val real = LibraryNames.realAlbums(songs, official)

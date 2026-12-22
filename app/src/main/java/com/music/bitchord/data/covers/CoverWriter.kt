@@ -38,7 +38,9 @@ object CoverWriter {
     class Image(val bytes: ByteArray, val mime: String, val width: Int, val height: Int)
 
     /** The picture at [url], as a JPEG at most [MAX_SIDE] pixels on a side (a PNG kept when small). */
-    suspend fun fetch(url: String): Image? = withContext(Dispatchers.IO) {
+    suspend fun fetch(address: String): Image? = withContext(Dispatchers.IO) {
+        // BitChord Audio: a picture inside a pCloud file, as the file it was extracted to.
+        val url = RemoteArtworkStore.readable(address) ?: return@withContext null
         val raw = runCatching {
             if (url.startsWith("file:")) {
                 File(java.net.URI(url)).readBytes()

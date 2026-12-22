@@ -302,10 +302,11 @@ object LocalLikes {
     fun withCover(song: Song): Song {
         found[song.videoId]?.let { return song.copy(thumbnailUrl = song.thumbnailUrl ?: it.first, durationText = song.durationText ?: it.second) }
         if (!song.thumbnailUrl.isNullOrBlank() || !WebDavConfig.isWebDavId(song.videoId)) return song
-        // BitChord Audio: the library's cover for the album first (covers.json), then the
-        // file's own picture as the library index has it — never the whole library in memory.
-        val thumb = runCatching { com.music.bitchord.data.library.LibraryCovers.coverFor(song.videoId) }.getOrNull()
-            ?: runCatching { com.music.bitchord.data.webdav.LibraryIndex.song(song.videoId)?.thumbnailUrl }.getOrNull()
+        // BitChord Audio: the file's own picture as the library index has it, then the library's
+        // cover for its folder (covers.json) — never the whole library in memory.
+        val thumb = runCatching { com.music.bitchord.data.webdav.LibraryIndex.song(song.videoId)?.thumbnailUrl }.getOrNull()
+            ?: runCatching { com.music.bitchord.data.library.LibraryCovers.coverFor(song.videoId) }.getOrNull()
+                ?.let { com.music.bitchord.data.remote.RemoteArtworkStore.embeddedUrlFor(song.videoId, it) }
             // Another file of the same folder (its album) with a picture.
             ?: runCatching {
                 val folder = song.videoId.removePrefix("webdav:").substringBeforeLast('/')
@@ -779,7 +780,13 @@ object LocalLikes {
             videoId = o.getString("id"),
             title = o.getString("title"),
             artist = o.optString("artist"),
-            thumbnailUrl = str("thumb"),
+            // BitChord Audio: likes saved with a library cover (their folder's) show the file's own.
+            thumbnailUrl = str("thumb")?.let {
+                val file = o.getString("id")
+                if (WebDavConfig.isWebDavId(file) && com.music.bitchord.data.library.LibraryCovers.isCover(it)) {
+                    com.music.bitchord.data.remote.RemoteArtworkStore.embeddedUrlFor(file, it)
+                } else it
+            },
             albumName = str("album"),
             durationText = str("duration"),
             sourceQuality = str("quality"),

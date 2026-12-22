@@ -5,6 +5,8 @@ import android.util.JsonReader
 import android.util.JsonToken
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.catalog.SeriesCatalog
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.remote.RemoteArtworkStore
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
@@ -23,8 +25,9 @@ import java.text.Normalizer
 
 /**
  * BitChord Audio: the album covers the Mac chose for the library (`Biblioteca/.bitchord-library/
- * covers/covers.json`, macLibrary/COVERS_SPEC.md) — the release's own cover, not the picture
- * inside a file, which is often the single or first album the song came out on.
+ * covers/covers.json`, macLibrary/COVERS_SPEC.md) — the release's own cover, for its page and
+ * its card. A song shows the picture inside its file, the release it first came out on; its
+ * folder's cover only when it has none ([ownFirst]).
  *
  * Only what the phone needs is kept: each release's folder → its cover image
  * (`covers/img/<hash>.jpg`), a few hundred KB. The 6 MB file is read entry by entry when pCloud
@@ -154,6 +157,19 @@ object LibraryCovers {
     private fun norm(path: String) = Normalizer.normalize(path.trim().trim('/'), Normalizer.Form.NFC)
 
     private val DISC = Regex("""(?i)^(disc|disk|cd|disco)\s*\d+$""")
+
+    /** Whether [url] is one of the library's cover images. */
+    fun isCover(url: String?): Boolean = url != null && "/${DIR}img/" in url
+
+    /**
+     * The cover [song] was given, unless it is only its folder's (as lists, queues and likes
+     * saved before kept it): then its own, with the folder's for a file without a picture.
+     */
+    fun ownFirst(song: Song): String? {
+        val given = song.thumbnailUrl
+        if (!isCover(given) || !WebDavConfig.isWebDavId(song.videoId) || given != coverFor(song.videoId)) return given
+        return RemoteArtworkStore.embeddedUrlFor(song.videoId, given)
+    }
 
     /**
      * The library's cover for the song [id] (a pCloud file of Biblioteca): its album folder's
