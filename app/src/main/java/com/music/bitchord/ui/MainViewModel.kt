@@ -4572,8 +4572,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val view = _seriesViews.value[browseId] ?: return
         _seriesViews.value = _seriesViews.value + (browseId to f(view))
         // The page's Play and Shuffle play what the tab shows.
-        val songs = _seriesViews.value[browseId]?.visible.orEmpty()
-            .mapNotNull { (it as? com.music.bitchord.data.catalog.SeriesV3.Item.Track)?.song }
+        val songs = _seriesViews.value[browseId]?.visible.orEmpty().flatMap {
+            when (it) {
+                is com.music.bitchord.data.catalog.SeriesV3.Item.Track -> listOfNotNull(it.song)
+                is com.music.bitchord.data.catalog.SeriesV3.Item.Album -> it.songs.orEmpty().mapNotNull { t -> t.song }
+                else -> emptyList()
+            }
+        }
         _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) it.copy(songs = UiState.Success(songs)) else it }
     }
 
@@ -4615,7 +4620,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         updateSeriesView(browseId) { it.copy(tab = tab, focus = null) }
-        if (view.content[tab] == null) loadSeriesSection(browseId, tab)
+        if (view.content[tab] == null) loadSeriesSection(browseId, tab) else loadSeriesAlbums(browseId, tab)
         // The discography lists every release of the page: every tab is read for it.
         if (tab == "discography") loadAllSeriesSections(browseId)
     }
@@ -4714,6 +4719,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             updateSeriesView(browseId) {
                 it.copy(content = it.content + (tab to (items?.let { list -> UiState.Success(list) } ?: UiState.Error(text(R.string.series_section_unavailable)))))
             }
+            loadSeriesAlbums(browseId, tab)
             // Likes of this series' files renamed in pCloud follow them (the old file answering 404).
             val songs = items.orEmpty().mapNotNull { (it as? com.music.bitchord.data.catalog.SeriesV3.Item.Track)?.song }
             if (songs.isNotEmpty()) withContext(Dispatchers.IO) {
@@ -4721,6 +4727,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     com.music.bitchord.data.LocalLikes.relinkGone(songs) { url ->
                         com.music.bitchord.data.webdav.WebDavClient.readHead(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 1)
                             .fold(onSuccess = { true }, onFailure = { e -> e.message?.contains("404") != true })
+                    }
+                }
+            }
+        }
+    }
+
+    /** The tabs whose albums are being read, by browse id and tab. */
+    private val seriesAlbumJobs = HashMap<String, Job>()
+
+    /**
+     * BitChord Audio: the songs of the albums the tab shown lists (singles, albums), so they come
+     * under each one's cover. Only for the tab shown: each album is a file of its own in pCloud.
+     */
+    private fun loadSeriesAlbums(browseId: String, tab: String) {
+        if (tab != "singles" && tab != "albums") return
+        val view = _seriesViews.value[browseId]?.takeIf { it.tab == tab } ?: return
+        val items = (view.content[tab] as? UiState.Success)?.data ?: return
+        val job = "$browseId $tab"
+        if (seriesAlbumJobs[job]?.isActive == true) return
+        if (items.none { it is com.music.bitchord.data.catalog.SeriesV3.Item.Album && it.songs == null }) return
+        seriesAlbumJobs[job] = viewModelScope.launch {
+            withContext(Dispatchers.IO) {
+                com.music.bitchord.data.catalog.SeriesV3.readAlbums(view.page, items) { read ->
+                    withContext(Dispatchers.Main) {
+                        // Another tab chosen: what is read is kept, the rest waits until this one is back.
+                        updateSeriesView(browseId) { it.copy(content = it.content + (tab to UiState.Success(read))) }
+                        _seriesViews.value[browseId]?.tab == tab
                     }
                 }
             }

@@ -8,6 +8,9 @@ import com.music.bitchord.data.video.PcloudVideos
 import com.music.bitchord.data.video.VideoRef
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import org.json.JSONArray
 import org.json.JSONObject
 import java.text.Normalizer
@@ -27,6 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 object SeriesV3 {
 
     private const val TAG = "BitChord"
+    private const val ALBUMS_AT_ONCE = 6
 
     class Show(val id: String, val title: String, val detail: String, val poster: String?)
 
@@ -106,6 +110,8 @@ object SeriesV3 {
             /** The discography group it is listed under ("singles", "soundtracks"…). */
             val group: String? = null,
             override val lang: String? = null,
+            /** Its songs, once read ([withSongs]): listed under its cover and name. */
+            val songs: List<Track>? = null,
         ) : Item()
 
         data class Video(
@@ -440,6 +446,48 @@ object SeriesV3 {
         add(o.optJSONArray("tracks"))
         for (part in o.optJSONArray("parts").strings()) add(CatalogStore.json("$kind/$pageId/$part")?.optJSONArray("tracks"))
         return o to songs
+    }
+
+    /**
+     * [album] of the page [kind]/[pageId] with its songs, from its own files; null when they can't
+     * be read. Each song carries the album, as when it is played from the album's page ([album]).
+     */
+    private suspend fun withSongs(kind: String, pageId: String, album: Item.Album, library: LibraryJoin): Item.Album? {
+        val o = CatalogStore.json("$kind/$pageId/albums/${album.id.removePrefix("rel:")}.json") ?: return null
+        val lists = listOf(o.optJSONArray("tracks")) +
+            o.optJSONArray("parts").strings().map { CatalogStore.json("$kind/$pageId/$it")?.optJSONArray("tracks") }
+        val release = Release(album.id, album.title, album.titleJp, album.cover, album.date, album.type)
+        val albumPage = "${SeriesCatalog.PREFIX}$kind/$pageId#album/${album.id}"
+        var position = 0
+        val songs = lists.flatMap { it.objects() }.map { t ->
+            position++
+            val number = t.optJSONObject("release")?.optInt("track", 0)?.takeIf { it > 0 } ?: position
+            val song = build(t, library)?.second?.copy(albumId = albumPage, trackNumber = number)
+            track(t, song, null, album.show, emptyList(), 0).copy(release = release, grouped = true)
+        }
+        return if (songs.isEmpty()) null else album.copy(songs = songs)
+    }
+
+    /**
+     * [items] with the songs of its albums, read a few at a time from the top; [onRead] is given
+     * the list after each few (false: no longer wanted). An album that can't be read stays a card.
+     */
+    suspend fun readAlbums(page: Page, items: List<Item>, onRead: suspend (List<Item>) -> Boolean) {
+        val library = LibraryJoin()
+        val out = items.toMutableList()
+        val wanted = items.indices.filter { (items[it] as? Item.Album)?.let { a -> a.songs == null } == true }
+        // The first one alone: it lists the albums' folder, which the others then find listed.
+        for (few in wanted.take(1).chunked(1) + wanted.drop(1).chunked(ALBUMS_AT_ONCE)) {
+            val read = coroutineScope {
+                few.map { i ->
+                    async { i to runCatching { withSongs(page.kind, page.id, items[i] as Item.Album, library) }.getOrNull() }
+                }.awaitAll()
+            }
+            read.forEach { (i, album) -> if (album != null) out[i] = album }
+            if (!onRead(out.toList())) return
+        }
+        val got = out.count { it is Item.Album && it.songs != null }
+        TrackLog.d(TAG, "series page ${page.id}: songs of $got of ${wanted.size} albums read")
     }
 
     // ── Songs ──────────────────────────────────────────────────────────────

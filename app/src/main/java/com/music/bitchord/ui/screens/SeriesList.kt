@@ -335,8 +335,8 @@ private fun yearOf(date: String?): String? = date?.take(4)?.takeIf { it.length =
 private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
     val items = SeriesV3.filtered(all, view.show, view.lang)
     val tracks = items.filterIsInstance<Item.Track>()
-    val releases = tracks.mapNotNull { it.release?.id }.distinct().size
-    val asAlbums = releases > 0 && view.focus == null && view.tab in view.alt
+    val releases = tracks.any { it.release != null } || items.any { it is Item.Album && it.songs != null }
+    val asAlbums = releases && view.focus == null && view.tab in view.alt
     val out = ArrayList<SRow>()
     if (asAlbums) {
         val shown = HashSet<String>()
@@ -370,15 +370,25 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
             val item = items[i]
             when (item) {
                 is Item.Heading -> { if (headed) out += SRow.Heading(item.text, "h$i"); i++ }
-                is Item.Album -> { out += card(item, "c$i", item.subtitle); i++ }
+                is Item.Album -> {
+                    // Its songs under its cover once they are read, a card until then. Keys by its place
+                    // here, so the list stays where it is while those above are read.
+                    val songs = item.songs
+                    val r = songs?.firstOrNull()?.release
+                    if (songs == null || r == null) out += card(item, "c$i", item.subtitle)
+                    else {
+                        out += SRow.AlbumHead(r, headLine(songs.first(), r), "c$i")
+                        songs.forEachIndexed { k, t -> out += SRow.Song(t, k + 1, "c$i-$k") }
+                    }
+                    i++
+                }
                 is Item.Video -> { out += SRow.Video(item, "v$i"); i++ }
                 is Item.Track -> {
                     val r = item.release
                     var end = i + 1
                     while (grouped && r != null && end < items.size && (items[end] as? Item.Track)?.release?.id == r.id) end++
                     if (grouped && r != null && (end - i >= 2 || item.grouped)) {
-                        val artist = item.subtitle.substringBefore(" · ")
-                        out += SRow.AlbumHead(r, listOfNotNull(artist.takeIf { it.isNotBlank() }, yearOf(r.date) ?: item.year?.toString()).joinToString(" · "), "a$i")
+                        out += SRow.AlbumHead(r, headLine(item, r), "a$i")
                         for (k in i until end) out += SRow.Song(row(items[k] as Item.Track), k - i + 1, "s$k")
                     } else {
                         out += SRow.Song(row(item), null, "s$i")
@@ -391,6 +401,10 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
     // A heading with nothing under it left (its releases shown above) goes too.
     return out.filterIndexed { k, r -> r !is SRow.Heading || (k + 1 < out.size && out[k + 1] !is SRow.Heading) }
 }
+
+/** What goes under an album's name: the artist of its first song and its year. */
+private fun headLine(first: Item.Track, r: SeriesV3.Release): String =
+    listOfNotNull(first.subtitle.substringBefore(" · ").takeIf { it.isNotBlank() }, yearOf(r.date) ?: first.year?.toString()).joinToString(" · ")
 
 private fun card(a: Item.Album, key: String, line: String) =
     SRow.Card(a.id, a.title, a.titleJp, line, a.cover, a.ytmBrowseId, key)
