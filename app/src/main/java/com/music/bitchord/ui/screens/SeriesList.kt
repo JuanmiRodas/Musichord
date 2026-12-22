@@ -102,6 +102,12 @@ private sealed class SRow {
 /** The tabs whose order is that of a discography: by date, or by kind when tapped again. */
 private const val DISCOGRAPHY = "discography"
 
+/** The tabs listed in order (OP1, OP2…) with nothing grouping their songs. */
+private val UNGROUPED = setOf("openings", "endings")
+
+/** The tabs without headings: the season or film of each song goes in its own line instead. */
+private val UNHEADED = UNGROUPED + "movies"
+
 /**
  * BitChord Audio: a catalog v3 series page (SERIES_PAGES_SPEC.md §10): its names, the pages
  * it links to, a tab per section (tapped again: albums ↔ songs, or by date ↔ by kind), chips
@@ -322,17 +328,15 @@ private fun LazyListScope.chips(body: SeriesBody, all: List<Item>, palette: Artw
 private fun yearOf(date: String?): String? = date?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) }
 
 /**
- * A tab's rows. Shown as albums (a card per release, Spotify's discography) when most of its
- * songs come on releases of several songs each, else as songs; tapping the tab again swaps.
- * As songs, the songs of one release come under a single header with its cover.
+ * A tab's rows: its songs; tapping the tab again shows a card per release instead (Spotify's
+ * discography). The songs of one release come under its cover and name, except the openings
+ * and endings, which are one plain list.
  */
 private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
     val items = SeriesV3.filtered(all, view.show, view.lang)
     val tracks = items.filterIsInstance<Item.Track>()
     val releases = tracks.mapNotNull { it.release?.id }.distinct().size
-    val withRelease = tracks.count { it.release != null }
-    val albumsFirst = tracks.isNotEmpty() && withRelease * 10 >= tracks.size * 6 && tracks.size >= releases * 2
-    val asAlbums = releases > 0 && view.focus == null && (albumsFirst != (view.tab in view.alt))
+    val asAlbums = releases > 0 && view.focus == null && view.tab in view.alt
     val out = ArrayList<SRow>()
     if (asAlbums) {
         val shown = HashSet<String>()
@@ -353,23 +357,31 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
             }
         }
     } else {
+        val grouped = view.tab !in UNGROUPED
+        val headed = view.tab !in UNHEADED
+        // Without headings, each song says its film, or its season when several are listed.
+        val named = !headed && (view.tab == "movies" || tracks.mapNotNull { it.show }.distinct().size > 1)
+        fun row(t: Item.Track): Item.Track {
+            val show = t.show?.takeIf { named }?.let { view.page.showTitle(it) ?: it } ?: return t
+            return t.copy(subtitle = listOf(t.subtitle, show).filter { it.isNotBlank() }.joinToString(" · "))
+        }
         var i = 0
         while (i < items.size) {
             val item = items[i]
             when (item) {
-                is Item.Heading -> { out += SRow.Heading(item.text, "h$i"); i++ }
+                is Item.Heading -> { if (headed) out += SRow.Heading(item.text, "h$i"); i++ }
                 is Item.Album -> { out += card(item, "c$i", item.subtitle); i++ }
                 is Item.Video -> { out += SRow.Video(item, "v$i"); i++ }
                 is Item.Track -> {
                     val r = item.release
                     var end = i + 1
-                    while (r != null && end < items.size && (items[end] as? Item.Track)?.release?.id == r.id) end++
-                    if (r != null && end - i >= 2) {
+                    while (grouped && r != null && end < items.size && (items[end] as? Item.Track)?.release?.id == r.id) end++
+                    if (grouped && r != null && (end - i >= 2 || item.grouped)) {
                         val artist = item.subtitle.substringBefore(" · ")
                         out += SRow.AlbumHead(r, listOfNotNull(artist.takeIf { it.isNotBlank() }, yearOf(r.date) ?: item.year?.toString()).joinToString(" · "), "a$i")
-                        for (k in i until end) out += SRow.Song(items[k] as Item.Track, k - i + 1, "s$k")
+                        for (k in i until end) out += SRow.Song(row(items[k] as Item.Track), k - i + 1, "s$k")
                     } else {
-                        out += SRow.Song(item, null, "s$i")
+                        out += SRow.Song(row(item), null, "s$i")
                     }
                     i = end
                 }

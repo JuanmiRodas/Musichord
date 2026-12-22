@@ -87,6 +87,8 @@ object SeriesV3 {
             override val lang: String? = null,
             val year: Int? = null,
             val release: Release? = null,
+            /** Listed under its album ([release]) in the section's file: that album's cover and name head it, even on its own. */
+            val grouped: Boolean = false,
         ) : Item()
 
         data class Album(
@@ -267,7 +269,10 @@ object SeriesV3 {
                 ?: g.optString("id").takeIf { it.isNotBlank() }?.let(::groupName)
             val show = g.optString("show").takeIf { it.isNotBlank() }
                 ?: g.optString("id").removePrefix("animethemes-").takeIf { g.optString("id").startsWith("animethemes-") }
-            heading?.let { out += Item.Heading(if (g.optString("id").startsWith("animethemes-")) "AnimeThemes · " + (page.showTitle(show) ?: show) else it, show) }
+            // BitChord Audio: an album's songs come under its cover and name (its own release, whatever
+            // single each song also came out on), so the album's name isn't a heading as well.
+            val album = releaseOf(g.optJSONObject("release"))?.takeIf { g.optJSONArray("songs").objects().isNotEmpty() }
+            if (album == null) heading?.let { out += Item.Heading(if (g.optString("id").startsWith("animethemes-")) "AnimeThemes · " + (page.showTitle(show) ?: show) else it, show) }
             // Songs gathered from several releases (a dub's movie songs) in the order they came out;
             // an album's own tracks keep the album's order.
             val songs = g.optJSONArray("songs").objects()
@@ -275,7 +280,8 @@ object SeriesV3 {
                 songs.mapNotNull { it.optJSONObject("release")?.optString("id")?.takeIf { id -> id.isNotBlank() } }.distinct().size == 1
             (if (oneRelease) songs else songs.sortedBy { yearOf(it) ?: Int.MAX_VALUE }).forEach { s ->
                 val built = build(s, library)
-                out += track(s, built?.second, null, show, emptyList(), 0)
+                val t = track(s, built?.second, null, show, emptyList(), 0)
+                out += if (album != null) t.copy(release = album, grouped = true) else t
             }
             g.optJSONArray("items").objects().forEach { item -> out += itemOf(page, item, show, g.optString("id").takeIf { it.isNotBlank() }) }
         }
@@ -332,11 +338,7 @@ object SeriesV3 {
         val version = o.optString("version").takeIf { it.isNotBlank() && it != "null" }
         val subtitle = (listOf(artist) + extra.map(::latinOf) + listOfNotNull(version?.takeIf { it != "original" && it != "localized" }?.replace('_', ' ')))
             .filter { it.isNotBlank() }.joinToString(" · ")
-        val rel = o.optJSONObject("release")?.let { r ->
-            val id = r.optString("id").takeIf { it.isNotBlank() } ?: return@let null
-            val (rt, rj) = names(null, r.optString("title").ifBlank { id })
-            Release(id, rt, rj, SeriesCatalog.anyUrl(r.optString("cover").takeIf { it.isNotBlank() }), r.optString("date").takeIf { it.isNotBlank() }, r.optString("type").takeIf { it.isNotBlank() })
-        }
+        val rel = releaseOf(o.optJSONObject("release"))
         return Item.Track(
             key = o.optString("rec").ifBlank { title + artist },
             slot = slot,
@@ -351,6 +353,13 @@ object SeriesV3 {
             year = yearOf(o),
             release = rel,
         )
+    }
+
+    private fun releaseOf(r: JSONObject?): Release? {
+        if (r == null) return null
+        val id = r.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val (rt, rj) = names(null, r.optString("title").ifBlank { id })
+        return Release(id, rt, rj, SeriesCatalog.anyUrl(r.optString("cover").takeIf { it.isNotBlank() }), r.optString("date").takeIf { it.isNotBlank() }, r.optString("type").takeIf { it.isNotBlank() })
     }
 
     private fun yearOf(o: JSONObject): Int? =
