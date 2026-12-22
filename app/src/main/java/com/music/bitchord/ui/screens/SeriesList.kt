@@ -102,7 +102,7 @@ private sealed class SRow {
 /** The tabs whose order is that of a discography: by date, or by kind when tapped again. */
 private const val DISCOGRAPHY = "discography"
 
-/** The tabs listed in order (OP1, OP2…) with nothing grouping their songs. */
+/** The tabs listed in order (OP1, OP2…) with nothing grouping their songs; a dub language's own tab is another. */
 private val UNGROUPED = setOf("openings", "endings")
 
 /** The tabs without headings: the season or film of each song goes in its own line instead. */
@@ -357,7 +357,8 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
             }
         }
     } else {
-        val grouped = view.tab !in UNGROUPED
+        // A dub language's tab is its openings and endings: no albums either, under each season's name.
+        val grouped = view.tab !in UNGROUPED && !SeriesV3.isDubLanguage(view.tab)
         val headed = view.tab !in UNHEADED
         // Without headings, each song says its film, or its season when several are listed.
         val named = !headed && (view.tab == "movies" || tracks.mapNotNull { it.show }.distinct().size > 1)
@@ -429,7 +430,7 @@ private fun discographyRows(view: SeriesView, own: List<Item>): List<SRow> {
             // A release a tab lists (an opening's single) is filed under that tab, the discography's data kept.
             if (had == null) {
                 byId[r.id] = Entry(Item.Album(r.id, r.title, "", r.cover, null, titleJp = r.titleJp, type = r.type, date = r.date), section.id, r.date ?: t.year?.toString())
-            } else if (had.kind in DISCOGRAPHY_GROUPS && section.id != "dubs") {
+            } else if (had.kind in DISCOGRAPHY_GROUPS && !SeriesV3.isDubs(section.id)) {
                 byId[r.id] = Entry(had.album, section.id, had.date ?: r.date ?: t.year?.toString())
             }
         }

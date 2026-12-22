@@ -32,6 +32,12 @@ object SeriesV3 {
     private const val TAG = "BitChord"
     private const val ALBUMS_AT_ONCE = 6
 
+    /** Whether the section [id] is dubbed songs: "dubs", or one language's own tab ("dubs-es-ES"). */
+    fun isDubs(id: String): Boolean = id == "dubs" || isDubLanguage(id)
+
+    /** Whether the section [id] is the tab of one dub language, whichever it is ("dubs-es-ES"). */
+    fun isDubLanguage(id: String): Boolean = id.startsWith("dubs-")
+
     class Show(val id: String, val title: String, val detail: String, val poster: String?)
 
     class Section(val id: String, val title: String, val count: Int, val files: List<String>)

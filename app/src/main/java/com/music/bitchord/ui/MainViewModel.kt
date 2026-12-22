@@ -4787,9 +4787,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var song = rec?.let { com.music.bitchord.data.catalog.CatalogSongs.songOfRec(it) }
                 ?: rec?.let { runCatching { com.music.bitchord.data.catalog.SongSeries.songOfRec(it) }.getOrNull() }
             if (song == null && rec != null) {
-                for (id in listOf("openings", "endings", "movies", "inserts", "characters", "dubs")) {
+                val ids = view.page.sections.map { it.id }
+                val wanted = listOf("openings", "endings", "movies", "inserts", "characters", "dubs").filter { it in ids } +
+                    ids.filter { com.music.bitchord.data.catalog.SeriesV3.isDubLanguage(it) }
+                for (id in wanted) {
                     if (view.content[id] is UiState.Success) continue
-                    if (view.page.sections.none { it.id == id }) continue
                     loadSeriesSection(browseId, id)
                     withTimeoutOrNull(15_000) {
                         _seriesViews.first { v -> v[browseId]?.content?.get(id).let { it != null && it !is UiState.Loading } }
