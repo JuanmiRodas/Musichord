@@ -5,6 +5,7 @@ import android.util.JsonReader
 import android.util.JsonToken
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.catalog.SeriesCatalog
+import com.music.bitchord.data.covers.ReleaseCovers
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.RemoteArtworkStore
 import com.music.bitchord.data.settings.AppSettings
@@ -154,7 +155,7 @@ object LibraryCovers {
         }
     }
 
-    private fun norm(path: String) = Normalizer.normalize(path.trim().trim('/'), Normalizer.Form.NFC)
+    internal fun norm(path: String) = Normalizer.normalize(path.trim().trim('/'), Normalizer.Form.NFC)
 
     private val DISC = Regex("""(?i)^(disc|disk|cd|disco)\s*\d+$""")
 
@@ -176,21 +177,29 @@ object LibraryCovers {
      * (or, for a "Disc 2" folder, the album's above it). Null when the library has none.
      */
     fun coverFor(id: String?): String? {
-        if (id.isNullOrBlank() || byFolder.isEmpty()) return null
+        var folder = folderOf(id) ?: return null
+        val base = SeriesCatalog.libraryUrl() ?: return null
+        // BitChord Audio: the cover you picked for the album comes first.
+        ReleaseCovers.ofFolder(folder)?.let { return it }
+        val cover = byFolder[folder] ?: run {
+            if (DISC.matches(folder.substringAfterLast('/'))) {
+                folder = folder.substringBeforeLast('/', "")
+                ReleaseCovers.ofFolder(folder)?.let { return it }
+                byFolder[folder]
+            } else null
+        } ?: return null
+        return base + SeriesCatalog.encodePath(DIR + cover)
+    }
+
+    /** The folder of the library the file [id] is in ("Garnet Crow/Singles/2000 - flying"). */
+    fun folderOf(id: String?): String? {
+        if (id.isNullOrBlank()) return null
         val url = WebDavConfig.fileUrlOf(id) ?: id.takeIf { it.startsWith("http") } ?: return null
         val base = SeriesCatalog.libraryUrl() ?: return null
         fun decode(u: String) = runCatching { java.net.URLDecoder.decode(u.replace("+", "%2B"), "UTF-8") }.getOrDefault(u)
         val file = decode(url.substringAfter("://").substringAfter('/'))
         val root = decode(base.substringAfter("://").substringAfter('/')).trimEnd('/') + "/"
         if (!file.startsWith(root)) return null
-        var folder = norm(file.removePrefix(root).substringBeforeLast('/', ""))
-        if (folder.isEmpty()) return null
-        val cover = byFolder[folder] ?: run {
-            if (DISC.matches(folder.substringAfterLast('/'))) {
-                folder = folder.substringBeforeLast('/', "")
-                byFolder[folder]
-            } else null
-        } ?: return null
-        return base + SeriesCatalog.encodePath(DIR + cover)
+        return norm(file.removePrefix(root).substringBeforeLast('/', "")).takeIf { it.isNotEmpty() }
     }
 }

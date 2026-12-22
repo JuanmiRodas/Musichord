@@ -240,7 +240,7 @@ object ArtistPages {
     internal fun shelfItem(c: Card, cover: (String?) -> String?, fallback: String? = null) = ShelfItem(
         title = c.title,
         subtitle = (mark(c.source) + listOfNotNull(c.singer, c.year.takeIf { it.isNotEmpty() }).joinToString(" · ")).trim(),
-        thumbnailUrl = cover(c.cover ?: fallback),
+        thumbnailUrl = com.music.bitchord.data.covers.ReleaseCovers.urlOf(listOf(c.id, RELEASE + c.id)) ?: cover(c.cover ?: fallback),
         videoId = null,
         // Only on YouTube Music: its own page there. Else the release with each song's best copy.
         browseId = if (c.source == "yt" && c.id.startsWith("MPREb")) c.id else RELEASE + c.id,

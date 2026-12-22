@@ -5933,7 +5933,11 @@ private fun BitChordApp(
                     }
                 },
                 // BitChord Audio: the whole release at once.
-                onChangeCover = act { songs -> com.music.bitchord.ui.components.CoverPicker.open(songs) }
+                onChangeCover = act { songs ->
+                    // An album's cover is its own; a playlist's is its songs'.
+                    if (target.type == BrowseType.PLAYLIST) com.music.bitchord.ui.components.CoverPicker.open(songs)
+                    else com.music.bitchord.ui.components.CoverPicker.openRelease(target.browseId, target.title, songs)
+                }
                     .takeIf { target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST || target.type == BrowseType.OTHER },
                 onEditInfo = act { songs -> com.music.bitchord.ui.components.MetadataEditor.open(songs) }
                     .takeIf { target.type == BrowseType.ALBUM || target.type == BrowseType.OTHER },

@@ -392,6 +392,9 @@ fun DetailScreen(
     /** BitChord Audio: an artist page's "Liked songs" row — opens them. */
     onOpenLikedByArtist: ((name: String, artistBrowseId: String, count: Int) -> Unit)? = null,
 ) {
+    // BitChord Audio: an album under the cover picked for it, or found when it was given none.
+    @Suppress("NAME_SHADOWING")
+    val page = com.music.bitchord.ui.components.rememberWithReleaseCover(page)
     // BitChord Audio: a series page opened on a song goes to that song's row.
     SeriesFocusScroll(series, listState)
     val shuffleVm: com.music.bitchord.ui.MainViewModel = androidx.lifecycle.viewmodel.compose.viewModel()
@@ -402,7 +405,11 @@ fun DetailScreen(
         // Searching a series page looks through every tab.
         LaunchedEffect(searching) { if (searching) series.onLoadAll() }
     }
-    val rawSongs = (page.songs as? UiState.Success)?.data.orEmpty()
+    // BitChord Audio: a song of the album with no picture of its own shows the album's.
+    val rawSongs = remember(page.songs, page.thumbnailUrl, page.type) {
+        val all = (page.songs as? UiState.Success)?.data.orEmpty()
+        if (page.type != BrowseType.ALBUM) all else all.map { com.music.bitchord.data.covers.ReleaseCovers.inherit(it, page.thumbnailUrl) }
+    }
     // A folder keeps its own sort — the one its top bar menu sets — rather
     // than the per-page one a release takes.
     val folderSort = folder?.sort

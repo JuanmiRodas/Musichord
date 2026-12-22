@@ -36,9 +36,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.music.bitchord.R
+import com.music.bitchord.data.catalog.SeriesV3
 import com.music.bitchord.data.covers.CoverOverrides
 import com.music.bitchord.data.covers.CoverSources
 import com.music.bitchord.data.covers.CoverWriter
+import com.music.bitchord.data.covers.ReleaseCovers
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.AlbumSources
 import com.music.bitchord.data.sources.ArtistLinks
@@ -63,22 +65,49 @@ object CoverPicker {
     var songs: List<Song>? = null
         private set
 
-    fun open(song: Song) { songs = null; _song.value = song }
+    /**
+     * Set when opened for a release (an album, a single): the cover picked is that release's
+     * ([com.music.bitchord.data.covers.ReleaseCovers]), its songs' only when asked for.
+     */
+    class Release(val browseId: String, val title: String, val refs: List<String>)
+
+    @Volatile
+    var release: Release? = null
+        private set
+
+    fun open(song: Song) { release = null; songs = null; _song.value = song }
+
+    /** For the release page [browseId], or an album of the phone with no page (null). */
+    fun openRelease(browseId: String?, title: String, of: List<Song>) {
+        val id = browseId ?: "local:$title"
+        openRelease(Release(id, title, listOfNotNull(ReleaseCovers.idOf(id), ReleaseCovers.folderRef(title, of))), of.firstOrNull()?.artist.orEmpty(), of)
+    }
+
+    /** [of] empty: read from the catalogue when the release is one of a series page. */
+    fun openRelease(which: Release, artist: String, of: List<Song>) {
+        release = which
+        songs = of
+        // What the covers are searched by: the release, not one of its songs.
+        _song.value = Song(videoId = "release:" + which.browseId, title = which.title, artist = artist, thumbnailUrl = null, albumName = which.title)
+    }
 
     /** For several songs at once — the first one's covers are offered, all of them get the pick. */
     fun open(many: List<Song>) {
         val first = many.firstOrNull() ?: return
+        release = null
         songs = many
         _song.value = first
     }
 
-    fun close() { songs = null; _song.value = null }
+    fun close() { release = null; songs = null; _song.value = null }
 }
 
 /**
  * BitChord Audio: every cover on offer for a song ([CoverSources]) to pick
- * from; then which songs of its album get it too (all ticked to start with),
- * and whether it is also written into your pCloud files (ticked).
+ * from; then which songs of its album get it too (none to start with: they keep
+ * theirs), and whether it is also written into your pCloud files (ticked). For a
+ * release, the cover is the release's, and its songs are left as they are unless
+ * that is ticked.
  */
 @Composable
 fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
@@ -86,17 +115,29 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
     val app = context.applicationContext
     var covers by remember(song.videoId) { mutableStateOf<List<CoverSources.Cover>?>(null) }
     val broken = remember(song.videoId) { mutableStateListOf<String>() }
-    val current = remember(song.videoId) { CoverOverrides.get(song) }
+    val release = remember(song.videoId) { CoverPicker.release }
+    var refs by remember(song.videoId) { mutableStateOf(release?.refs.orEmpty()) }
+    var forSongs by remember(song.videoId) { mutableStateOf(release == null) }
+    val current = remember(song.videoId) { if (release != null) ReleaseCovers.sourceOf(release.refs) else CoverOverrides.get(song) }
     var picked by remember(song.videoId) { mutableStateOf(current) }
     var albumSongs by remember(song.videoId) { mutableStateOf<List<Song>>(emptyList()) }
     val chosen = remember(song.videoId) { mutableStateListOf<String>() }
     var saveToFiles by remember(song.videoId) { mutableStateOf(true) }
 
     LaunchedEffect(song.videoId) {
-        albumSongs = CoverPicker.songs?.filter { it.videoId != song.videoId }
+        val given = CoverPicker.songs
+        // A release of a series page: its songs, and all it is known by, as the catalogue has them.
+        val listed = release?.let { ReleaseCovers.seriesAlbum(it.browseId) }?.let { (kind, page, id) ->
+            withContext(Dispatchers.IO) { runCatching { SeriesV3.album(kind, page, id) }.getOrNull() }?.also { (o, _) ->
+                val (title, titleJp) = SeriesV3.names(o.optJSONObject("names"), o.optString("title").ifBlank { release.title })
+                refs = (refs + ReleaseCovers.refs("$kind/$page", id, title, titleJp, o.optString("type"), o.optString("date"), o.optString("folder"))).distinct()
+            }?.second
+        }
+        albumSongs = listed ?: given?.filter { it.videoId != song.videoId }
             ?: withContext(Dispatchers.Default) { albumOf(song) }
         chosen.clear()
-        albumSongs.forEach { chosen += it.videoId }
+        // Several songs chosen, or a release's once asked for: all of them. A song's album keeps its own.
+        if (given != null) albumSongs.forEach { chosen += it.videoId }
     }
     // BitChord Audio: the search terms can be changed and searched again.
     var query by remember(song.videoId) { mutableStateOf(CoverSources.defaultQuery(song)) }
@@ -130,7 +171,20 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
 
     fun applyCover() {
         val url = picked ?: return
-        val targets = listOf(song) + albumSongs.filter { it.videoId in chosen }
+        if (release != null) {
+            val known = refs
+            CoroutineScope(Dispatchers.IO).launch {
+                val kept = ReleaseCovers.set(known, release.title, url)
+                withContext(Dispatchers.Main) {
+                    android.widget.Toast.makeText(app, if (kept) R.string.cover_release_set else R.string.cover_release_failed, android.widget.Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+        val targets = listOfNotNull(song.takeIf { release == null }) + albumSongs.filter { forSongs && it.videoId in chosen }
+        if (targets.isEmpty()) {
+            onDismiss()
+            return
+        }
         // BitChord Audio: also on the copies the song is shown as — the file of yours that
         // plays in its place, on its own album ("Guapa" under a YouTube single). Set only on
         // the song, the cover never showed where that copy stands in for it, and came "back".
@@ -186,7 +240,7 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
         title = { Text(stringResource(R.string.cover_title)) },
         text = {
             Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
-                Text("${song.title} · ${song.artist}", style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                Text(listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
                 Spacer(Modifier.padding(4.dp))
                 SearchTermsField(
                     value = query,
@@ -251,7 +305,24 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
                         }
                     }
                 }
-                if (albumSongs.isNotEmpty()) {
+                if (release != null && albumSongs.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(top = 10.dp).clickable { forSongs = !forSongs },
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = forSongs, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Column {
+                            Text(stringResource(R.string.cover_release_songs), style = MaterialTheme.typography.bodyMedium)
+                            Text(
+                                stringResource(R.string.cover_release_songs_hint),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (forSongs && albumSongs.isNotEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
                         Text(
                             stringResource(R.string.cover_album_songs, albumSongs.size),
@@ -303,7 +374,7 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
                         }
                     }
                 }
-                Row(
+                if (forSongs) Row(
                     Modifier.fillMaxWidth().padding(top = 10.dp).clickable { saveToFiles = !saveToFiles },
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -322,7 +393,8 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
             Row {
                 if (current != null) {
                     TextButton(onClick = {
-                        CoverOverrides.clear(listOf(song) + albumSongs.filter { it.videoId in chosen })
+                        if (release != null) ReleaseCovers.clear(refs)
+                        if (forSongs) CoverOverrides.clear(listOfNotNull(song.takeIf { release == null }) + albumSongs.filter { it.videoId in chosen })
                         onDismiss()
                     }) { Text(stringResource(R.string.cover_reset)) }
                 }
