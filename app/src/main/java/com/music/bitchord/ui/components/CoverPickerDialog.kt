@@ -213,7 +213,8 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
                                 Column(Modifier.weight(1f).padding(bottom = 6.dp)) {
                                     val selected = picked == c.url
                                     AsyncImage(
-                                        model = c.url,
+                                        // BitChord Audio: the picture itself, not a copy kept under its address.
+                                        model = com.music.bitchord.data.covers.OfflineCovers.real(c.url),
                                         contentDescription = c.detail,
                                         contentScale = ContentScale.Crop,
                                         onError = { broken += c.url },

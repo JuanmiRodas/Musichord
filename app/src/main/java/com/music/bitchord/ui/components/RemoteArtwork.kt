@@ -33,8 +33,9 @@ fun rememberRemoteArtworkUrl(song: Song?): String? {
     val context = LocalContext.current
     // BitChord Audio: the cover picked for this song, wherever it plays from.
     val coversVersion by com.music.bitchord.data.covers.CoverOverrides.version.collectAsState()
-    val picked = remember(song?.title, song?.artist, coversVersion) {
+    val picked = remember(song?.title, song?.artist, song?.albumName, coversVersion) {
         song?.let { com.music.bitchord.data.covers.CoverOverrides.get(it) }
+            ?.let(com.music.bitchord.data.covers.OfflineCovers::fresh)
     }
     if (picked != null) return picked
     val key = song?.let { it.videoId to it.thumbnailUrl }
