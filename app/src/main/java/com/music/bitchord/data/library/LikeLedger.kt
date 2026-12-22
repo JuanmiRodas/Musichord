@@ -58,6 +58,8 @@ class LikeLedger(
         val at: Long,
         val by: String,
         val info: Info,
+        /** Its ids YouTube took the like of but hasn't listed: some it never does. */
+        val told: Set<String> = emptySet(),
     )
 
     private val entries = LinkedHashMap<String, Entry>()
@@ -70,6 +72,12 @@ class LikeLedger(
     var walkedAt = 0L
         private set
     private var metaChanged = false
+
+    /**
+     * Files from before [Entry.told] counted what YouTube was told as listed by it: until its
+     * whole list is read once more, a song missing from it says nothing.
+     */
+    private var seenIsListed = true
 
     /** Lines of the file that couldn't be read (one, the last, after a crash mid-write). */
     var unreadable = 0
@@ -177,9 +185,10 @@ class LikeLedger(
                 val e = Entry(freeKey(id), setOf(id), setOf(id), emptySet(), setOf(id), true, since, by, info)
                 put(e)
                 likes += e
-            } else if (id !in known.seen || (known.liked && id !in known.on && id !in known.off)) {
+            } else if (id !in known.seen || id in known.told || (known.liked && id !in known.on && id !in known.off)) {
                 put(known.copy(
                     seen = known.seen + id,
+                    told = known.told - id,
                     on = if (known.liked && id !in known.off) known.on + id else known.on,
                     info = known.info.or(info),
                 ))
@@ -191,8 +200,9 @@ class LikeLedger(
             val before = entries.values.count { it.liked && it.seen.isNotEmpty() }
             val missing = entries.values.filter { it.liked && it.at < since && it.seen.isNotEmpty() && it.seen.none(listed::contains) }
             if (missing.size > maxOf(MOST_AT_ONCE, before / 50)) held += missing
+            else if (!seenIsListed) for (e in missing) put(e.copy(seen = emptySet(), told = e.told + e.seen))
             else for (e in missing) {
-                val now = e.copy(liked = false, on = emptySet(), seen = emptySet(), at = since, by = by)
+                val now = e.copy(liked = false, on = emptySet(), seen = emptySet(), told = emptySet(), at = since, by = by)
                 put(now)
                 gone += now
             }
@@ -202,6 +212,7 @@ class LikeLedger(
                     if (left.size != e.seen.size) put(e.copy(seen = left))
                 }
                 walkedAt = since
+                seenIsListed = true
                 metaChanged = true
             }
         }
@@ -217,8 +228,8 @@ class LikeLedger(
     fun forYouTube(isYouTube: (String) -> Boolean): Map<String, Boolean> {
         val out = LinkedHashMap<String, Boolean>()
         for (e in entries.values) {
-            for (id in e.seen) if (!e.liked || id in e.off) out[id] = false
-            if (e.liked && (walkedAt > 0L || e.by != BEFORE) && e.seen.none { it !in e.off }) {
+            for (id in e.seen + e.told) if (!e.liked || id in e.off) out[id] = false
+            if (e.liked && (walkedAt > 0L || e.by != BEFORE) && (e.seen + e.told).none { it !in e.off }) {
                 (e.on.lastOrNull { isYouTube(it) && it !in e.off } ?: e.ids.lastOrNull { isYouTube(it) && it !in e.off })?.let { out[it] = true }
             }
         }
@@ -229,7 +240,7 @@ class LikeLedger(
     @Synchronized
     fun youtubeTold(id: String, like: Boolean) {
         val e = entryOf(id) ?: return
-        put(e.copy(seen = if (like) e.seen + id else e.seen - id))
+        put(if (!like) e.copy(seen = e.seen - id, told = e.told - id) else if (id in e.seen) e else e.copy(told = e.told + id))
         write()
     }
 
@@ -270,7 +281,7 @@ class LikeLedger(
     @Synchronized
     fun document(): Map<String, String> = entries.values.associate { e ->
         // In one order, so two devices that know the same say the same.
-        e.key to json(e.copy(ids = e.ids.toSortedSet(), on = e.on.toSortedSet(), off = e.off.toSortedSet(), seen = emptySet())).toString()
+        e.key to json(e.copy(ids = e.ids.toSortedSet(), on = e.on.toSortedSet(), off = e.off.toSortedSet(), seen = emptySet(), told = emptySet())).toString()
     }
 
     /** Entries from another device's [document]: each by its date, whatever the order. */
@@ -338,6 +349,7 @@ class LikeLedger(
             on = on,
             off = a.off + b.off - last.on,
             seen = a.seen + b.seen,
+            told = a.told + b.told - a.seen - b.seen,
             info = a.info.or(b.info),
         )
         put(e)
@@ -377,7 +389,7 @@ class LikeLedger(
             if (o == null) { unreadable++; mustRewrite = true; continue }
             (o["del"] as? JsonArray)?.forEach { remove((it as JsonPrimitive).content) }
             (o["put"] as? JsonArray)?.forEach { put(read(it as JsonObject)) }
-            (o["walked"] as? JsonPrimitive)?.longOrNull?.let { walkedAt = it }
+            (o["walked"] as? JsonPrimitive)?.longOrNull?.let { walkedAt = it; seenIsListed = it == 0L || o["told"] != null }
         }
         changed.clear()
         if (mustRewrite) rewrite()
@@ -423,7 +435,10 @@ class LikeLedger(
     private fun line(put: List<Entry>, del: List<String>): String = buildJsonObject {
         if (del.isNotEmpty()) put("del", array(del))
         if (put.isNotEmpty()) put("put", JsonArray(put.map(::json)))
-        if (put.isEmpty() || metaChanged) put("walked", JsonPrimitive(walkedAt))
+        if (put.isEmpty() || metaChanged) {
+            put("walked", JsonPrimitive(walkedAt))
+            if (seenIsListed) put("told", JsonPrimitive(true))
+        }
     }.toString() + "\n"
 
     private fun array(ids: Collection<String>) = JsonArray(ids.map(::JsonPrimitive))
@@ -434,6 +449,7 @@ class LikeLedger(
         if (e.on.isNotEmpty()) put("on", array(e.on))
         if (e.off.isNotEmpty()) put("off", array(e.off))
         if (e.seen.isNotEmpty()) put("yt", array(e.seen))
+        if (e.told.isNotEmpty()) put("told", array(e.told))
         put("like", JsonPrimitive(e.liked))
         put("at", JsonPrimitive(e.at))
         put("by", JsonPrimitive(e.by))
@@ -451,6 +467,7 @@ class LikeLedger(
             key = str("k")!!, ids = set("ids"), on = set("on"), off = set("off"), seen = set("yt"),
             liked = str("like") == "true", at = str("at")?.toLongOrNull() ?: 0L, by = str("by").orEmpty(),
             info = Info(str("t").orEmpty(), str("a").orEmpty(), str("l"), (o["s"] as? JsonPrimitive)?.intOrNull, str("c")),
+            told = set("told"),
         )
     }
 

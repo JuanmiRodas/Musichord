@@ -157,6 +157,14 @@ class AudioForkTest {
     }
 
     @Test
+    fun `a like YouTube doesn't list keeps its place`() {
+        val list = listOf("n", "a", "b", "c").map(::s)
+        val saved = listOf("p", "a", "gone", "q", "b", "c", "z").map(::s)
+        assertEquals(listOf("n", "p", "a", "q", "b", "c", "z"), LikedMusicCache.held(list, saved) { it != "gone" }.map { it.videoId })
+        assertEquals(list, LikedMusicCache.held(list, list) { true })
+    }
+
+    @Test
     fun `no overlap means walking the whole list`() {
         assertNull(LikedMusicCache.merge(listOf("x", "y").map(::s), listOf("a", "b").map(::s)))
     }

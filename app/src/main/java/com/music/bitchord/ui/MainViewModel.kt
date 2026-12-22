@@ -2625,6 +2625,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // drop(1): the current value is just the count so far, not a play.
             PlaybackTracker.registeredPlays.drop(1).collect { homeStale = true }
         }
+        // BitChord Audio: an open Liked Music page follows the list: a song liked from another
+        // page (a version put in another's place) is there on the way back.
+        viewModelScope.launch {
+            combine(LikedMusicCache.likedSongs, com.music.bitchord.data.LocalLikes.liked) { liked, _ -> liked }
+                .drop(1).debounce(400).collectLatest { liked ->
+                    fun open(p: DetailPage) = p.browseId in LikedMusicCache.IDS && p.continuation == null &&
+                        p.songs is UiState.Success && fillInJobs[p.browseId]?.isActive != true
+                    if (liked.isEmpty() || _detailStack.value.none(::open)) return@collectLatest
+                    val shown = withContext(Dispatchers.Default) { withLocalLikes(liked) }
+                    _detailStack.value = _detailStack.value.map { p ->
+                        if (open(p) && (p.songs as UiState.Success).data != shown) p.copy(songs = UiState.Success(shown)) else p
+                    }
+                }
+        }
         viewModelScope.launch {
             BoundedContextRequests.snapshot.collect { snapshot ->
                 snapshot?.let(::applyBoundedContextSnapshot)
@@ -5155,6 +5169,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (index < 0) return
         val page = stack[index]
         if (page.type != BrowseType.ALBUM && page.type != BrowseType.PLAYLIST) return
+        // BitChord Audio: Liked Music is all here already, from its saved list. What plays is a
+        // copy whose rows YouTube numbered differently: added in, it doubled the list to 7,800.
+        if (browseId in LikedMusicCache.IDS && LikedMusicCache.likedSongs.value.isNotEmpty()) return
         // Exactly one loader walks the continuation. While the service owns
         // it the page's own fill-in stops; when the service gives up (or never
         // took it — a party, a Cast race) the page resumes from the newest token.

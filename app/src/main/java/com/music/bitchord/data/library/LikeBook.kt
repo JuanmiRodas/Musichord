@@ -66,6 +66,9 @@ object LikeBook {
     val unliked: Map<String, Long>? get() = if (leads) unlikedIds else null
     @Volatile private var unlikedIds: Map<String, Long>? = null
 
+    /** Whether [id] itself holds a like here, whatever YouTube lists. */
+    fun holds(id: String): Boolean = book?.entryOf(id)?.let { it.liked && id in it.on && id !in it.off } == true
+
     private fun mine(): Boolean {
         val now = LikedMusicCache.lastProfile ?: return true // Not read yet.
         return now == (prefs?.getString(PROFILE, null) ?: return true)

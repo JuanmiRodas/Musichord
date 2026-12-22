@@ -53,6 +53,31 @@ class LikeLedgerTest {
         assertTrue(l.forYouTube(::yt).isEmpty())
     }
 
+    @Test fun `a like YouTube takes and never lists stays, and is told once`() {
+        val f = File(tmp.root, "told.jsonl")
+        val l = ledger(f)
+        l.youtubeListed(listOf("y1" to Info("a")), whole = true, since = 5)
+        l.change(true, 10, "phone", listOf("y2"))
+        l.youtubeTold("y2", true)
+        val r = ledger(f).youtubeListed(listOf("y1" to Info("a")), whole = true, since = 99)
+        assertTrue(r.unlikes.isEmpty())
+        val again = ledger(f)
+        assertTrue(again.isLiked("y2")); assertTrue(again.forYouTube(::yt).isEmpty())
+        // Listed once and then gone: un-liked there.
+        again.youtubeListed(listOf("y1" to Info("a"), "y2" to Info("b")), whole = true, since = 100)
+        assertEquals(1, again.youtubeListed(listOf("y1" to Info("a")), whole = true, since = 101).unlikes.size)
+        assertFalse(again.isLiked("y2"))
+    }
+
+    @Test fun `a file that counted told as listed un-likes nothing the first time`() {
+        val f = File(tmp.root, "old.jsonl")
+        f.writeText("""{"put":[{"k":"y1","ids":["y1"],"on":["y1"],"yt":["y1"],"like":true,"at":3,"by":"phone","t":"a"},{"k":"y2","ids":["y2"],"on":["y2"],"yt":["y2"],"like":true,"at":4,"by":"phone","t":"b"}]}""" + "\n" + """{"walked":5}""" + "\n")
+        assertTrue(ledger(f).youtubeListed(listOf("y1" to Info("a")), whole = true, since = 99).unlikes.isEmpty())
+        val l = ledger(f)
+        assertTrue(l.isLiked("y2")); assertTrue(l.forYouTube(::yt).isEmpty())
+        assertEquals("y1", l.youtubeListed(emptyList(), whole = true, since = 200).unlikes.single().key)
+    }
+
     @Test fun `YouTube listing an un-liked song doesn't bring it back, and it is told again`() {
         val l = ledger()
         l.change(false, 10, "phone", listOf("y1"))

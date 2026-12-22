@@ -132,7 +132,7 @@ object LikedMusicCache {
             next = page.continuation
         }
         LikeBook.youtubeListed(all, whole = true, since = since)
-        val kept = alive(all)
+        val kept = withHeld(alive(all), _likedSongs.value)
         save(profile, kept)
         walkedWhole()
         TrackLog.d("BitChord", "liked music: whole list walked — ${kept.size} songs saved (${all.size - kept.size} un-liked here left out)")
@@ -475,6 +475,32 @@ object LikedMusicCache {
         val reach = fresh.size + 50
         val anchor = fresh.asReversed().firstNotNullOfOrNull { savedIndex[it.videoId]?.takeIf { i -> i < reach } } ?: return null
         val inFresh = fresh.mapTo(HashSet()) { it.videoId }
-        return placed((fresh + starred(saved.drop(anchor + 1)).filterNot { it.videoId in inFresh }).distinctBy { it.videoId })
+        val merged = (fresh + starred(saved.drop(anchor + 1)).filterNot { it.videoId in inFresh }).distinctBy { it.videoId }
+        return placed(withHeld(merged, saved.take(anchor + 1)))
+    }
+
+    /**
+     * BitChord Audio: [list] — what YouTube gives — with the songs of [saved] it doesn't, while
+     * BitChord's own list has them as liked: some YouTube takes the like of and never lists, or
+     * lists much later. Each stays in front of the song it was in front of.
+     */
+    private fun withHeld(list: List<Song>, saved: List<Song>): List<Song> = if (LikeBook.leads) held(list, saved) { LikeBook.holds(it) } else list
+
+    internal fun held(list: List<Song>, saved: List<Song>, liked: (String) -> Boolean): List<Song> {
+        val there = list.mapTo(HashSet(list.size * 2)) { it.videoId }
+        val before = HashMap<String?, ArrayList<Song>>()
+        var next: String? = null
+        for (s in saved.asReversed()) {
+            if (s.videoId in there) next = s.videoId
+            else if (liked(s.videoId)) before.getOrPut(next) { ArrayList() }.add(0, s)
+        }
+        if (before.isEmpty()) return list
+        val out = ArrayList<Song>(list.size + before.size)
+        for (s in list) {
+            before.remove(s.videoId)?.let(out::addAll)
+            out += s
+        }
+        before.values.forEach(out::addAll) // At the very end of the saved list.
+        return out.distinctBy { it.videoId }
     }
 }
