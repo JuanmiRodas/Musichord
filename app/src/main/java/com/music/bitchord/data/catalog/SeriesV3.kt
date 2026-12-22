@@ -45,7 +45,21 @@ object SeriesV3 {
     /** Whether the section [id] is the tab of one dub language, whichever it is ("dubs-es-ES"). */
     fun isDubLanguage(id: String): Boolean = id.startsWith("dubs-")
 
-    class Show(val id: String, val title: String, val detail: String, val poster: String?)
+    class Show(
+        val id: String,
+        val title: String,
+        val detail: String,
+        val poster: String?,
+        /** The [Saga] it belongs to, on a page that has them. */
+        val saga: String? = null,
+        /** The series it is a season of, named between the saga and it. */
+        val group: String? = null,
+        /** Its name under those two ("Sylvarant-hen (2007)"). */
+        val heading: String = title,
+    )
+
+    /** A game with its sequels, remakes and series, gathered on a page of many ([Sagas]). */
+    class Saga(val id: String, val title: String)
 
     class Section(
         val id: String,
@@ -74,6 +88,8 @@ object SeriesV3 {
         val sections: List<Section>,
         /** Pages this one links to: ("games", "pokemon-games"). */
         val related: List<Pair<String, String>>,
+        /** What its [shows] are gathered in, in order; empty on most pages. */
+        val sagas: List<Saga> = emptyList(),
     ) {
         val browseId: String get() = "${SeriesCatalog.PREFIX}$kind/$id"
         fun showTitle(id: String?): String? = shows.firstOrNull { it.id == id }?.title
@@ -96,7 +112,7 @@ object SeriesV3 {
         /** A dub's language ("es-ES"); null for everything else. */
         abstract val lang: String?
 
-        data class Heading(val text: String, override val show: String?, override val lang: String? = null) : Item()
+        data class Heading(val text: String, override val show: String?, override val lang: String? = null, val level: Int = 1) : Item()
 
         data class Track(
             val key: String,
@@ -211,8 +227,16 @@ object SeriesV3 {
                 title = sn?.optString("en")?.takeIf { it.isNotBlank() } ?: sn?.optString("canonical")?.takeIf { it.isNotBlank() } ?: s.optString("id"),
                 detail = listOfNotNull(showYears?.takeIf { it.isNotBlank() }, s.optString("episodes").takeIf { it.isNotBlank() }?.let { "ep. $it" }).joinToString(" · "),
                 poster = SeriesCatalog.anyUrl(s.optString("poster").takeIf { it.isNotBlank() }),
+                saga = s.optString("saga").takeIf { it.isNotBlank() },
+                group = s.optString("group").takeIf { it.isNotBlank() },
+                heading = s.optString("heading").takeIf { it.isNotBlank() } ?: sn?.optString("en")?.takeIf { it.isNotBlank() }
+                    ?: sn?.optString("canonical")?.takeIf { it.isNotBlank() } ?: s.optString("id"),
             )
         }.filter { it.id.isNotBlank() }
+        val sagas = o.optJSONArray("sagas").objects().mapNotNull { g ->
+            val gid = g.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            Saga(gid, g.optJSONObject("names")?.optString("canonical")?.takeIf { it.isNotBlank() } ?: gid)
+        }
         val lang = Locale.getDefault().language
         val sections = o.optJSONArray("sections").objects().mapNotNull { s ->
             val sid = s.optString("id").takeIf { it.isNotBlank() } ?: return@mapNotNull null
@@ -228,7 +252,7 @@ object SeriesV3 {
             r.optJSONArray("games").strings().forEach { related += "games" to it }
             r.optJSONArray("anime").strings().forEach { related += "anime" to it }
         }
-        return Page(kind, id, title, other, years, art, heroVideos, shows, withThemes(id, shows.size, sections), related)
+        return Page(kind, id, title, other, years, art, heroVideos, shows, withThemes(id, shows.size, sections, sagas.isNotEmpty()), related, sagas)
     }
 
     /** "Pokémon (ポケットモンスター)" → "Pokémon": the Latin name, the native one goes under it. */
@@ -247,7 +271,9 @@ object SeriesV3 {
      * files could be read (the tab is then hidden); a part that can't be read is left out.
      */
     /** [sections] with the openings and endings as this series lists them: in one tab, or one each. */
-    private suspend fun withThemes(id: String, seasons: Int, sections: List<Section>): List<Section> {
+    private suspend fun withThemes(id: String, seasons: Int, sections: List<Section>, sagas: Boolean): List<Section> {
+        // In sagas, the page's own order: its openings and endings come in one tab already.
+        if (sagas) return sections.map { if (it.id == "openings" || it.id == "endings") Section(it.id, it.title, it.count, it.files, separated = true) else it }
         val ops = sections.firstOrNull { it.id == "openings" }
         val eds = sections.firstOrNull { it.id == "endings" }
         val layout = ThemeOrder.layout(id, ops?.count ?: 0, seasons) { ops?.let { perSeason(it) }.orEmpty() }
@@ -275,7 +301,10 @@ object SeriesV3 {
     /** What [section] lists: its files, in order; null when none can be read. */
     suspend fun section(page: Page, section: Section): List<Item>? = section(page, section, LibraryJoin())
 
-    private suspend fun section(page: Page, section: Section, library: LibraryJoin): List<Item>? {
+    private suspend fun section(page: Page, section: Section, library: LibraryJoin): List<Item>? =
+        listed(page, section, library)?.let { Sagas.arrange(it, page.sagas, page.shows) }
+
+    private suspend fun listed(page: Page, section: Section, library: LibraryJoin): List<Item>? {
         val listed = read(page, section, library)
         val eds = section.endings ?: return listed
         val more = read(page, eds, library)
@@ -466,16 +495,16 @@ object SeriesV3 {
         ?: s.takeIf { t -> t.any { Character.UnicodeScript.of(it.code) in NATIVE } && t.none { it in 'A'..'z' } }
 
     /**
-     * [items] for one season ([show]; null: all of them). A section whose items have no season
+     * [items] for the seasons chosen ([shows]; null: all of them). A section whose items have no season
      * (dubs, character songs) is shown whole whatever is chosen.
      */
-    fun filtered(items: List<Item>, show: String?, lang: String? = null): List<Item> {
+    fun filtered(items: List<Item>, shows: Set<String>?, lang: String? = null): List<Item> {
         val byLang = if (items.any { it.lang != null }) {
             val l = lang?.takeIf { w -> items.any { it.lang == w } } ?: defaultLang(items)
             items.filter { it.lang == null || it.lang == l }
         } else items
-        if (show == null || byLang.none { it.show != null }) return byLang
-        return byLang.filter { it.show == show }
+        if (shows == null || byLang.none { it.show != null }) return byLang
+        return byLang.filter { it.show in shows }
     }
 
     /** The languages a section's items come in, in order. */

@@ -4549,7 +4549,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     data class SeriesView(
         val page: com.music.bitchord.data.catalog.SeriesV3.Page,
         val tab: String,
-        /** The season chosen; null for all of them. */
+        /** The season chosen, or the saga on a page that has them; null for all of them. */
         val show: String?,
         val content: Map<String, UiState<List<com.music.bitchord.data.catalog.SeriesV3.Item>>>,
         /** The song the page was opened on (from the player's series button), until a tab or season is chosen. */
@@ -4572,10 +4572,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val slot = f.slot ?: return -1
                 return rows.indexOfFirst { it is com.music.bitchord.data.catalog.SeriesV3.Item.Track && it.slot == slot && (f.show == null || it.show == f.show) }
             }
+        /** The seasons [show] stands for: itself, or those of the saga chosen; null for all. */
+        val chosen: Set<String>?
+            get() = show?.let { com.music.bitchord.data.catalog.Sagas.showsOf(it, page.shows) }
         /** What the chosen tab lists for the chosen season. */
         val visible: List<com.music.bitchord.data.catalog.SeriesV3.Item>
             get() = (content[tab] as? UiState.Success)?.data
-                ?.let { com.music.bitchord.data.catalog.SeriesV3.filtered(it, show, lang) }.orEmpty()
+                ?.let { com.music.bitchord.data.catalog.SeriesV3.filtered(it, chosen, lang) }.orEmpty()
     }
 
     /** BitChord Audio: a song to open a series page on — its `rec`, slot and season. */
@@ -4618,7 +4621,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // An ending is in the openings' tab when the series lists both together.
         val first = (if (wanted == "endings" && page.sections.none { it.id == "endings" }) "openings" else wanted)
             ?.takeIf { w -> page.sections.any { it.id == w } } ?: page.sections.firstOrNull()?.id.orEmpty()
-        val show = focus?.show?.takeIf { s -> page.shows.any { it.id == s } }
+        val show = page.shows.firstOrNull { it.id == focus?.show }?.let { it.saga ?: it.id }
         _seriesViews.value = _seriesViews.value + (browseId to SeriesView(page, first, show, emptyMap(), focus))
         com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, page.art)
         _detailStack.value = _detailStack.value.map {

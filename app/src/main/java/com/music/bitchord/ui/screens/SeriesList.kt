@@ -43,6 +43,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil3.compose.AsyncImage
 import com.music.bitchord.R
+import com.music.bitchord.data.catalog.Sagas
 import com.music.bitchord.data.catalog.SeriesCatalog
 import com.music.bitchord.data.catalog.SeriesV3
 import com.music.bitchord.data.catalog.SeriesV3.Item
@@ -84,7 +85,7 @@ private val GUTTER = PAGE_GUTTER
 private sealed class SRow {
     abstract val key: String
 
-    data class Heading(val text: String, override val key: String, val kind: String? = null, val folded: Boolean = false) : SRow()
+    data class Heading(val text: String, override val key: String, val kind: String? = null, val folded: Boolean = false, val level: Int = 1) : SRow()
     data class Card(
         val id: String,
         val title: String,
@@ -310,11 +311,13 @@ private fun LazyListScope.chips(body: SeriesBody, all: List<Item>, palette: Artw
             item {
                 FilterChip(selected = view.show == null, onClick = { body.onShow(null) }, label = { Text(stringResource(R.string.series_all)) })
             }
-            items(view.page.shows) { show ->
+            // A page in sagas has a chip for each, not for every one of its games and series.
+            val chips = view.page.sagas.map { it.id to it.title }.ifEmpty { view.page.shows.map { it.id to it.title } }
+            items(chips) { (id, title) ->
                 FilterChip(
-                    selected = view.show == show.id,
-                    onClick = { body.onShow(show.id) },
-                    label = { Text(show.title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    selected = view.show == id,
+                    onClick = { body.onShow(id) },
+                    label = { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) },
                 )
             }
         }
@@ -331,7 +334,7 @@ private fun yearOf(date: String?): String? = date?.take(4)?.takeIf { it.length =
  * and endings, which are one plain list.
  */
 private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
-    val items = SeriesV3.filtered(all, view.show, view.lang)
+    val items = SeriesV3.filtered(all, view.chosen, view.lang)
     val tracks = items.filterIsInstance<Item.Track>()
     val releases = tracks.any { it.release != null } || items.any { it is Item.Album && it.songs != null }
     val asAlbums = releases && view.focus == null && view.tab in view.alt
@@ -340,7 +343,7 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
         val shown = HashSet<String>()
         items.forEachIndexed { i, item ->
             when (item) {
-                is Item.Heading -> out += SRow.Heading(item.text, "h$i")
+                is Item.Heading -> out += SRow.Heading(item.text, "h$i", level = item.level)
                 is Item.Track -> {
                     val r = item.release
                     if (r == null) out += SRow.Song(item, null, "s$i")
@@ -373,7 +376,7 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
         while (i < items.size) {
             val item = items[i]
             when (item) {
-                is Item.Heading -> { if (headed) out += SRow.Heading(item.text, "h$i"); i++ }
+                is Item.Heading -> { if (headed) out += SRow.Heading(item.text, "h$i", level = item.level); i++ }
                 is Item.Album -> {
                     // Its songs under its cover once they are read, a card until then. Keys by its place
                     // here, so the list stays where it is while those above are read.
@@ -403,7 +406,7 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
         }
     }
     // A heading with nothing under it left (its releases shown above) goes too.
-    return out.filterIndexed { k, r -> r !is SRow.Heading || (k + 1 < out.size && out[k + 1] !is SRow.Heading) }
+    return Sagas.withoutEmpty(out) { (it as? SRow.Heading)?.level }
 }
 
 /** What goes under an album's name: the artist of its first song and its year. */
@@ -535,10 +538,16 @@ private fun HeadingRow(row: SRow.Heading, palette: ArtworkPalette, onClick: (() 
         Modifier
             .fillMaxWidth()
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(start = GUTTER, end = GUTTER, top = 14.dp, bottom = 8.dp),
+            .padding(start = GUTTER, end = GUTTER, top = if (row.level == 1) 14.dp else 10.dp, bottom = if (row.level == 1) 8.dp else 4.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(row.text, style = MaterialTheme.typography.headlineSmall, color = palette.onBackground, modifier = Modifier.weight(1f))
+        // The game or series under its saga's name, and its season under that: each smaller.
+        val style = when (row.level) {
+            1 -> MaterialTheme.typography.headlineSmall
+            2 -> MaterialTheme.typography.titleMedium
+            else -> MaterialTheme.typography.titleSmall
+        }
+        Text(row.text, style = style, color = if (row.level < 3) palette.onBackground else palette.onBackgroundVariant, modifier = Modifier.weight(1f))
         if (onClick != null) {
             Icon(if (row.folded) Icons.Rounded.ExpandMore else Icons.Rounded.ExpandLess, contentDescription = null, tint = palette.onBackgroundVariant)
         }
