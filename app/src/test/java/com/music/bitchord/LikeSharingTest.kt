@@ -82,6 +82,16 @@ class LikeSharingTest {
         assertFalse(other("\u30a2\u30f3\u30a4\u30f3\u30b9\u30c8\u30fc\u30eb", "Someone", "\u30a2\u30f3\u30a4\u30f3\u30b9\u30c8\u30fc\u30eb", 240.0, song("x", "Uninstall", album = "Uninstall", length = "4:00")))
     }
 
+    @Test fun `an id compared with the file by ear is that recording, whatever the names say`() {
+        fun rec(sure: List<String>) = LibraryLinks.Rec(
+            id = "r", file = "Someone/One.mp3", seconds = 240.0, kbps = 320, title = "Bright Day", artist = "Someone", album = "One",
+            also = emptyList(), ytm = listOf("yyyyyyyyyy1"), old = emptyList(), sure = sure,
+        )
+        val listed = song("yyyyyyyyyy1", "Bright Day (Live)", "Another", "Two", "4:20")
+        assertTrue(LibraryLinks.isOtherRecording(rec(emptyList()), listed))
+        assertFalse(LibraryLinks.isOtherRecording(rec(listOf("yyyyyyyyyy1")), listed))
+    }
+
     @Test fun `hearts found for a page add to the library's and never take them away`() {
         LocalLikes.aliasAll(mapOf("webdav:https://h/one.mp3" to "yyyyyyyyyy1"))
         LocalLikes.aliasFound(mapOf("webdav:https://h/two.mp3" to "yyyyyyyyyy2"))

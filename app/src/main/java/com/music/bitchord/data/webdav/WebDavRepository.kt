@@ -596,10 +596,15 @@ object WebDavRepository {
 
     private fun songsOf(listing: WebDavClient.Listing): List<Song> {
         val artByDir = listing.images.groupBy { dirKey(it.url) }
+        // BitChord Audio: the Mac's artist and album of a file, before its tags.
+        val official = com.music.bitchord.data.library.LibraryLinks.fileNames()
         return listing.audio.map { entry ->
             val tags = RemoteTagStore.get(entry.url, stamp(entry))
             val named = entry.toSong()
-            val song = tags?.let { named.withTags(it) } ?: named
+            val tagged = tags?.let { named.withTags(it) } ?: named
+            val song = official[WebDavConfig.pathKey(tagged.videoId)]?.let { (artist, album) ->
+                tagged.copy(artist = artist.ifBlank { tagged.artist }, albumName = album ?: tagged.albumName)
+            } ?: tagged
             // Covers: "cover - <Album>.jpg" beside the file or one folder up
             // (your layout files them in the artist folder), else any cover.
             val nearby = artByDir[dirKey(entry.url)].orEmpty() + artByDir[parentDirKey(entry.url)].orEmpty()
@@ -645,7 +650,7 @@ object WebDavRepository {
         // BitChord Audio: a library file whose artist isn't its folder's is read the library's way
         // ("K-On! - OP01 - Title - Artist - …"), not by the place of its parts.
         val folder = artistFolder(url)
-        val byFolder = parsed.artist != null && folder != null && !LibraryNames.isSorting(folder) && FileName.key(parsed.artist) == FileName.key(folder)
+        val byFolder = parsed.artist != null && folder != null && !LibraryNames.isSorting(folder) && FileName.key(folder).let { it == FileName.key(parsed.artist) && it in FileName.key(fileName) }
         LibraryNames.pathOf(WebDavConfig.idFor(url))?.takeUnless { byFolder }?.let { path ->
             return WebDavConfig.songFor(url, LibraryNames.of(path).album ?: parentFolderName(url)).copy(trackNumber = parsed.track, thumbnailUrl = artworkUrl)
         }

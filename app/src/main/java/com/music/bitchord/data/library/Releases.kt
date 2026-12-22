@@ -157,6 +157,7 @@ object Releases {
             ?: com.music.bitchord.data.LocalLikes.seenSong(videoId)
             ?: return false
         val rec = info.file?.let(LibraryLinks::fileIdOf)?.let(LibraryLinks::recFor)
+        if (rec != null && videoId in rec.sure) return false
         val own = com.music.bitchord.data.sources.RecordingIdentity.of(song)
         return com.music.bitchord.data.sources.RecordingIdentity.conflicts(info.title, info.artist, rec?.album, rec?.seconds, own)
     }

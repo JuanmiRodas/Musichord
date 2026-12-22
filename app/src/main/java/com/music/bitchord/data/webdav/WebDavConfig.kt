@@ -90,8 +90,7 @@ object WebDavConfig {
         // BitChord Audio: a file of the library has its own way of being named, title first.
         val path = com.music.bitchord.data.library.LibraryNames.pathOf(song.videoId) ?: return song
         val names = com.music.bitchord.data.library.LibraryNames.of(path)
-        val folder = path.substringBefore('/', "").takeUnless { it.isBlank() || com.music.bitchord.data.library.LibraryNames.isSorting(it) }
-        return song.copy(title = names.title, artist = names.artist ?: folder ?: "Unknown Artist", albumName = song.albumName ?: names.album)
+        return song.copy(title = names.title, artist = names.artist ?: "Unknown Artist", albumName = song.albumName ?: names.album)
     }
 
     /**

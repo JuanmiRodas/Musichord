@@ -92,20 +92,20 @@ object LibraryNames {
     }
 
     /**
-     * [song], a file of the library, with its artist when the one it has is none: as the song
-     * links name it, else the file's tags, else its name. Any other song as it is.
+     * [song], a file of the library, by the artist and on the album the song links give it; for a
+     * file they don't have, an artist that is none ([isNoArtist]) becomes the one its tags give,
+     * else its name. Any other song as it is.
      */
     fun named(song: Song): Song {
         if (!WebDavConfig.isWebDavId(song.videoId)) return song
         val path = pathOf(song.videoId) ?: return song
-        if (!isNoArtist(song.artist, path)) return song
-        // What the library says of it stands, a group's folder included ("Kalafina" on a file
-        // that names its singers).
-        fun named(s: Song?) = s?.artist?.takeUnless { it.isBlank() || isSorting(it) || NUMBER.matches(it.trim()) || ROLE.matches(it.trim()) }
-        val known = runCatching {
-            named(LibraryLinks.songFor(song.videoId)) ?: named(com.music.bitchord.data.webdav.WebDavRepository.song(song.videoId))
-        }.getOrNull()
-        val artist = known ?: of(path).artist ?: return song
-        return if (artist == song.artist) song else song.copy(artist = artist)
+        fun real(s: Song?) = s?.artist?.takeUnless { it.isBlank() || isSorting(it) || NUMBER.matches(it.trim()) || ROLE.matches(it.trim()) }
+        val linked = runCatching { LibraryLinks.recFor(song.videoId) }.getOrNull()
+        val official = linked?.let { r -> r.artist.takeUnless { it.isBlank() || isSorting(it) } }
+        // An album only for the file itself: the recording's other places are on theirs.
+        val album = linked?.album?.takeIf { LibraryLinks.fileIdOf(linked.file)?.let(WebDavConfig::pathKey) == WebDavConfig.pathKey(song.videoId) }
+        val artist = official ?: if (!isNoArtist(song.artist, path)) song.artist else
+            runCatching { real(com.music.bitchord.data.webdav.WebDavRepository.song(song.videoId)) }.getOrNull() ?: of(path).artist ?: song.artist
+        return if (artist == song.artist && (album == null || album == song.albumName)) song else song.copy(artist = artist, albumName = album ?: song.albumName)
     }
 }

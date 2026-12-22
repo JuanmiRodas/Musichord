@@ -118,6 +118,7 @@ object LocalLikes {
     /** Whether [id] and [targetId] can share a heart given whatever metadata is known for both. */
     private fun compatibleLink(id: String, targetId: String, song: Song?): Boolean {
         if (com.music.bitchord.data.sources.NotSame.blocked(id, targetId)) return false
+        if (com.music.bitchord.data.library.LibraryLinks.surelySame(id, targetId)) return true
         val a = song ?: known(id) ?: return true
         val b = known(targetId) ?: return true
         // BitChord Audio: each as its own file says it is, not as the list it is shown in does.
@@ -607,7 +608,7 @@ object LocalLikes {
      */
     fun rewrite(song0: Song) {
         val old = _liked.value[song0.videoId] ?: return
-        if (old.title == song0.title && old.artist == song0.artist) return
+        if (old.title == song0.title && old.artist == song0.artist && (song0.albumName ?: old.albumName) == old.albumName) return
         // Only the names change: the cover, album and length it had stay.
         val song = old.copy(title = song0.title, artist = song0.artist, albumName = song0.albumName ?: old.albumName)
         keep(song, places[song.videoId], likedTime(song.videoId))
@@ -638,7 +639,7 @@ object LocalLikes {
      */
     fun nameAsFiles(): Int = _liked.value.values.toList().count { s ->
         val named = com.music.bitchord.data.library.LibraryNames.named(s)
-        (named.artist != s.artist).also { if (it) rewrite(named) }
+        (named.artist != s.artist || named.albumName != s.albumName).also { if (it) rewrite(named) }
     }
 
     private val TRACK_NO = Regex("^[0-9]{1,3}([-.][0-9]{1,3})?$")

@@ -82,6 +82,11 @@ object LibraryLinks {
         val ytm: List<String>,
         /** Its old ids on the phone: old library and Music/BitChord files, JioSaavn's copy. */
         val old: List<String>,
+        /**
+         * Those of [ytm] compared with the file by ear ("v" in the file): the same recording
+         * whatever the names, album or length say.
+         */
+        val sure: List<String> = emptyList(),
     )
 
     @Volatile private var dir: File? = null
@@ -262,6 +267,7 @@ object LibraryLinks {
             also = strings(s.optJSONArray("also")),
             ytm = strings(s.optJSONArray("y")),
             old = strings(s.optJSONArray("o")),
+            sure = strings(s.optJSONArray("v")),
         )
     }
 
@@ -430,12 +436,35 @@ object LibraryLinks {
     internal fun isOtherRecording(rec: Rec, song: Song?): Boolean {
         if (song == null) return false
         // BitChord Audio: the recording's own file is that recording, under whatever release it is listed.
-        if (isFileOf(rec, song.videoId)) return false
+        if (isFileOf(rec, song.videoId) || song.videoId in rec.sure) return false
         return com.music.bitchord.data.sources.RecordingIdentity.conflicts(rec.title, rec.artist, rec.album, rec.seconds, asRecorded(rec, song), folder = folderOf(rec))
     }
 
     /** BitChord Audio: the library folder the recording is in: its artist, or a series, a game… */
     internal fun folderOf(rec: Rec): String? = rec.file.substringBefore('/', "").ifBlank { null }
+
+    /** Whether [a] and [b] are one recording by ear: a YouTube song and the file it was compared with, or two of those. */
+    internal fun surelySame(a: String, b: String): Boolean {
+        val rec = recFor(a)?.takeIf { it.sure.isNotEmpty() } ?: return false
+        fun of(id: String) = id in rec.sure || isFileOf(rec, id)
+        return of(a) && of(b)
+    }
+
+    /**
+     * What the Mac calls the files it links: artist and album by the file's path
+     * ([WebDavConfig.pathKey]). They go before a file's own tags, which can have a series or an
+     * uploader as the artist and an album nobody released.
+     */
+    internal fun fileNames(): Map<String, Pair<String, String?>> = runCatching {
+        val out = HashMap<String, Pair<String, String?>>()
+        db()?.rawQuery("SELECT json FROM recs", null)?.use { c ->
+            while (c.moveToNext()) {
+                val rec = recOf(JSONObject(c.getString(0))) ?: continue
+                fileKeyOf(rec.file)?.let { out[it] = rec.artist to rec.album }
+            }
+        }
+        out
+    }.getOrDefault(emptyMap())
 
     private fun isFileOf(rec: Rec, id: String): Boolean = WebDavConfig.isWebDavId(id) && key(id) == fileKeyOf(rec.file)
 
