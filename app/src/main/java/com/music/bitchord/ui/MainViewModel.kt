@@ -4600,7 +4600,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private fun openSeriesV3(browseId: String, page: com.music.bitchord.data.catalog.SeriesV3.Page) {
         // Opened on a song (the player's series button): its tab and season, else the first tab.
         val (wanted, focus) = pendingSeriesFocus.remove(browseId) ?: (null to null)
-        val first = wanted?.takeIf { w -> page.sections.any { it.id == w } } ?: page.sections.firstOrNull()?.id.orEmpty()
+        // An ending is in the openings' tab when the series lists both together.
+        val first = (if (wanted == "endings" && page.sections.none { it.id == "endings" }) "openings" else wanted)
+            ?.takeIf { w -> page.sections.any { it.id == w } } ?: page.sections.firstOrNull()?.id.orEmpty()
         val show = focus?.show?.takeIf { s -> page.shows.any { it.id == s } }
         _seriesViews.value = _seriesViews.value + (browseId to SeriesView(page, first, show, emptyMap(), focus))
         com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, page.art)

@@ -105,9 +105,6 @@ private const val DISCOGRAPHY = "discography"
 /** The tabs listed in order (OP1, OP2…) with nothing grouping their songs; a dub language's own tab is another. */
 private val UNGROUPED = setOf("openings", "endings")
 
-/** The tabs without headings: the season or film of each song goes in its own line instead. */
-private val UNHEADED = UNGROUPED + "movies"
-
 /**
  * BitChord Audio: a catalog v3 series page (SERIES_PAGES_SPEC.md §10): its names, the pages
  * it links to, a tab per section (tapped again: albums ↔ songs, or by date ↔ by kind), chips
@@ -359,7 +356,12 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
     } else {
         // A dub language's tab is its openings and endings: no albums either, under each season's name.
         val grouped = view.tab !in UNGROUPED && !SeriesV3.isDubLanguage(view.tab)
-        val headed = view.tab !in UNHEADED
+        // The openings and endings have headings only when the series puts its seasons between them.
+        val headed = when (view.tab) {
+            "movies" -> false
+            in UNGROUPED -> view.page.sections.firstOrNull { it.id == view.tab }?.separated == true
+            else -> true
+        }
         // Without headings, each song says its film, or its season when several are listed.
         val named = !headed && (view.tab == "movies" || tracks.mapNotNull { it.show }.distinct().size > 1)
         fun row(t: Item.Track): Item.Track {

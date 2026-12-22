@@ -40,7 +40,18 @@ object SeriesV3 {
 
     class Show(val id: String, val title: String, val detail: String, val poster: String?)
 
-    class Section(val id: String, val title: String, val count: Int, val files: List<String>)
+    class Section(
+        val id: String,
+        val title: String,
+        val count: Int,
+        val files: List<String>,
+        /** The seasons' names go between its songs; without them, each song says its season (openings and endings). */
+        val separated: Boolean = false,
+        /** Set on the tab of the openings that lists the endings too ([ThemeOrder]). */
+        val endings: Section? = null,
+        /** What its openings alone are called, when [endings] is set. */
+        val openingsName: String = title,
+    )
 
     class Page(
         val kind: String,
@@ -99,6 +110,8 @@ object SeriesV3 {
             val release: Release? = null,
             /** Listed under its album ([release]) in the section's file: that album's cover and name head it, even on its own. */
             val grouped: Boolean = false,
+            /** The first episode it was the opening or ending of. */
+            val episode: Int? = null,
         ) : Item()
 
         data class Album(
@@ -144,7 +157,7 @@ object SeriesV3 {
         }.getOrNull()
     }
 
-    private fun parsePage(kind: String, id: String, o: JSONObject): Page {
+    private suspend fun parsePage(kind: String, id: String, o: JSONObject): Page {
         val names = o.optJSONObject("names")
         val title = SeriesDisplay.titleOf(id) ?: names?.optString("canonical")?.takeIf { it.isNotBlank() }?.let(::shortTitle)
             ?: names?.optString("en")?.takeIf { it.isNotBlank() } ?: id
@@ -208,7 +221,7 @@ object SeriesV3 {
             r.optJSONArray("games").strings().forEach { related += "games" to it }
             r.optJSONArray("anime").strings().forEach { related += "anime" to it }
         }
-        return Page(kind, id, title, other, years, art, heroVideos, shows, sections, related)
+        return Page(kind, id, title, other, years, art, heroVideos, shows, withThemes(id, shows.size, sections), related)
     }
 
     /** "Pokémon (ポケットモンスター)" → "Pokémon": the Latin name, the native one goes under it. */
@@ -226,7 +239,45 @@ object SeriesV3 {
      * The items of [section], its parts read in order and put together. Null when none of its
      * files could be read (the tab is then hidden); a part that can't be read is left out.
      */
+    /** [sections] with the openings and endings as this series lists them: in one tab, or one each. */
+    private suspend fun withThemes(id: String, seasons: Int, sections: List<Section>): List<Section> {
+        val ops = sections.firstOrNull { it.id == "openings" }
+        val eds = sections.firstOrNull { it.id == "endings" }
+        val layout = ThemeOrder.layout(id, ops?.count ?: 0, seasons) { ops?.let { perSeason(it) }.orEmpty() }
+        if (layout.together && ops != null && eds != null) {
+            val name = when (Locale.getDefault().language) {
+                "es" -> "${ops.title} y ${eds.title.lowercase()}"
+                "ja" -> "${ops.title}・${eds.title}"
+                else -> "${ops.title} & ${eds.title.lowercase()}"
+            }
+            val both = Section(ops.id, name, ops.count + eds.count, ops.files, layout.separated, eds, ops.title)
+            return sections.mapNotNull { if (it === ops) both else it.takeIf { s -> s !== eds } }
+        }
+        return sections.map { if (it === ops || it === eds) Section(it.id, it.title, it.count, it.files, layout.separated) else it }
+    }
+
+    /** How many openings each season has, from the section's files. */
+    private suspend fun perSeason(section: Section): Collection<Int> = coroutineScope {
+        section.files.chunked(ALBUMS_AT_ONCE).flatMap { few ->
+            few.map { file -> async { CatalogStore.json(file) } }.awaitAll()
+        }.filterNotNull().flatMap { o ->
+            o.optJSONArray("entries").objects().map { e -> e.optString("show").ifBlank { o.optString("show") } }
+        }.groupingBy { it }.eachCount().values
+    }
+
+    /** What [section] lists: its files, in order; null when none can be read. */
     suspend fun section(page: Page, section: Section): List<Item>? {
+        val listed = read(page, section)
+        val eds = section.endings ?: return listed
+        val more = read(page, eds)
+        if (listed == null && more == null) return null
+        return ThemeOrder.together(
+            listed.orEmpty().filterIsInstance<Item.Track>(), more.orEmpty().filterIsInstance<Item.Track>(),
+            page.shows.map { it.id }, section.separated, { page.showTitle(it) ?: it }, section.openingsName, eds.title,
+        )
+    }
+
+    private suspend fun read(page: Page, section: Section): List<Item>? {
         val library = LibraryJoin()
         val out = ArrayList<Item>()
         var read = 0
@@ -274,6 +325,7 @@ object SeriesV3 {
                 n.optString("en").takeIf { it.isNotBlank() } ?: n.optString("canonical")
             }
             out += track(songJson, main?.second, slot, show, listOfNotNull(movie, e.optString("theme").takeIf { it.isNotBlank() }), versions.size)
+                .copy(episode = ThemeOrder.firstEpisode(e.optString("episodes")))
         }
         o.optJSONArray("groups").objects().forEach { g ->
             val heading = g.optJSONObject("release")?.optString("title")?.takeIf { it.isNotBlank() }
