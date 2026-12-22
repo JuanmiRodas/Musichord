@@ -170,7 +170,7 @@ object LikeBook {
                 if (others === main) continue
                 val other = others.first().first
                 val song = LibraryLinks.songFor("id:" + other.id) ?: continue
-                if (!RecordingIdentity.conflicts(rec.title, rec.artist, rec.album, rec.seconds, song, loneAlbum = false)) continue
+                if (!RecordingIdentity.conflicts(rec.title, rec.artist, rec.album, rec.seconds, song, loneAlbum = false, folder = LibraryLinks.folderOf(rec))) continue
                 b.split(main.first().second, others.mapTo(HashSet()) { it.second }, infoOf(song), infoOf(LibraryLinks.songFor("id:" + rec.id)))
                 apart += "'${rec.title}' / '${other.title}'"
             }

@@ -35,21 +35,134 @@ object RecordingIdentity {
     /**
      * Whether [song] is clearly another recording than the one described: another artist (a
      * cover), another kind of version, a release of other versions, or another length.
-     * [loneAlbum]: what [song]'s album says of it (live, a tribute…) counts even when the other
+     * [folder]: the artist whose folder the described file is in, who made the song even when it is
+     * credited to its singer. [loneAlbum]: what [song]'s album says of it (live, a tribute…) counts even when the other
      * side's album isn't known.
+     *
+     * The two are tied already, by an id, so what one side merely words otherwise is no conflict:
+     * a song off the very same release is that song under another credit (its singer, its composer,
+     * its group), and a version only one title names is the same when the other's album names it.
      */
-    fun conflicts(title: String, artist: String, album: String?, seconds: Double?, song: Song, video: Boolean = false, loneAlbum: Boolean = true): Boolean {
-        if (LibraryLinks.isOtherArtist(artist, song.artist) && !ArtistLinks.linked(artist, song.artist)) return true
-        if (title.isNotBlank() && song.title.isNotBlank()) {
-            val mine = OwnFileMatcher.kindsOf(title, album.takeIf { !song.albumName.isNullOrBlank() })
-            val its = OwnFileMatcher.kindsOf(song.title, song.albumName.takeIf { loneAlbum || !album.isNullOrBlank() })
-            if (mine != its || otherNumber(title, song.title)) return true
+    fun conflicts(title: String, artist: String, album: String?, seconds: Double?, song: Song, video: Boolean = false, loneAlbum: Boolean = true, folder: String? = null): Boolean {
+        val its = secondsOf(song.durationText).takeUnless { video || song.isVideo || SongVersions.looksLikeVideo(song) }
+        val drift = if (seconds != null && seconds > 0 && its != null) abs(seconds - its) else null
+        val sameRelease = sameRelease(title, album, song)
+        if (otherArtist(title, artist, album, song)) {
+            val filedThere = filedUnder(folder, song.artist) && !namedAfter(album, title) ||
+                filedUnder(LibraryLinks.recFor(song.videoId)?.let(LibraryLinks::folderOf), artist) && !namedAfter(song.albumName, song.title)
+            if (drift == null || drift > (if (sameRelease) SAME_RELEASE_ARTIST_SEC else if (filedThere) SAME_SEC else -1.0)) return true
         }
-        if (AlbumVersionContext.areIncompatibleAlbums(artist.ifBlank { song.artist }, album, song.albumName)) return true
-        if (video || song.isVideo || SongVersions.looksLikeVideo(song)) return false
-        val its = secondsOf(song.durationText)
-        return seconds != null && seconds > 0 && its != null && abs(seconds - its) > MAX_DRIFT_SEC
+        var sameVersion = false
+        if (title.isNotBlank() && song.title.isNotBlank()) {
+            val mineAlbum = album.takeIf { !song.albumName.isNullOrBlank() }
+            val itsAlbum = song.albumName.takeIf { loneAlbum || !album.isNullOrBlank() }
+            val mine = OwnFileMatcher.kindsOf(title, mineAlbum)
+            val theirs = OwnFileMatcher.kindsOf(song.title, itsAlbum)
+            if ((mine - theirs).any { !onlyWording(it, title, artist, "${song.title} ${song.albumName.orEmpty()}", drift, sameRelease) }) return true
+            if ((theirs - mine).any { !onlyWording(it, song.title, artist, "$title ${album.orEmpty()}", drift, sameRelease) }) return true
+            if (otherNumber(title, song.title)) return true
+            sameVersion = mine.isNotEmpty() && mine == theirs
+        }
+        // Two albums whose other songs differ are only a hint: lengths that agree know better,
+        // unless one of the two is an album of new versions and the names don't tell which this is.
+        val by = artist.ifBlank { song.artist }
+        if (AlbumVersionContext.areIncompatibleAlbums(by, album, song.albumName) &&
+            (drift == null || drift > SAME_SEC || !sameVersion &&
+                (AlbumVersionContext.isAlternateVersionAlbum(by, album) || AlbumVersionContext.isAlternateVersionAlbum(by, song.albumName)))
+        ) return true
+        return drift != null && drift > if (sameRelease) SAME_RELEASE_DRIFT_SEC else MAX_DRIFT_SEC
     }
+
+    /** Both off one release, named by more than the song's own title (a cover's single is called that too). */
+    private fun sameRelease(title: String, album: String?, song: Song): Boolean {
+        if (album.isNullOrBlank() || song.albumName.isNullOrBlank() || !OwnFileMatcher.sameAlbum(album, song.albumName)) return false
+        return !namedAfter(album, title) && !namedAfter(album, song.title)
+    }
+
+    /** Whether [album] is the single of [title] (or unknown), which a cover's is called just the same. */
+    private fun namedAfter(album: String?, title: String): Boolean {
+        if (album.isNullOrBlank()) return true
+        val names = OwnFileMatcher.titleKeys(title)
+        return OwnFileMatcher.key(album) in names || OwnFileMatcher.titleKeys(album).any { it in names }
+    }
+
+    private fun otherArtist(title: String, artist: String, album: String?, song: Song): Boolean {
+        if (!LibraryLinks.isOtherArtist(artist, song.artist) || ArtistLinks.linked(artist, song.artist)) return false
+        if (album.isNullOrBlank() && namedIn(title, song.artist) || song.albumName.isNullOrBlank() && namedIn(song.title, artist)) return false
+        val names = namesOf(artist)
+        return names.none { a -> namesOf(song.artist).any { b -> sameSpelling(a, b) } }
+    }
+
+    /** An upload (it has no album) under a channel's name, with [artist] in its [title]. */
+    private fun namedIn(title: String, artist: String): Boolean {
+        val words = " " + spaced(title) + " "
+        return artist.split(',', '&', '/', '、').map(::spaced).any { it.length >= 5 && " $it " in words }
+    }
+
+    private fun filedUnder(folder: String?, artist: String): Boolean =
+        !folder.isNullOrBlank() && artist.isNotBlank() && !LibraryLinks.isOtherArtist(folder, artist)
+
+    private fun namesOf(artist: String): List<List<String>> = artist.split(',', '&', '/', '、', '(', ')', '（', '）', ':')
+        .map { n -> n.trim().split(' ', '-').map(OwnFileMatcher::key).filter { it.isNotEmpty() }.sorted() }.filter { it.isNotEmpty() }
+
+    /** One name in two romanizations ("Ohnuki" and "Onuki", "Shizuka" and "Sizuka"): a letter apart, two in a long one. */
+    private fun sameSpelling(a: List<String>, b: List<String>): Boolean {
+        val x = a.joinToString("")
+        val y = b.joinToString("")
+        val shorter = minOf(x.length, y.length)
+        val most = if (shorter >= 14) 2 else if (shorter >= 8) 1 else return false
+        if (abs(x.length - y.length) > most) return false
+        var row = IntArray(y.length + 1) { it }
+        for (i in 1..x.length) {
+            val next = IntArray(y.length + 1)
+            next[0] = i
+            for (j in 1..y.length) next[j] = minOf(row[j] + 1, next[j - 1] + 1, row[j - 1] + if (x[i - 1] == y[j - 1]) 0 else 1)
+            row = next
+        }
+        return row[y.length] <= most
+    }
+
+    /**
+     * Whether [kind], which only the copy called [title] has, is a matter of wording: the lengths
+     * agree, and both are off the same release or the other copy's names ([other]) say that
+     * version too ("Song - 4.0 Version" off "4.0"). Never an instrumental, a remix, a demo…
+     */
+    private fun onlyWording(kind: String, title: String, artist: String, other: String, drift: Double?, sameRelease: Boolean): Boolean {
+        if (drift == null) return false
+        return when (kind) {
+            "short" -> drift <= SAME_SEC
+            // Its album is one of covers; the song itself doesn't say it is one.
+            "cover" -> drift <= SAME_RELEASE_ARTIST_SEC && kind !in OwnFileMatcher.kindsOf(title, null)
+            "altver", "edition", "live", "anniversary" -> {
+                if (sameRelease) return drift <= SAME_RELEASE_DRIFT_SEC
+                if (drift > MAX_DRIFT_SEC - 1) return false
+                val words = wordsOf(OwnFileMatcher.versionNotesRaw(title)) - wordsOf(artist) - COMMON
+                if (words.isEmpty()) return kind == "altver" && drift <= SAME_SEC
+                val there = wordsOf(other)
+                words.count { it in there } * 2 >= words.size
+            }
+            else -> false
+        }
+    }
+
+    private fun spaced(text: String): String = WORD.findAll(java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).lowercase()).joinToString(" ") { it.value }
+
+    private fun wordsOf(text: String): Set<String> = WORD.findAll(java.text.Normalizer.normalize(text, java.text.Normalizer.Form.NFKC).lowercase())
+        .map { it.value }.filterTo(LinkedHashSet()) { it.length > 1 || it[0].isDigit() }
+
+    private val WORD = Regex("[\\p{L}\\p{N}]+")
+
+    /** Words that name no version in particular. */
+    private val COMMON = setOf(
+        "ver", "version", "versión", "edition", "edición", "edicion", "edit", "mix", "single", "complete", "full",
+        "the", "of", "at", "in", "la", "el", "de", "live", "directo", "aniversario", "anniversary", "バージョン", "ヴァージョン",
+    )
+
+    /** Lengths that are the same but for how each was measured. */
+    private const val SAME_SEC = 1.5
+    private const val SAME_RELEASE_ARTIST_SEC = 3.0
+    /** One release's song in two masterings, with a longer end. */
+    private const val SAME_RELEASE_DRIFT_SEC = 8.0
 
     /**
      * Whether [a] ends in a number [b] says nowhere, or the other way round ("Theme" and "Theme

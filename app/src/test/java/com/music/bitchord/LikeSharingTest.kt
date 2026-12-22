@@ -56,6 +56,32 @@ class LikeSharingTest {
         assertTrue(RecordingIdentity.conflicts("Bright Day", "Someone", null, 240.0, song("x", "Bright Day 2009", length = "4:01")))
     }
 
+    private fun other(title: String, artist: String, album: String?, seconds: Double, song: Song, folder: String? = null) =
+        RecordingIdentity.conflicts(title, artist, album, seconds, song, folder = folder)
+
+    @Test fun `the same song credited otherwise is the same, a cover is not`() {
+        // Its singer here, its composer there: off one release, or in the composer's folder.
+        assertFalse(other("Bright Day", "Jane Singer", "Big Show Soundtrack", 240.0, song("x", "Bright Day", "Joe Composer", "Big Show Soundtrack", "4:01")))
+        assertFalse(other("Bright Day", "Jane Singer", "Big Show Soundtrack", 240.0, song("x", "Bright Day", "Joe Composer", "Music Collection", "4:00"), "Joe Composer"))
+        assertTrue(other("Bright Day", "Jane Singer", "Big Show Soundtrack", 240.0, song("x", "Bright Day", "Joe Composer", "Music Collection", "4:00"), "Big Show"))
+        // A cover's single is called what the song is, wherever it is kept.
+        assertTrue(other("Bright Day", "Cover Band", "Bright Day", 240.0, song("x", "Bright Day", "Joe Composer", "Bright Day", "4:00"), "Joe Composer"))
+        // Two romanizations of one name; a channel that names the artist in the title.
+        assertFalse(other("Bright Day", "Shizuka Yamamura", null, 240.0, song("x", "Bright Day", "Sizuka Yamamura", null, "4:00")))
+        assertFalse(other("Bright Day", "Jane Singer", null, 240.0, song("x", "Jane Singer - Bright Day", "Some Channel", null, "4:00")))
+        assertTrue(other("Bright Day", "Jane Singer", null, 240.0, song("x", "Bright Day (style of Jane Singer)", "Karaoke Band", "Sing Along", "4:00")))
+    }
+
+    @Test fun `a version said on one side only is the same when the release says it, another version never`() {
+        assertFalse(other("Bright Day", "Someone", "5.0", 240.0, song("x", "Bright Day - 5.0 Version", album = "5.0", length = "4:04")))
+        assertFalse(other("Bright Day -Red ver", "Someone", "Colours", 240.0, song("x", "Bright Day (Red Version)", album = "Colours", length = "4:00")))
+        assertTrue(other("Bright Day", "Someone", "Colours", 240.0, song("x", "Bright Day (Red Version)", album = "Best", length = "4:00")))
+        for (kind in listOf("Instrumental", "without vocal", "Demo", "Remix", "Acoustic")) {
+            assertTrue(kind, other("Bright Day ($kind)", "Someone", "Colours", 240.0, song("x", "Bright Day", album = "Colours", length = "4:00")))
+        }
+        assertFalse(other("\u30a2\u30f3\u30a4\u30f3\u30b9\u30c8\u30fc\u30eb", "Someone", "\u30a2\u30f3\u30a4\u30f3\u30b9\u30c8\u30fc\u30eb", 240.0, song("x", "Uninstall", album = "Uninstall", length = "4:00")))
+    }
+
     @Test fun `hearts found for a page add to the library's and never take them away`() {
         LocalLikes.aliasAll(mapOf("webdav:https://h/one.mp3" to "yyyyyyyyyy1"))
         LocalLikes.aliasFound(mapOf("webdav:https://h/two.mp3" to "yyyyyyyyyy2"))

@@ -364,7 +364,7 @@ object OwnFileMatcher {
         "cover" to Regex("""\bcovers?\b|カバー|カヴァー"""),
         "remix" to Regex("""\bremix(es)?\b|リミックス|\bre-?mix\b"""),
         "acoustic" to Regex("""\bacoustic\b|\bac[uú]stic[oa]\b|アコースティック"""),
-        "karaoke" to Regex("""\bkaraoke\b|カラオケ|\binstrumental\b|\binst\.?\b|インスト|\boff vocal\b"""),
+        "karaoke" to Regex("""\bkaraoke\b|カラオケ|\binstrumental\b|\binst\.?\b|インスト(?!ール)|\b(?:off|without|no|minus) vocals?\b"""),
         "orchestra" to Regex("""\borchestra|\bsymphonic\b|オーケストラ|\bpiano (ver|collection)"""),
         "short" to Regex("""\btv\s*size\b|tvサイズ|ｔｖサイズ|テレビサイズ|\bshort ver|\bradio edit\b"""),
         "demo" to Regex("""\bdemo\b|\bmaqueta\b"""),
@@ -567,7 +567,7 @@ object OwnFileMatcher {
         ?.let(::key)?.takeIf { it.isNotEmpty() }
 
     /** The bracketed notes of [title], as written (lower-cased). */
-    private fun versionNotesRaw(title: String): String =
+    internal fun versionNotesRaw(title: String): String =
         Regex("""[(\[（【<＜]([^)\]）】>＞]*)[)\]）】>＞]""").findAll(title).joinToString(" ") { it.groupValues[1] } +
             " " + (UNCLOSED.find(title)?.value?.trim()?.drop(1) ?: "")
 

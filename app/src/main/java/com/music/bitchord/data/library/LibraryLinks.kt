@@ -437,8 +437,11 @@ object LibraryLinks {
         if (song == null) return false
         // BitChord Audio: the recording's own file is that recording, under whatever release it is listed.
         if (isFileOf(rec, song.videoId)) return false
-        return com.music.bitchord.data.sources.RecordingIdentity.conflicts(rec.title, rec.artist, rec.album, rec.seconds, asRecorded(rec, song))
+        return com.music.bitchord.data.sources.RecordingIdentity.conflicts(rec.title, rec.artist, rec.album, rec.seconds, asRecorded(rec, song), folder = folderOf(rec))
     }
+
+    /** BitChord Audio: the library folder the recording is in: its artist, or a series, a game… */
+    internal fun folderOf(rec: Rec): String? = rec.file.substringBefore('/', "").ifBlank { null }
 
     private fun isFileOf(rec: Rec, id: String): Boolean = WebDavConfig.isWebDavId(id) && key(id) == fileKeyOf(rec.file)
 
