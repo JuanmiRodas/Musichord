@@ -29,22 +29,23 @@ object LyricNames {
         val titles = LinkedHashSet<String>()
         val artists = LinkedHashSet<String>()
         fun add(title: String?, artist: String?) {
-            title?.trim()?.takeIf { it.isNotEmpty() }?.let(titles::add)
-            artist?.trim()?.takeIf { it.isNotEmpty() }?.let(artists::add)
+            // BitChord Audio: "Romaji (日本語)" on two lines, one name each.
+            titles += BilingualName.splitAll(listOfNotNull(title))
+            artists += BilingualName.splitAll(listOfNotNull(artist))
         }
         add(song.title, song.artist)
         others(song).forEach { add(it.title, it.artist) }
         // BitChord Audio: the official Japanese names, cross-checked against the
         // catalogues (see JapaneseNames) — before any keyboard guess below.
         val verified = runCatching { com.music.bitchord.data.sources.JapaneseNames.of(song) }.getOrNull()
-        verified?.titles?.forEach { titles += it }
-        verified?.artists?.forEach { artists += it }
+        titles += BilingualName.splitAll(verified?.titles.orEmpty())
+        artists += BilingualName.splitAll(verified?.artists.orEmpty())
 
         val hasJapaneseTitle = titles.any { JapaneseReading.isJapanese(it) }
         val hasJapaneseArtist = artists.any { JapaneseReading.isJapanese(it) }
         for (t in titles.toList()) {
             if (JapaneseReading.isJapanese(t)) {
-                runCatching { JapaneseReading.romaji(t) }.getOrNull()?.let { titles += it }
+                addReading(titles, t)
             } else if (!hasJapaneseTitle) {
                 kana(t)?.let { k ->
                     runCatching { japanese(t) }.getOrNull().orEmpty().take(2).forEach { titles += it }
@@ -54,7 +55,7 @@ object LyricNames {
         }
         for (a in artists.toList()) {
             if (JapaneseReading.isJapanese(a)) {
-                runCatching { JapaneseReading.romaji(a) }.getOrNull()?.let { artists += it }
+                addReading(artists, a)
             } else if (!hasJapaneseArtist && kana(a) != null) {
                 // A guess: a person's name the Japanese way round, family name first
                 // ("Miho Morikawa" → morikawa miho → 森川美穂), then as given.
@@ -63,7 +64,18 @@ object LyricNames {
                 orders.firstNotNullOfOrNull { o -> runCatching { japanese(o) }.getOrNull()?.firstOrNull() }?.let { artists += it }
             }
         }
-        Suggested(titles.toList().take(6), artists.toList().take(4))
+        Suggested(titles.toList().take(6), artists.toList().take(8))
+    }
+
+    /**
+     * BitChord Audio: the dictionary's reading of [japanese] — unless [names] has it in
+     * romaji already: the dictionary writes it as one word ("ashitahaatashinokazegafuku"),
+     * which finds nothing the properly written name doesn't.
+     */
+    private fun addReading(names: MutableSet<String>, japanese: String) {
+        val read = runCatching { JapaneseReading.romaji(japanese) }.getOrNull()?.takeIf { it.isNotBlank() } ?: return
+        val sound = CrossScript.skeleton(read)
+        if (names.none { !JapaneseReading.isJapanese(it) && CrossScript.skeleton(it) == sound }) names += read
     }
 
     /**
@@ -102,7 +114,7 @@ object LyricNames {
         val outerJapanese = JapaneseReading.isJapanese(outer)
         for (m in BRACKETED.findAll(title)) {
             val inner = tidy(m.groupValues[1])
-            if (inner.length >= 2 && JapaneseReading.isJapanese(inner) != outerJapanese &&
+            if (inner.length >= 2 && !BilingualName.isNote(inner, outer) && JapaneseReading.isJapanese(inner) != outerJapanese &&
                 !com.music.bitchord.data.sources.TrackMatcher.isKaraokeLike(inner)
             ) out += inner
         }
@@ -146,8 +158,12 @@ object LyricNames {
             // no bracketed alias) first — and its own other spellings.
             val clean = cleanTitles(title)
             val titles = (clean.take(2) + verified?.titles.orEmpty() + otherSpellings(clean.firstOrNull() ?: title))
+                .flatMap(BilingualName::split)
                 .distinct().take(4)
-            val artists = (verified?.artists.orEmpty() + otherSpellings(artist)).distinct().take(2)
+            // BitChord Audio: "AiM (前田愛)" already says both: nothing to guess.
+            val ownArtists = BilingualName.split(artist)
+            val artists = (verified?.artists.orEmpty().flatMap(BilingualName::split) +
+                if (ownArtists.size > 1) ownArtists else otherSpellings(artist)).distinct().take(2)
             buildList {
                 for (t in titles) for (a in artists) add(LyricAliases.Query(t, a))
                 for (t in titles) add(LyricAliases.Query(t, artist))

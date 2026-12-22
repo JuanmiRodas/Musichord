@@ -105,6 +105,37 @@ object LyricsRepository {
         onSourceResult: ((LyricsSource, Result?) -> Unit)? = null,
         /** Lets callers turn a cancelled race loser back into "not fetched". */
         onSourceCancelled: ((LyricsSource) -> Unit)? = null,
+    ): Result? {
+        // BitChord Audio: "Romaji (日本語)" is two names, and nobody files a song
+        // under both at once: each is asked for in turn (see [BilingualName]).
+        val names = BilingualName.expand(listOf(Spelling(title, artist))).take(MAX_SPELLINGS)
+        for ((i, name) in names.withIndex()) {
+            val last = i == names.lastIndex
+            lyricsAs(
+                videoId, name.title, name.artist, durationMs, album?.let { BilingualName.matching(it, name.title) },
+                sources, order, prioritizeSyllableSync, isrc, onSourceStarted,
+                // A miss is only a miss once every name has been tried.
+                onSourceResult?.let { report -> { source, found -> if (found != null || last) report(source, found) } },
+                onSourceCancelled,
+            )?.let { return it }
+        }
+        return null
+    }
+
+    /** [lyrics], under one name. */
+    private suspend fun lyricsAs(
+        videoId: String,
+        title: String,
+        artist: String,
+        durationMs: Long,
+        album: String?,
+        sources: Set<LyricsSource>,
+        order: List<LyricsSource>,
+        prioritizeSyllableSync: Boolean,
+        isrc: String?,
+        onSourceStarted: ((LyricsSource) -> Unit)?,
+        onSourceResult: ((LyricsSource, Result?) -> Unit)?,
+        onSourceCancelled: ((LyricsSource) -> Unit)?,
     ): Result? = coroutineScope {
         val sequence = (order + LyricsSource.offered)
             .distinct()
@@ -347,7 +378,7 @@ object LyricsRepository {
                     val lines = withTimeoutOrNull(timeoutMs) {
                         runCatching {
                             fetch(source, videoId, title.forLyricsSearch(), artist.artistForLyricsSearch(),
-                                durationMs, album, null, null, documents::get)
+                                durationMs, album?.let { BilingualName.matching(it, title) }, null, null, documents::get)
                         }.getOrNull()
                     }
                     if (!lines.isNullOrEmpty() && lines.any { it.text.isNotBlank() }) onResult(result(source, lines))
@@ -391,7 +422,8 @@ object LyricsRepository {
         onSourceResult: ((LyricsSource, Result?) -> Unit)? = null,
         onBetter: ((Best) -> Unit)? = null,
     ): Best? = coroutineScope {
-        val names = spellings.filter { it.title.isNotBlank() }.distinct().take(MAX_SPELLINGS)
+        // BitChord Audio: a name in both scripts, "Romaji (日本語)", is asked for as each of them.
+        val names = BilingualName.expand(spellings.filter { it.title.isNotBlank() }).take(MAX_SPELLINGS)
         if (names.isEmpty()) return@coroutineScope null
         val sequence = (order + LyricsSource.offered).distinct().filter { it in sources && !it.hidden }
         val rank = sequence.withIndex().associate { (i, src) -> src to i }
@@ -414,7 +446,8 @@ object LyricsRepository {
         val searchFirst = names.first()
         val known = isrc?.takeIf { it.isNotBlank() } ?: isrcs[videoId]
         val hit = if (known == null) {
-            identify(videoId, searchFirst.title.forLyricsSearch(), searchFirst.artist.artistForLyricsSearch(), durationMs, album, sequence)
+            identify(videoId, searchFirst.title.forLyricsSearch(), searchFirst.artist.artistForLyricsSearch(), durationMs,
+                album?.let { BilingualName.matching(it, searchFirst.title) }, sequence)
         } else null
         val recording = known ?: hit?.isrc?.takeIf { it.isNotBlank() }
 
@@ -432,7 +465,7 @@ object LyricsRepository {
                             runCatching {
                                 fetch(
                                     source, videoId, name.title.forLyricsSearch(), name.artist.artistForLyricsSearch(),
-                                    durationMs, album, if (qi == 0) recording else null, if (qi == 0) hit else null, documents::get,
+                                    durationMs, album?.let { BilingualName.matching(it, name.title) }, if (qi == 0) recording else null, if (qi == 0) hit else null, documents::get,
                                 )
                             }.getOrNull()
                         }?.takeIf { l -> l.any { it.text.isNotBlank() } }
@@ -472,7 +505,8 @@ object LyricsRepository {
     /** BitChord Audio: spellings asked at most per lookup in [best]. */
     private const val MAX_SPELLINGS = 4
 
-    private val BY_VIDEO = setOf(LyricsSource.SIMP_MUSIC, LyricsSource.YOUTUBE_TRANSCRIPT, LyricsSource.YOUTUBE_MUSIC)
+    /** BitChord Audio: these answer by the video id, whatever name is asked. */
+    val BY_VIDEO = setOf(LyricsSource.SIMP_MUSIC, LyricsSource.YOUTUBE_TRANSCRIPT, LyricsSource.YOUTUBE_MUSIC)
 
     private class SharedDocuments(private val scope: CoroutineScope) {
         private val inFlight = ConcurrentHashMap<String, Deferred<String?>>()

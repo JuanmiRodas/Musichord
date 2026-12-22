@@ -18,8 +18,6 @@ object LyricsSearchAll {
     /** Every answer for [song], as the manual search gets them. */
     suspend fun answers(
         song: Song,
-        maxTitles: Int = 3,
-        maxArtists: Int = 2,
         timeoutMs: Long = 30_000,
         sources: Collection<LyricsSource> = LyricsSource.offered,
         onResult: ((LyricsRepository.Result) -> Unit)? = null,
@@ -31,25 +29,42 @@ object LyricsSearchAll {
             val s = runCatching { LyricNames.suggest(song) }.getOrNull()
             (s?.titles ?: listOf(song.title)) to (s?.artists ?: listOf(song.artist))
         }
-        val ts = titles.map(String::trim).filter(String::isNotEmpty).distinct().take(maxTitles)
-        if (ts.isEmpty()) return emptyList()
-        val ars = artists.map(String::trim).filter(String::isNotEmpty).distinct().take(maxArtists).ifEmpty { listOf("") }
+        val rounds = rounds(titles, artists)
+        if (rounds.isEmpty()) return emptyList()
         val duration = song.durationMillis()
         val flagged = BadLyrics.flagged(song.videoId)
         val asked = sources.filter { it.name !in flagged }
         val out = java.util.Collections.synchronizedList(ArrayList<LyricsRepository.Result>())
         withTimeoutOrNull(timeoutMs) {
-            coroutineScope {
-                for (t in ts) for (a in ars) launch {
-                    LyricsRepository.everyAnswer(song.videoId, t, a, duration, song.albumName, asked) { r ->
-                        out += r
-                        onResult?.invoke(r)
+            for (round in rounds) {
+                coroutineScope {
+                    for ((t, a) in round) launch {
+                        LyricsRepository.everyAnswer(song.videoId, t, a, duration, song.albumName, asked) { r ->
+                            out += r
+                            onResult?.invoke(r)
+                        }
                     }
                 }
+                if (synchronized(out) { out.any { it.source !in LyricsRepository.BY_VIDEO } }) break
             }
         }
         return synchronized(out) { out.toList() }
     }
+
+    /**
+     * The searches to make for these names, a name in both scripts taken as
+     * the two it is ([BilingualName]). Several rounds of [ROUND] at most, each
+     * only worth asking when the one before found nothing.
+     */
+    fun rounds(titles: List<String>, artists: List<String>): List<List<LyricsRepository.Spelling>> =
+        BilingualName.pairs(
+            BilingualName.splitAll(titles).take(MAX_TITLES),
+            BilingualName.splitAll(artists).take(MAX_ARTISTS),
+        ).take(2 * ROUND).chunked(ROUND)
+
+    private const val ROUND = 6
+    private const val MAX_TITLES = 4
+    private const val MAX_ARTISTS = 6
 
     /** The best of [answers] for a song of [durationMs]: word by word, then line by line, then the rest. */
     fun best(answers: List<LyricsRepository.Result>, durationMs: Long, japaneseSong: Boolean = false): LyricsRepository.Result? {

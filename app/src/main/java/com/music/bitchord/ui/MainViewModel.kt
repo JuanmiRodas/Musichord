@@ -652,7 +652,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             currentLyricsRequest = LyricsRequest(
                 videoId,
                 com.music.bitchord.data.lyrics.LyricNames.cleanTitles(title).firstOrNull() ?: title,
-                lookupArtist,
+                com.music.bitchord.data.lyrics.BilingualName.matching(
+                    lookupArtist, com.music.bitchord.data.lyrics.LyricNames.cleanTitles(title).firstOrNull() ?: title,
+                ),
                 durationMs,
                 album,
             )
@@ -781,7 +783,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 "BitChord",
                 "lyrics for '$title': " + (best?.let { "${it.result.source.label} under '${it.spelling.title}' · '${it.spelling.artist}' (score ${it.score})" } ?: "none") +
                     " · in ${System.currentTimeMillis() - lookupStarted}ms" +
-                    " · asked as ${nameQueries.take(4).joinToString { "'${it.title}' · '${it.artist}'" }}" +
+                    " · asked as ${com.music.bitchord.data.lyrics.BilingualName.expand(nameQueries.map { LyricsRepository.Spelling(it.title, it.artist) }).take(4).joinToString { "'${it.title}' · '${it.artist}'" }}" +
                     com.music.bitchord.data.lyrics.LyricsHealth.failures().takeIf { it.isNotEmpty() }?.let { " · failing: ${it.joinToString()}" }.orEmpty(),
             )
             lyricsSearchedThisRun += videoId

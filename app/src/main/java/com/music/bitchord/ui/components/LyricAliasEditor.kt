@@ -35,11 +35,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.music.bitchord.R
+import com.music.bitchord.data.lyrics.BilingualName
 import com.music.bitchord.data.lyrics.EditedLyrics
 import com.music.bitchord.data.lyrics.LyricAliases
 import com.music.bitchord.data.lyrics.LyricLine
 import com.music.bitchord.data.lyrics.LyricNames
 import com.music.bitchord.data.lyrics.LyricsRepository
+import com.music.bitchord.data.lyrics.LyricsSearchAll
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.durationMillis
 import kotlinx.coroutines.Job
@@ -93,8 +95,8 @@ private data class Found(
 @Composable
 fun LyricAliasDialog(song: Song, onDismiss: () -> Unit) {
     val current = remember(song.videoId) { LyricAliases.userNames(song.videoId, song.title, song.artist) }
-    var titles by remember(song.videoId) { mutableStateOf(current.titles.joinToString("\n")) }
-    var artists by remember(song.videoId) { mutableStateOf(current.artists.joinToString("\n")) }
+    var titles by remember(song.videoId) { mutableStateOf(BilingualName.splitAll(current.titles).joinToString("\n")) }
+    var artists by remember(song.videoId) { mutableStateOf(BilingualName.splitAll(current.artists).joinToString("\n")) }
     val results = remember(song.videoId) { mutableStateListOf<Found>() }
     var searching by remember { mutableStateOf<Job?>(null) }
     var searched by remember { mutableStateOf(false) }
@@ -118,26 +120,31 @@ fun LyricAliasDialog(song: Song, onDismiss: () -> Unit) {
         results.clear()
         searched = true
         // Exactly what is in the boxes: an artist box left empty searches by title alone.
-        val ts = titles.lines().map(String::trim).filter(String::isNotEmpty).take(3)
-        if (ts.isEmpty()) { searched = false; return }
-        val ars = artists.lines().map(String::trim).filter(String::isNotEmpty).ifEmpty { listOf("") }.take(2)
+        // A line with a name in both scripts, "Romaji (日本語)", is searched as each of them.
+        val rounds = LyricsSearchAll.rounds(titles.lines(), artists.lines())
+        if (rounds.isEmpty()) { searched = false; return }
         val duration = song.durationMillis()
         searching = scope.launch {
-            val jobs = ts.flatMap { t -> ars.map { a -> t to a } }.map { (t, a) ->
-                launch {
-                    LyricsRepository.everyAnswer(song.videoId, t, a, duration, song.albumName) { r ->
-                        val found = Found(r.source.label, t, a, r.lines)
-                        scope.launch {
-                            if (results.none { it.source == found.source && it.signature == found.signature }) {
-                                // Timed answers above untimed ones.
-                                val at = if (found.untimed) results.size else results.indexOfFirst { it.untimed }.let { if (it < 0) results.size else it }
-                                results.add(at, found)
+            for (round in rounds) {
+                val answered = java.util.concurrent.atomic.AtomicBoolean(false)
+                round.map { (t, a) ->
+                    launch {
+                        LyricsRepository.everyAnswer(song.videoId, t, a, duration, song.albumName) { r ->
+                            if (r.source !in LyricsRepository.BY_VIDEO) answered.set(true)
+                            val found = Found(r.source.label, t, a, r.lines)
+                            scope.launch {
+                                if (results.none { it.source == found.source && it.signature == found.signature }) {
+                                    // Timed answers above untimed ones.
+                                    val at = if (found.untimed) results.size else results.indexOfFirst { it.untimed }.let { if (it < 0) results.size else it }
+                                    results.add(at, found)
+                                }
                             }
                         }
                     }
-                }
+                }.forEach { it.join() }
+                // The less likely pairings only when the likely ones found nothing.
+                if (answered.get()) break
             }
-            jobs.forEach { it.join() }
             searching = null
         }
     }

@@ -290,6 +290,20 @@ class AudioForkTest {
     }
 
     @Test
+    fun `lyrics are searched by each name of a two-script one`() {
+        val search = com.music.bitchord.data.lyrics.LyricsSearchAll
+        val first = search.rounds(
+            listOf("Ashita wa Atashi no Kaze ga Fuku (アシタハアタシノカゼガフク)"), listOf("AiM (前田愛)"),
+        ).first().map { it.title to it.artist }
+        assertEquals("Ashita wa Atashi no Kaze ga Fuku" to "AiM", first[0])
+        assertEquals("アシタハアタシノカゼガフク" to "前田愛", first[1])
+        assertTrue(first.none { '(' in it.first || '(' in it.second })
+        val k = com.music.bitchord.data.lyrics.LyricNames
+        assertEquals(listOf("アシタ", "Ashita"), k.cleanTitles("Ashita (アシタ)").take(2))
+        assertTrue("TVサイズ" !in k.cleanTitles("Butter-Fly (TVサイズ)"))
+    }
+
+    @Test
     fun `romaji titles read back as kana`() {
         val k = com.music.bitchord.data.lyrics.LyricNames
         assertEquals("きみのなわ", k.kana("Kimi no Na wa"))
