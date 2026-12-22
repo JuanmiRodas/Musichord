@@ -7,6 +7,7 @@ import android.media.MediaMetadataRetriever
 import android.net.Uri
 import com.music.bitchord.data.DebugLog as Log
 import androidx.core.content.ContextCompat
+import androidx.core.net.toUri
 import com.music.bitchord.data.innertube.StreamResolver
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
@@ -37,6 +38,8 @@ import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.builtins.MapSerializer
 import kotlinx.serialization.builtins.serializer
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
 import java.io.OutputStream
 import java.io.File
 import java.util.Locale
@@ -77,6 +80,12 @@ object Downloads {
     private const val TAG = "BitChord"
     private const val KEY_SAVED_METADATA = "downloaded_tracks_metadata"
     private const val KEY_SAVED_COLLECTIONS = "downloaded_collections"
+
+    /** BitChord Audio: the list of downloads as a file, for its copy on the sync server ([writeCopy]). */
+    const val COPY = "downloads_list.json"
+
+    /** BitChord Audio: that copy, come back from the server to a phone that had none ([takeCame]). */
+    const val CAME = "downloads_list_came.json"
 
     private lateinit var prefs: SharedPreferences
     private val json = Json { ignoreUnknownKeys = true }
@@ -171,6 +180,7 @@ object Downloads {
         DownloadLayout.init(context)
         DownloadSkips.init(context)
         kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+            takeCame(context.applicationContext)
             // BitChord Audio: downloads whose file was deleted outside the app (a file manager, the
             // whole Music/BitChord folder) are forgotten at once, so they can be downloaded again.
             runCatching { getDownloadedSongs(context.applicationContext) }
@@ -921,6 +931,38 @@ object Downloads {
     }
 
     private val recordLock = Any()
+
+    @Volatile private var copied: List<Any>? = null
+
+    /** BitChord Audio: [COPY] written again if the list changed since the last time. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    internal fun writeCopy(context: Context) {
+        // One from the server is still to be joined; and an empty list never replaces a copy.
+        if (File(context.filesDir, CAME).isFile) return
+        val list = SavedList(_saved.value, _savedMetadata.value, _collections.value)
+        if (list.tracks.isEmpty()) return
+        val now = listOf(list.tracks, list.metadata, list.collections)
+        if (copied?.let { c -> c.indices.all { c[it] === now[it] } } == true) return
+        val tmp = File(context.filesDir, "$COPY.tmp")
+        tmp.outputStream().buffered().use { json.encodeToStream(SavedList.serializer(), list, it) }
+        if (!tmp.renameTo(File(context.filesDir, COPY))) error("couldn't keep $COPY")
+        copied = now
+    }
+
+    /** BitChord Audio: the list the server had, joined to this phone's: only files that are here. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    private fun takeCame(context: Context) {
+        val file = File(context.filesDir, CAME)
+        if (!file.isFile) return
+        runCatching {
+            val came = file.inputStream().buffered().use { json.decodeFromStream(SavedList.serializer(), it) }
+            val here = came.present { DownloadStore.exists(context, it.toUri()) }
+            record(saved = { here.tracks + it }, meta = { here.metadata + it })
+            recordCollections { here.collections + it }
+            Log.d(TAG, "downloads: ${here.tracks.size} of the ${came.tracks.size} in the server's list are on this phone")
+        }.onFailure { Log.w(TAG, "downloads: the server's list wasn't joined: ${it.message}") }
+        file.delete()
+    }
 
     /** BitChord Audio: downloads of the library's files saved with a folder as the artist ("Anime") get the file's own. */
     private fun nameAsFiles() {
@@ -2161,6 +2203,26 @@ object Downloads {
     }
 
     private const val KEY_SAVED = "downloaded_tracks"
+}
+
+/** BitChord Audio: everything the app knows of its downloads, as one file ([Downloads.COPY]). */
+@kotlinx.serialization.Serializable
+internal class SavedList(
+    val tracks: Map<String, String> = emptyMap(),
+    val metadata: Map<String, SavedSongMetadata> = emptyMap(),
+    val collections: Map<String, SavedCollection> = emptyMap(),
+) {
+    /** What is left of it with only the files that [exists], each asked about once. */
+    fun present(exists: (String) -> Boolean): SavedList {
+        val known = HashMap<String, Boolean>()
+        fun there(uri: String) = known.getOrPut(uri) { exists(uri) }
+        val kept = tracks.filterValues(::there)
+        return SavedList(
+            kept,
+            metadata.filterValues { there(it.uri) },
+            collections.filterValues { c -> c.videoIds.any { it in kept } },
+        )
+    }
 }
 
 @kotlinx.serialization.Serializable

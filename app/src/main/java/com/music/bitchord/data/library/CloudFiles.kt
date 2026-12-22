@@ -45,7 +45,7 @@ class CloudFiles(val doc: String, private val dir: File, private val binary: Boo
         if (!CloudDocs.ready()) return false
         val at = f.lastModified()
         return runCatching {
-            CloudDocs.send(doc, listOf(CloudDocs.Entry(f.name, text(f), at)))
+            if (CloudDocs.send(doc, listOf(CloudDocs.Entry(f.name, text(f), at))).isNotEmpty()) return false
             note(listOf(f.name to at))
         }.onFailure { TrackLog.w("CloudDocs", "$doc: ${it.message}") }.isSuccess
     }
@@ -58,8 +58,8 @@ class CloudFiles(val doc: String, private val dir: File, private val binary: Boo
     }
 
     private fun forget(names: List<String>) = runCatching {
-        CloudDocs.send(doc, names.map { CloudDocs.Entry(it, null, System.currentTimeMillis()) })
-        note(names.map { it to TOLD })
+        val refused = CloudDocs.send(doc, names.map { CloudDocs.Entry(it, null, System.currentTimeMillis()) })
+        note(names.filter { it !in refused }.map { it to TOLD })
     }.onFailure { TrackLog.w("CloudDocs", "$doc: ${it.message}") }
 
     /** Whether the server knows [name] — if so and it isn't removed, written [into]. Null: it couldn't be asked. */
@@ -91,9 +91,10 @@ class CloudFiles(val doc: String, private val dir: File, private val binary: Boo
                 if (!BackgroundHours.now()) break
                 val stamps = some.associate { it.name to it.lastModified() }
                 for (batch in CloudDocs.batches(some.map { it.name to text(it) })) {
-                    CloudDocs.send(doc, batch.map { (n, v) -> CloudDocs.Entry(n, v, stamps.getValue(n)) })
-                    note(batch.map { (n, _) -> n to stamps.getValue(n) })
-                    done += batch.size
+                    val refused = CloudDocs.send(doc, batch.map { (n, v) -> CloudDocs.Entry(n, v, stamps.getValue(n)) })
+                    val taken = batch.filter { (n, _) -> n !in refused }
+                    note(taken.map { (n, _) -> n to stamps.getValue(n) })
+                    done += taken.size
                 }
             }
         }.onFailure { TrackLog.w("CloudDocs", "$doc: ${it.message}") }

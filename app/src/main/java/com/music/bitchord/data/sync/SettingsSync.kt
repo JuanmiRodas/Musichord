@@ -84,6 +84,10 @@ object SettingsSync {
         // BitChord Audio: switched off here on purpose (21 Dec 2026); another device's copy
         // mustn't switch it back on.
         "upgrade_downloads", "upgrade_downloads_off_v1",
+        // BitChord Audio: the list of downloads is kept in the same preferences but isn't a setting:
+        // several MB, written again with every download, and too big for the server. It has a copy
+        // of its own (PrefsDocs.FILES, Downloads.COPY).
+        "downloaded_tracks", "downloaded_tracks_metadata", "downloaded_collections",
     )
     private val SKIP_PARTS = listOf(
         "password", "token", "secret", "session", "cookie", "api_key", "apikey", "auth",

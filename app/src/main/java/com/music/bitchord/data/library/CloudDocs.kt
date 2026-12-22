@@ -33,6 +33,10 @@ object CloudDocs {
     private const val BATCH_ENTRIES = 500
     private const val BATCH_CHARS = 1_000_000
 
+    // What the server takes at most for one entry (server/cloudflare: DOC_VALUE_BYTES).
+    private const val KEY_CHARS = 1024
+    private const val VALUE_BYTES = 1_800_000
+
     /** A store kept as a document: what it holds now, and changes from elsewhere (null: removed). */
     interface Store {
         fun snapshot(): Map<String, String>
@@ -133,21 +137,58 @@ object CloudDocs {
 
         // A dated store never removes: a key joined to another stays there, older than it.
         val outgoing = DocMerge.outgoing(store.snapshot(), shadow.hashes).filter { !store.dated || it.value != null }
+        var sent = 0
         for (batch in batches(outgoing.entries.map { it.key to it.value })) {
-            send(doc, batch.map { (k, v) -> Entry(k, v, System.currentTimeMillis()) })
-            for ((k, v) in batch) if (v == null) shadow.hashes.remove(k) else shadow.hashes[k] = DocMerge.hash(v)
+            val refused = send(doc, batch.map { (k, v) -> Entry(k, v, System.currentTimeMillis()) })
+            // Only what the server took counts as agreed: the rest is still to be sent.
+            for ((k, v) in batch) if (k !in refused) {
+                if (v == null) shadow.hashes.remove(k) else shadow.hashes[k] = DocMerge.hash(v)
+                sent++
+            }
             shadow.save(file)
         }
-        if (received + outgoing.size > 0) TrackLog.d(TAG, "$doc: ${outgoing.size} sent, $received received")
+        if (received + sent > 0) TrackLog.d(TAG, "$doc: $sent sent, $received received")
     }
 
     internal class Entry(val key: String, val value: String?, val at: Long)
 
-    internal fun send(doc: String, entries: List<Entry>) {
-        val list = JSONArray()
-        entries.forEach { list.put(JSONObject().put("key", it.key).put("at", it.at).put("value", it.value ?: JSONObject.NULL)) }
-        val r = SyncServer.call("/v1/docs/$doc", JSONObject().put("entries", list))
-        r.optInt("rejected").takeIf { it > 0 }?.let { TrackLog.w(TAG, "$doc: the server refused $it entries") }
+    /** [entries] sent. Returns the keys the server doesn't take, which are not saved there. */
+    internal fun send(doc: String, entries: List<Entry>): Set<String> {
+        val (good, bad) = entries.partition { fits(it.key, it.value) }
+        val refused = bad + if (good.isEmpty()) emptyList() else refusedOf(good) { some ->
+            val list = JSONArray()
+            some.forEach { list.put(JSONObject().put("key", it.key).put("at", it.at).put("value", it.value ?: JSONObject.NULL)) }
+            SyncServer.call("/v1/docs/$doc", JSONObject().put("entries", list)).optInt("rejected")
+        }
+        for (e in refused) if (told.add("$doc/${e.key}")) {
+            TrackLog.w(TAG, "$doc: '${e.key.take(80)}' is not saved on the server: refused (${(e.value?.length ?: 0) / 1024} K characters)")
+        }
+        return refused.mapTo(HashSet()) { it.key }
+    }
+
+    /** The refused keys already in the log, so each is there once a run. */
+    private val told: MutableSet<String> = ConcurrentHashMap.newKeySet()
+
+    /** Whether the server takes an entry of this size. */
+    internal fun fits(key: String, value: String?): Boolean =
+        key.length in 1..KEY_CHARS &&
+            (value == null || value.length <= VALUE_BYTES / 3 || value.toByteArray().size <= VALUE_BYTES)
+
+    /**
+     * Those of [all] that [post] refuses, when it only says how many: asked again by halves.
+     * What was taken the first time is the same change again, and the server passes over it.
+     */
+    internal fun <T> refusedOf(all: List<T>, post: (List<T>) -> Int): List<T> {
+        val n = post(all)
+        if (n <= 0) return emptyList()
+        if (n >= all.size) return all
+        val half = all.size / 2
+        return refusedOf(all.subList(0, half), post) + refusedOf(all.subList(half, all.size), post)
+    }
+
+    /** As [send], for what is of no use unless all of it is there. */
+    private fun sendAll(doc: String, entries: List<Entry>) {
+        if (send(doc, entries).isNotEmpty()) error("the server refused it")
     }
 
     internal fun batches(all: List<Pair<String, String?>>): List<List<Pair<String, String?>>> {
@@ -184,7 +225,7 @@ object CloudDocs {
         val hash = DocMerge.hash(text)
         if (file.isFile && file.readText() == hash) return true
         val packed = java.io.ByteArrayOutputStream().also { o -> java.util.zip.GZIPOutputStream(o).use { it.write(text.toByteArray()) } }
-        send(doc, listOf(Entry("all", Base64.encodeToString(packed.toByteArray(), Base64.NO_WRAP), System.currentTimeMillis())))
+        sendAll(doc, listOf(Entry("all", Base64.encodeToString(packed.toByteArray(), Base64.NO_WRAP), System.currentTimeMillis())))
         file.writeText(hash)
         true
     }.onFailure { TrackLog.w(TAG, "$doc: ${it.message}") }.getOrDefault(false)
@@ -222,12 +263,12 @@ object CloudDocs {
                 packed.inputStream().use { input ->
                     while (true) {
                         val part = readPart(input) ?: break
-                        send(doc, listOf(Entry("part$n", Base64.encodeToString(part, Base64.NO_WRAP), System.currentTimeMillis())))
+                        sendAll(doc, listOf(Entry("part$n", Base64.encodeToString(part, Base64.NO_WRAP), System.currentTimeMillis())))
                         n++
                     }
                 }
                 // Last: until it is there, whoever asks gets parts that don't add up, and leaves them.
-                send(doc, listOf(Entry("file", JSONObject().put("parts", n).put("sum", sum.value).toString(), System.currentTimeMillis())))
+                sendAll(doc, listOf(Entry("file", JSONObject().put("parts", n).put("sum", sum.value).toString(), System.currentTimeMillis())))
                 TrackLog.d(TAG, "$doc: ${file.length() / 1024} KB sent as ${packed.length() / 1024} KB")
             }
             note.writeText("$stamp|${sum.value}")

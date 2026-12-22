@@ -7,6 +7,7 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.NotSame
 import com.music.bitchord.data.sync.SettingsSync
+import com.music.bitchord.download.Downloads
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -60,7 +61,7 @@ object PrefsDocs {
         NOT_SAME,
     )
 
-    val FILES = SettingsSync.FILES + com.music.bitchord.playback.smart.VideoAligner.FILE
+    val FILES = SettingsSync.FILES + com.music.bitchord.playback.smart.VideoAligner.FILE + Downloads.COPY
 
     private fun docOf(name: String) = "prefs-" + name.removePrefix("bitchord_").replace('_', '-')
     private fun fileDocOf(name: String) = "file-" + name.substringBeforeLast('.').lowercase().replace(Regex("[^a-z0-9]+"), "-")
@@ -94,7 +95,8 @@ object PrefsDocs {
         }
         val waiting = File(context.filesDir, WAITING_FILES)
         waiting.listFiles().orEmpty().filter { it.name in FILES }.forEach { f ->
-            val to = File(context.filesDir, f.name)
+            // The list of downloads is joined to the one here, by Downloads.
+            val to = File(context.filesDir, if (f.name == Downloads.COPY) Downloads.CAME else f.name)
             if (!f.renameTo(to)) runCatching { f.copyTo(to, overwrite = true) }
         }
         waiting.deleteRecursively()
@@ -134,6 +136,7 @@ object PrefsDocs {
                 return
             }
         }
+        if (name == Downloads.COPY) Downloads.writeCopy(context)
         if (file.isFile) CloudDocs.putFile(doc, file)
     }
 
