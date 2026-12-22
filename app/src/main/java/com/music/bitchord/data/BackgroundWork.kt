@@ -57,6 +57,7 @@ object BackgroundWork {
                 runCatching { SourceMap.fill() }
                 NightShift.work("lyrics") { runCatching { LyricsKeeper.prefetchLiked() } }
                 NightShift.work("likes linked", quiet = true) { runCatching { LikeLinker.run() } }
+                NightShift.work("album lists", quiet = true) { runCatching { LibraryAlbums.learnLists() } }
                 delay(30 * 60 * 1000L)
             }
         }

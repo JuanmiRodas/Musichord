@@ -456,6 +456,9 @@ object Releases {
         db()?.rawQuery("SELECT json FROM albums WHERE id = ? LIMIT 1", arrayOf(id))?.use { if (it.moveToFirst()) albumOf(JSONObject(it.getString(0))) else null }
     }.getOrNull()
 
+    /** BitChord Audio: the album [id] as this phone has it, without asking for it. */
+    fun cachedAlbum(id: String): Album? = if (helper == null) null else albumById(id)
+
     /** The Biblioteca folder (relative, NFC) of the library file [fileId], or null. */
     fun folderOf(fileId: String): String? {
         if (!com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(fileId)) return null

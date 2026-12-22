@@ -92,6 +92,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -2463,6 +2464,19 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // BitChord Audio: the Library's albums follow your likes and its filter.
+        viewModelScope.launch {
+            AppSettings.libraryAllAlbums.drop(1).collect { albumsAgain() }
+        }
+        viewModelScope.launch {
+            @OptIn(kotlinx.coroutines.FlowPreview::class)
+            kotlinx.coroutines.flow.combine(
+                LikedMusicCache.likedIds,
+                com.music.bitchord.data.LocalLikes.liked,
+                com.music.bitchord.data.LocalLikes.links,
+            ) { a, b, c -> Triple(a, b.keys, c.size) }
+                .distinctUntilChanged().debounce(5_000).collect { if (!AppSettings.libraryAllAlbums.value) albumsAgain() }
+        }
         // BitChord Audio: lists kept downloaded (the switch at the top of a playlist, Liked Music
         // included; off until turned on): Liked Music follows your likes as they change, and every
         // kept list is topped up when the connection allows it again.
@@ -3172,6 +3186,29 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch { fetchLibrary(identity) }
     }
 
+    /** BitChord Audio: YouTube Music's albums shelf as it came, and whose it is. */
+    @Volatile private var savedAlbumsShelf: Pair<String?, HomeShelf?>? = null
+
+    /** BitChord Audio: the Library's albums again, after your likes or the filter changed. */
+    private suspend fun albumsAgain() {
+        val identity = listenerKey()
+        val saved = savedAlbumsShelf?.takeIf { it.first == identity } ?: return
+        val before = (_library.value as? UiState.Success)?.data?.shelves ?: return
+        val made = withContext(Dispatchers.Default) {
+            runCatching { com.music.bitchord.data.OwnLibrary.withAlbums(before, saved.second, text(R.string.albums)) }.getOrNull()
+        } ?: return
+        // Onto the page as it is now: a playlist may have changed meanwhile.
+        val page = (_library.value as? UiState.Success)?.data ?: return
+        if (identity != listenerKey() || made == before) return
+        val own = com.music.bitchord.data.OwnLibrary
+        val shelves = if (page.shelves === before) made else {
+            val albums = own.savedAlbums(made)
+            if (albums == null || own.savedAlbums(page.shelves) == null) return
+            page.shelves.map { if (own.isAlbumShelf(it.title)) albums else it }
+        }
+        _library.value = UiState.Success(page.copy(shelves = shelves))
+    }
+
     private suspend fun fetchLibrary(identity: String?) {
         val next = YtMusicRepository.library().fold(
             onSuccess = { page ->
@@ -3181,6 +3218,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // a liked track past the first page still reads as liked.
                 page.likedContinuation?.let { token -> syncLikedMusic(identity, token) }
                 // BitChord Audio: your own albums and artists among YouTube Music's.
+                savedAlbumsShelf = identity to com.music.bitchord.data.OwnLibrary.savedAlbums(page.shelves)
                 val shelves = withContext(Dispatchers.Default) {
                     runCatching { com.music.bitchord.data.OwnLibrary.mergeLibrary(page.shelves, text(R.string.albums), text(R.string.artists)) }.getOrDefault(page.shelves)
                 }

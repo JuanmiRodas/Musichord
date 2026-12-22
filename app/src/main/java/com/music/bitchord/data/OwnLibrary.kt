@@ -316,15 +316,10 @@ object OwnLibrary {
 
     // ── BitChord Audio: the Library tab with your music in it ─────────────────────────
 
-    /**
-     * [shelves] (YouTube Music's library) with your albums and artists added to its
-     * Albums and Artists shelves — each once (YouTube's card kept when it has it too),
-     * marked with the cloud — and new shelves when it has none.
-     */
-    @Volatile private var shelvesOf: Triple<String, List<Song>, Pair<List<ShelfItem>, List<ShelfItem>>>? = null
+    @Volatile private var shelvesOf: Triple<String, List<Song>, Pair<List<LibraryAlbums.Own>, List<ShelfItem>>>? = null
 
     /** Every album and artist of yours as Library cards, kept until the library changes. */
-    private fun ownShelves(): Pair<List<ShelfItem>, List<ShelfItem>>? {
+    private fun ownShelves(): Pair<List<LibraryAlbums.Own>, List<ShelfItem>>? {
         val version = WebDavRepository.version()
         val uploads = _uploads.value
         shelvesOf?.takeIf { it.first == version && it.second === uploads }?.let { return it.third }
@@ -333,28 +328,84 @@ object OwnLibrary {
         }
     }
 
-    private fun buildShelves(version: String, uploads: List<Song>): Pair<List<ShelfItem>, List<ShelfItem>>? {
+    /** Every album of yours, by artist. */
+    internal fun ownAlbums(): List<LibraryAlbums.Own> = ownShelves()?.first.orEmpty()
+
+    /** The first name of a credit. */
+    internal fun mainName(credit: String): String = credit.split(PARTS).first().trim()
+
+    /**
+     * The files of one album name as the releases they are: those of one artist or one folder
+     * together ("Greatest Hits" is as many albums as artists have one).
+     */
+    private fun releasesOf(tracks: List<Song>): List<List<Song>> {
+        class Group(val by: HashSet<String>, val songs: ArrayList<Song>)
+        val groups = ArrayList<Group>()
+        for (s in tracks) {
+            val marks = setOfNotNull("a:" + OwnFileMatcher.key(mainName(s.artist)), releaseFolder(s.videoId)?.let { "f:$it" })
+            val (same, rest) = groups.partition { g -> marks.any { it in g.by } }
+            val into = same.firstOrNull() ?: Group(HashSet(), ArrayList())
+            same.drop(1).forEach { into.by += it.by; into.songs += it.songs }
+            into.by += marks
+            into.songs += s
+            groups.clear()
+            groups += rest
+            groups += into
+        }
+        return groups.map { it.songs }
+    }
+
+    private fun ownAlbum(name: String, tracks: List<Song>, compilation: Boolean): LibraryAlbums.Own? {
+        val id = (if (compilation) OWN_ALBUM + ALL_ARTISTS + SEP + name else pageOf(name, tracks)) ?: return null
+        val artists = tracks.groupingBy { mainName(it.artist) }.eachCount()
+        val by = if (compilation) VARIOUS else artists.maxByOrNull { it.value }!!.key
+        val mapped = com.music.bitchord.data.library.Releases.cachedAlbumFor(tracks)?.takeIf { sameAlbum(it.title, name) }
+        val held = mapped?.takeIf { it.onYouTube }?.let { ArtistReleases.kept(it.id) }
+        val listed = AlbumReference.knownTracks(name, tracks)?.map { it.title }?.takeIf { it.isNotEmpty() }
+            ?: mapped?.tracks?.map { it.title }?.takeIf { it.isNotEmpty() }
+        val official = held?.songs ?: listed?.let(ArtistReleases::differentSongs)
+        val titles = tracks.map { t -> OwnFileMatcher.key(t.title) }
+        val place = ArtistReleases.place(
+            ArtistReleases.Facts(
+                total = held?.tracks ?: listed?.size ?: titles.distinct().size,
+                theirs = tracks.size,
+                whole = official != null,
+                credited = true,
+                type = mapped?.type,
+                songs = official,
+                asSingle = ArtistReleases.namedSingle(name) || titles.distinct().singleOrNull() == OwnFileMatcher.key(name) ||
+                    tracks.all { t -> com.music.bitchord.data.library.LibraryNames.let { n -> n.pathOf(t.videoId)?.let(n::inSingles) } == true },
+            ),
+        )
+        return LibraryAlbums.Own(
+            card = ShelfItem(name, "$CLOUD $by", albumCover(name, tracks), null, id),
+            artist = by,
+            official = official,
+            single = place == ArtistReleases.Place.SINGLE,
+            release = mapped?.id,
+            files = LongArray(tracks.size) { LibraryAlbums.keyOf(tracks[it].videoId) },
+            titles = IntArray(tracks.size) { titles[it].hashCode() },
+        )
+    }
+
+    private fun buildShelves(version: String, uploads: List<Song>): Pair<List<LibraryAlbums.Own>, List<ShelfItem>>? {
         val library = WebDavRepository.library()
         val pool = (library + uploads).filter { !it.albumName.isNullOrBlank() && !isRole(it) }
         if (pool.isEmpty()) return null
-        // A compilation's songs are one album, whoever sings each.
-        val compilations = pool.groupBy { OwnFileMatcher.key(it.albumName!!.trim()) }
-            .filter { (_, t) -> isCompilationName(t.first().albumName!!) && t.map { OwnFileMatcher.key(it.artist.split(PARTS).first()) }.distinct().size >= 2 }
-            .keys
-        val albums = pool.groupBy {
-            val k = OwnFileMatcher.key(it.albumName!!.trim())
-            if (k in compilations) "*|$k" else it.albumName!!.trim() + "|" + OwnFileMatcher.key(it.artist.split(PARTS).first())
+        val albums = pool.groupBy { OwnFileMatcher.key(it.albumName!!.trim()).ifEmpty { it.albumName!!.trim() } }.values.flatMap { tracks ->
+            val name = tracks.first().albumName!!.trim()
+            val artists = tracks.map { OwnFileMatcher.key(mainName(it.artist)) }.distinct().size
+            if (LibraryAlbums.isNoAlbum(name, artists)) return@flatMap emptyList()
+            // A compilation's songs are one album, whoever sings each.
+            if (isCompilationName(name) && artists >= 2) listOfNotNull(ownAlbum(name, tracks, compilation = true))
+            else releasesOf(tracks).mapNotNull { ownAlbum(it.first().albumName!!.trim(), it, compilation = false) }
         }
-            .values.mapNotNull { tracks ->
-                val name = tracks.first().albumName!!.trim()
-                val compilation = OwnFileMatcher.key(name) in compilations
-                val id = (if (compilation) OWN_ALBUM + ALL_ARTISTS + SEP + name else pageOf(name, tracks)) ?: return@mapNotNull null
-                val by = if (compilation) VARIOUS else tracks.first().artist.split(PARTS).first()
-                ShelfItem(name, "$CLOUD $by", albumCover(name, tracks), null, id)
-            }.sortedBy { it.subtitle.lowercase() + it.title.lowercase() }
-            // Songs of one album by several artists open one page: one card for it (two cards
-            // with the same page closed the app when the shelf was opened whole).
-            .distinctBy { it.browseId }
+            // One card for each page (two with the same one closed the app when the shelf was
+            // opened whole) and for each release: the one with the most songs.
+            .sortedByDescending { it.songs }
+            .distinctBy { it.card.browseId }
+            .let { l -> val been = HashSet<String>(); l.filter { it.release == null || been.add(it.release) } }
+            .sortedBy { it.card.subtitle.lowercase() + it.card.title.lowercase() }
         // The first cover under each credited name, and under each credit whole: an artist's is
         // looked up, not searched for among every song of the library.
         val coverByName = HashMap<String, String>()
@@ -378,25 +429,42 @@ object OwnLibrary {
         return (albums to artists).also { shelvesOf = Triple(version, uploads, it) }
     }
 
+    /**
+     * [shelves] (YouTube Music's library) with your artists among its own — each once, YouTube's
+     * card kept when it has it too — and its albums as [LibraryAlbums] shows them.
+     */
     fun mergeLibrary(shelves: List<HomeShelf>, albumsTitle: String, artistsTitle: String): List<HomeShelf> {
-        // BitChord Audio: your albums and artists worked out once per library (6,912 albums
-        // from the whole list, on every refresh of the Library tab before); only which of them
-        // YouTube's shelves already show is decided each time.
-        val (allAlbums, allArtists) = ownShelves() ?: return shelves
-        // Each name shown once: every album of yours is weighed against all of them.
+        val out = withAlbums(shelves, savedAlbums(shelves), albumsTitle).toMutableList()
+        // Worked out once per library; only which of them YouTube's shelves already show is
+        // decided each time.
+        val allArtists = ownShelves()?.second ?: return out
         val shown = shelves.flatMap { it.items }.map { it.title }.distinct()
-        val albums = allAlbums.filter { a -> shown.none { sameAlbum(it, a.title) } }
         val artists = allArtists.filter { a -> shown.none { OwnFileMatcher.sameArtist(a.title, it) } }
-        val out = shelves.toMutableList()
-        fun add(items: List<ShelfItem>, pattern: Regex, title: String) {
-            if (items.isEmpty()) return
-            val i = out.indexOfFirst { pattern.containsMatchIn(it.title) }
-            if (i >= 0) out[i] = out[i].copy(items = out[i].items + items) else out += HomeShelf(title = title, items = items)
+        if (artists.isNotEmpty()) {
+            val i = out.indexOfFirst { ARTIST_SHELF.containsMatchIn(it.title) }
+            if (i >= 0) out[i] = out[i].copy(items = out[i].items + artists) else out += HomeShelf(title = artistsTitle, items = artists)
         }
-        add(albums, ALBUM_SHELF, albumsTitle)
-        add(artists, ARTIST_SHELF, artistsTitle)
-        TrackLog.d(TAG, "own library: ${albums.size} of your albums and ${artists.size} of your artists in the Library")
+        TrackLog.d(TAG, "own library: ${artists.size} of your artists in the Library")
         return out
+    }
+
+    /** Whether a Library shelf called [title] is the albums'. */
+    fun isAlbumShelf(title: String): Boolean = ALBUM_SHELF.containsMatchIn(title)
+
+    /** YouTube Music's albums among its library's [shelves], as it sent them. */
+    fun savedAlbums(shelves: List<HomeShelf>): HomeShelf? = shelves.firstOrNull { isAlbumShelf(it.title) }
+
+    /** [shelves] with the albums' made again from [saved] ([savedAlbums]). */
+    fun withAlbums(shelves: List<HomeShelf>, saved: HomeShelf?, title: String): List<HomeShelf> {
+        val now = LibraryAlbums.shelf(saved, title)
+        val i = shelves.indexOfFirst { isAlbumShelf(it.title) }
+        return when {
+            i < 0 -> if (now == null) shelves else shelves.toMutableList().apply {
+                add(indexOfFirst { ARTIST_SHELF.containsMatchIn(it.title) }.takeIf { it >= 0 } ?: size, now)
+            }
+            now == null -> shelves.filterIndexed { n, _ -> n != i }
+            else -> shelves.mapIndexed { n, s -> if (n == i) now else s }
+        }
     }
 
     // ── BitChord Audio: search over your own music ────────────────────────────────────

@@ -1373,6 +1373,8 @@ private fun BitChordApp(
     val historyListState = rememberLazyListState()
     val libraryShowAllGridState = rememberLazyGridState()
     val librarySeriesGridState = rememberLazyGridState()
+    // BitChord Audio: the album filter the grid was last drawn with; another one starts at its top.
+    val albumsDrawnAll = remember { mutableStateOf(AppSettings.libraryAllAlbums.value) }
     val moodsGridState = rememberLazyGridState()
     val searchListState = rememberLazyListState()
     val mixesListState = rememberLazyListState()
@@ -3362,7 +3364,17 @@ private fun BitChordApp(
                                 contentPadding = listPadding,
                             )
                         } else if (pageRoute is AppRoute.LibraryShowAll) {
-                            pageRoute.shelf.let { shelf ->
+                            // BitChord Audio: the albums as they are now: the filter in the menu changes them.
+                            val shownShelf = pageRoute.shelf.takeUnless { com.music.bitchord.data.OwnLibrary.isAlbumShelf(it.title) }
+                                ?: (libraryState as? UiState.Success)?.data?.shelves?.firstOrNull { it.title == pageRoute.shelf.title }
+                                ?: pageRoute.shelf
+                            LaunchedEffect(shownShelf.items) {
+                                if (albumsDrawnAll.value != AppSettings.libraryAllAlbums.value) {
+                                    albumsDrawnAll.value = AppSettings.libraryAllAlbums.value
+                                    libraryShowAllGridState.scrollToItem(0)
+                                }
+                            }
+                            shownShelf.let { shelf ->
                                 LibraryGridPage(
                                     shelf = shelf,
                                     gridState = libraryShowAllGridState,
@@ -4488,6 +4500,21 @@ private fun BitChordApp(
                                                 } else null,
                                                 onClick = {
                                                     AppSettings.setLibrarySort(option)
+                                                    librarySortMenuOpen = false
+                                                },
+                                            )
+                                        }
+                                        // BitChord Audio: beyond the albums you like.
+                                        if (com.music.bitchord.data.OwnLibrary.isAlbumShelf(route.shelf.title)) {
+                                            val allAlbums by AppSettings.libraryAllAlbums.collectAsStateWithLifecycle()
+                                            androidx.compose.material3.HorizontalDivider()
+                                            DropdownMenuItem(
+                                                text = { Text(stringResource(R.string.library_all_albums)) },
+                                                trailingIcon = if (allAlbums) {
+                                                    { Icon(Icons.Rounded.Check, contentDescription = null) }
+                                                } else null,
+                                                onClick = {
+                                                    AppSettings.setLibraryAllAlbums(!allAlbums)
                                                     librarySortMenuOpen = false
                                                 },
                                             )

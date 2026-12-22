@@ -67,7 +67,7 @@ object LibraryNames {
     /** [name] at its " - ", but not inside a bracket. */
     private fun split(name: String): List<String> {
         val out = ArrayList<String>()
-        for (p in name.split(" - ")) {
+        for (p in FileName.parts(name)) {
             val open = out.lastOrNull()?.let { l -> l.count { it in "([" } > l.count { it in ")]" } } == true
             if (open) out[out.lastIndex] = out.last() + " - " + p else out += p
         }
@@ -76,7 +76,9 @@ object LibraryNames {
 
     // ── BitChord Audio: "<series> Openings" is no album ──
 
-    private val ROLE_ALBUM = Regex("""(?i)^(.+?)\s+(openings|endings|pel[ií]culas)$""")
+    private const val ROLE_WORD = "(?:op|ed|end|openings?|endings?)"
+    /** Also "One Piece OP/END Single", which names no song. */
+    private val ROLE_ALBUM = Regex("""(?i)^(.+?)\s+(openings|endings|pel[ií]culas|$ROLE_WORD(\s*[/&]\s*$ROLE_WORD)*\s+singles?)$""")
     private val DISC_FOLDER = Regex("""(?i)^\s*(disc|disk|cd|dvd|bd)\s*[-_.]?\s*\d+\b.*$""")
     /** A folder's part that says what the release is, not its name: "Inuyasha OP1 Single", "Single", "ED 2". */
     private val RELEASE_MARK = Regex("""(?i)\bsingle\b|\b(op|ed)\s*\d+\b""")
@@ -92,6 +94,9 @@ object LibraryNames {
         series = raw.mapTo(HashSet()) { plain(runCatching { java.net.URLDecoder.decode(it.replace("+", "%2B"), "UTF-8") }.getOrDefault(it)) }
             .filterTo(HashSet()) { it.isNotEmpty() && it !in SORTING }
     }
+
+    /** Whether [name] is one of the library's series. */
+    fun isSeries(name: String): Boolean = plain(name) in series
 
     /** Whether [album] is worth asking [isRoleAlbum] about, before working out a file's path. */
     fun looksRole(album: String?): Boolean = album != null && ROLE_ALBUM.matches(album.trim())

@@ -34,7 +34,7 @@ object FileName {
             base = base.substring(m.range.last + 1)
             m.groupValues[1].toIntOrNull()
         }
-        val parts = base.split(" - ").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        val parts = parts(base).map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
         val dated = parts.size > 1 && YEAR.matches(parts.last())
         if (dated) parts.removeAt(parts.lastIndex)
         if (parts.isEmpty()) return Parsed(base.ifBlank { fileName }, null, null, track, emptyList())
@@ -67,6 +67,22 @@ object FileName {
             else -> Parsed(parts[1], parts[0], albumFolder, track, emptyList())
         }
     }
+
+    /** BitChord Audio: [name] at its " - ", but not inside a title in quotes ("'The ReVe Festival 2022 - Feel My Rhythm'"). */
+    fun parts(name: String): List<String> {
+        val raw = name.split(" - ")
+        val out = ArrayList<String>()
+        var i = 0
+        while (i < raw.size) {
+            val close = QUOTES[raw[i].trim().firstOrNull()]
+            val end = if (close == null || raw[i].trim().endsWith(close)) i else (i + 1 until raw.size).firstOrNull { raw[it].trim().endsWith(close) } ?: i
+            out += raw.subList(i, end + 1).joinToString(" - ")
+            i = end + 1
+        }
+        return out
+    }
+
+    private val QUOTES = mapOf('\'' to '\'', '"' to '"', '“' to '”', '‘' to '’')
 
     /** Letters and digits only, any script, compatibility-folded — for comparing names. */
     fun key(s: String): String =

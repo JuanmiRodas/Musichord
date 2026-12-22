@@ -1140,6 +1140,7 @@
 
     <string name="start_radio">Iniciar radio</string>
 
+    <string name="library_all_albums">Todo pCloud</string>
     <string name="sort_library">Ordenar</string>
 
     <string name="radio_started">Radio %1$s iniciada</string>
