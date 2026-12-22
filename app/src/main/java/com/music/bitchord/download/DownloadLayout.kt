@@ -15,8 +15,10 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * BitChord Audio: where a download goes and what it is called.
  *
- *     Music/BitChord/<Artist>/<N. Title - Artist - Album>.ext
- *     Music/BitChord/<Artist>/<Album>/<N. Title - Artist - Album>.ext   (an album with more than 3 songs downloaded)
+ *     Music/BitChord/<Artist>/<Year - Album>/<NN - Title - Artist - Album - Year>.ext
+ *
+ * as Biblioteca names its files (a song of Biblioteca: its own folders and name). Saved
+ * downloads stay where they are.
  *
  * A Japanese name is written in romaji with the Japanese after it in
  * brackets — "Hitomi no Juunin (瞳の住人)". The track number comes from the
@@ -58,17 +60,24 @@ object DownloadLayout {
                 return Place(folder, "${fitBytes(stem, MAX_NAME_BYTES - 1 - extension.toByteArray().size)}.$extension")
             }
         }
+        // BitChord Audio: any other song named as Biblioteca names its files —
+        //     <Artist>/<Year - Album>/<NN - Title - Artist - Album - Year>.ext
+        // (the year when the album's release is known here, without asking anyone).
         val artist = clean(display(song.artist)).ifEmpty { "Unknown Artist" }
         val album = song.albumName?.let { clean(display(it)) }?.takeIf { it.isNotEmpty() }
         val title = clean(display(song.title)).ifEmpty { song.videoId }
         val number = song.trackNumber ?: trackNumbers[song.videoId]
+        val year = runCatching { com.music.bitchord.data.library.Releases.cachedAlbumFor(listOf(song))?.year }.getOrNull()
+            ?.takeIf { it in 1900..2100 }
         val stem = buildString {
-            if (number != null && number > 0) append(number).append(". ")
+            if (number != null && number > 0) append(number.toString().padStart(2, '0')).append(" - ")
             append(title).append(" - ").append(artist)
-            if (album != null) append(" - ").append(album)
+            if (album != null && norm(album) != norm(title)) append(" - ").append(album)
+            if (year != null) append(" - ").append(year)
         }
-        val folder = if (albumFolder && album != null) "${artist.take(80)}/${album.take(80)}" else artist.take(80)
-        return Place(folder, "${stem.take(MAX_STEM).trimEnd()}.$extension")
+        val albumDir = album?.let { (if (year != null) "$year - $it" else it).take(80) }
+        val folder = if (albumDir != null) "${fitBytes(artist, 80)}/${fitBytes(albumDir, 120)}" else fitBytes(artist, 80)
+        return Place(folder, "${fitBytes(stem.take(MAX_STEM).trimEnd(), MAX_NAME_BYTES - 1 - extension.toByteArray().size)}.$extension")
     }
 
     /**

@@ -85,6 +85,13 @@ object WebDavUploads {
         base: String? = null,
         /** BitChord Audio: a clash answered this way without asking (the background sync). */
         unattended: Choice? = null,
+        /**
+         * BitChord Audio: each file into Biblioteca where it belongs — Artist/Year - Album/
+         * NN - Title - Artist - Album - Year, as [com.music.bitchord.download.DownloadLayout]
+         * names downloads (its artist's folder there when it has one). Never over a file that
+         * is there already (skipped), never a FLAC (Biblioteca keeps none).
+         */
+        toLibrary: Boolean = false,
     ): Summary = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val url = com.music.bitchord.data.settings.AppSettings.webdavUrl.value
@@ -94,7 +101,7 @@ object WebDavUploads {
         require(WebDavConfig.isConfigured(top)) { "WebDAV is not configured" }
         // BitChord Audio: under [base] (a folder of your library) when given, not the server's top.
         var root = base ?: top
-        for (segment in folder.map { it.replace(Regex("""[\\/:*?"<>|]"""), " ").trim() }.filter { it.isNotEmpty() }) {
+        for (segment in if (toLibrary) emptyList<String>() else folder.map { it.replace(Regex("""[\\/:*?"<>|]"""), " ").trim() }.filter { it.isNotEmpty() }) {
             root = WebDavClient.joinUrl(root, segment)
             WebDavClient.ensureCollection(root, username, password).getOrThrow()
         }
@@ -122,7 +129,7 @@ object WebDavUploads {
             val remaining = queue.size - index - 1
             WebDavUploadNotifications.postProgress(appContext, song, 1, remaining, null)
             runCatching {
-                uploadOne(appContext, song, root, username, password, taken, remaining) { req ->
+                uploadOne(appContext, song, root, username, password, taken, remaining, toLibrary) { req ->
                     standing?.let { return@uploadOne it }
                     _conflict.value = req
                     try {
@@ -176,16 +183,43 @@ object WebDavUploads {
         password: String,
         taken: MutableSet<String>,
         remaining: Int,
+        toLibrary: Boolean,
         resolve: suspend (ConflictRequest) -> Resolution,
     ): Outcome {
         val ext = extensionFor(context, song)
+        var dir = root
+        var name: String? = null
+        if (toLibrary) {
+            if (ext == "flac") throw WebDavException("A FLAC file is not put in Biblioteca")
+            val lib = com.music.bitchord.data.catalog.SeriesCatalog.libraryUrl()?.let(WebDavConfig::normalizeUrl)
+                ?: throw WebDavException("Biblioteca not found")
+            val place = com.music.bitchord.download.DownloadLayout.place(song, ext)
+            val parts = place.folder.split('/').filter { it.isNotBlank() }.toMutableList()
+            if (com.music.bitchord.download.DownloadLayout.libraryPathOf(song.videoId) == null && parts.isNotEmpty()) {
+                libraryArtistFolder(song.artist, lib)?.let { parts[0] = it }
+            }
+            dir = lib
+            for (segment in parts) {
+                dir = WebDavClient.joinUrl(dir, segment)
+                WebDavClient.ensureCollection(dir, username, password).getOrThrow()
+            }
+            name = place.name
+        }
         val sendable = prepareUpload(context, song, ext)
         try {
-            return sendBytes(context, song, sendable.source, ext, root, username, password, taken, remaining, resolve)
+            return sendBytes(context, song, sendable.source, ext, dir, username, password, taken, remaining, resolve, name)
         } finally {
             sendable.discard()
         }
     }
+
+    /** BitChord Audio: the folder [artist] already has in Biblioteca, by the files filed there. */
+    private fun libraryArtistFolder(artist: String, lib: String): String? = runCatching {
+        WebDavRepository.findFirst { s ->
+            com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(artist, s.artist) &&
+                WebDavConfig.fileUrlOf(s.videoId)?.let(WebDavConfig::normalizeUrl)?.startsWith(lib) == true
+        }?.let { WebDavRepository.artistFolderOf(it.videoId) }
+    }.getOrNull()
 
     private data class Sendable(val source: UploadSource, val discard: () -> Unit)
 
@@ -260,7 +294,25 @@ object WebDavUploads {
         taken: MutableSet<String>,
         remaining: Int,
         resolve: suspend (ConflictRequest) -> Resolution,
+        /** BitChord Audio: the name Biblioteca's layout gives it; a file there by that name is never touched. */
+        libraryName: String? = null,
     ): Outcome {
+        if (libraryName != null) {
+            val target = WebDavClient.joinUrl(root, libraryName)
+            if (WebDavClient.exists(target, username, password).getOrThrow()) return Outcome.Skipped
+            return when (WebDavClient.putFile(
+                fileUrl = target, stream = source.stream, contentLength = source.length, mimeType = mimeFor(ext),
+                username = username, password = password, overwrite = false,
+                onProgress = { written ->
+                    if (source.length > 0) set(song.videoId, TrackState.Running((written.toFloat() / source.length).coerceIn(0f, 1f)))
+                },
+            ).getOrThrow()) {
+                WebDavClient.PutResult.AlreadyExists -> Outcome.Skipped
+                WebDavClient.PutResult.Uploaded -> Outcome.Uploaded.also {
+                    com.music.bitchord.data.TrackLog.d("BitChord", "upload: '${song.title}' into Biblioteca as ${root.substringAfterLast("/Biblioteca/", root)}/$libraryName")
+                }
+            }
+        }
         val base = WebDavClient.uploadFileName(song.title, song.artist, ext)
             .removeSuffix(".$ext")
         // In-batch collisions are numbered without troubling the server.

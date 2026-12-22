@@ -1592,7 +1592,7 @@ object Downloads {
                 // of your own pCloud file isn't retagged), so it shows with the phone offline.
                 artwork = async { MediaTagger.artworkFor(context, track) }
 
-                // BitChord Audio: Artist[/Album]/N. Title - Artist - Album.ext
+                // BitChord Audio: Artist/Year - Album/NN - Title - Artist - Album - Year.ext (as Biblioteca)
                 DownloadLayout.lookUpTrackNumber(track)
                 val place = DownloadLayout.place(track, route.extension)
                 val name = place.name
@@ -1663,10 +1663,8 @@ object Downloads {
                 DownloadSession.done(id)
                 clear(id)
                 Log.d(TAG, "saved ${place.folder}/$name")
-                // The album just passed its folder threshold: its other songs join it.
-                if (DownloadLayout.albumFolderFor(track.artist, track.albumName)) {
-                    runCatching { DownloadLayout.reorganise(context, track.artist to track.albumName) }
-                }
+                // BitChord Audio: every album has its folder from the first song now; downloads
+                // saved before stay where they are (nothing already on the phone is moved).
             }
         } catch (e: Throwable) {
             pending?.abort()

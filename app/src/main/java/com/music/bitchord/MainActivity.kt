@@ -1520,7 +1520,7 @@ private fun BitChordApp(
     // above answers it, so this needs nothing more than the summary.
     fun uploadToWebDav(songs: List<Song>) {
         scope.launch {
-            val summary = com.music.bitchord.data.webdav.WebDavUploads.upload(context, songs)
+            val summary = com.music.bitchord.data.webdav.WebDavUploads.upload(context, songs, toLibrary = true)
             if (summary.total > 0) {
                 showQueueNotice(
                     context.getString(

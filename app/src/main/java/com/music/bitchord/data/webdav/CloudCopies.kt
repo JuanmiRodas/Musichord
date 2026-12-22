@@ -184,7 +184,9 @@ object CloudCopies {
             if (music != null) folder = listOf("Music", artist.ifBlank { "Unknown" }, title)
             TrackLog.d(TAG, "cloud copy: '$title' into ${root ?: "the top of pCloud"} / ${folder.joinToString("/")}")
             val summary = runCatching {
-                WebDavUploads.upload(app, ready, folder, root?.let(WebDavConfig::normalizeUrl), unattended = if (auto) WebDavUploads.Choice.SKIP else null)
+                // BitChord Audio: an album or a song you copy goes into Biblioteca where it belongs
+                // (Artist/Year - Album, its names as Biblioteca's); a playlist and the backup as before.
+                WebDavUploads.upload(app, ready, folder, root?.let(WebDavConfig::normalizeUrl), unattended = if (auto) WebDavUploads.Choice.SKIP else null, toLibrary = !auto && !playlist)
             }
                 .onFailure { TrackLog.w(TAG, "cloud copy: '$title' failed: ${it.message}") }
                 .getOrNull() ?: return already

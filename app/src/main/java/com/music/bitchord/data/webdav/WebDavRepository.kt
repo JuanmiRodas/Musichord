@@ -657,7 +657,7 @@ object WebDavRepository {
         val guessed = this
         val song = copy(
             title = t.title?.takeIf(::named) ?: title,
-            artist = t.artist?.takeIf(::named) ?: t.albumArtist?.takeIf(::named) ?: artist,
+            artist = artistOf(t, artist),
             albumName = t.album?.takeIf { named(it) && !discFolder(it) } ?: albumName,
             trackNumber = t.trackNumber ?: trackNumber,
             durationText = t.durationMs?.let(::formatDuration) ?: durationText,
@@ -675,6 +675,31 @@ object WebDavRepository {
         }
         return song
     }
+
+    /**
+     * BitChord Audio: the artist from the tags, unless the library's own file name says better.
+     * The file names follow one convention ("NN - Title - Artist - … - Year"), the tags don't
+     * always: a series or "Anime" as the artist (a folder of the path), or a group's members
+     * ("Wakana Ootaki, Keiko Kubota, Hikaru") where the file and its artist folder say Kalafina.
+     */
+    private fun Song.artistOf(t: RemoteTags.Tags, fileArtist: String): String {
+        val tag = t.artist?.takeIf(::named) ?: t.albumArtist?.takeIf(::named) ?: return fileArtist
+        val file = fileArtist.takeIf { named(it) && FileName.key(it).isNotEmpty() } ?: return tag
+        val tagKey = FileName.key(tag)
+        val fileKey = FileName.key(file)
+        if (tagKey == fileKey) return tag
+        val url = WebDavConfig.fileUrlOf(videoId) ?: return tag
+        val folders = url.substringAfter("://").split('/').drop(1).dropLast(1)
+            .mapTo(HashSet()) { FileName.key(runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)) }
+        // The tag names a folder of the path (the series, "Anime") the file name doesn't give as the artist.
+        if (tagKey in folders || tagKey in GENERIC) return if (fileKey in folders && fileKey != FileName.key(artistFolder(url).orEmpty())) tag else file
+        // The file name's artist is its artist folder, and the tag doesn't name it (its members, a real name).
+        val folderArtist = artistFolder(url)?.let(FileName::key)
+        if (folderArtist != null && folderArtist == fileKey && fileKey !in tagKey) return file
+        return tag
+    }
+
+    private val GENERIC = setOf("anime", "openings", "endings", "variousartists", "varios", "variosartistas", "soundtrack", "ost")
 
     /** The first folder under the music folder this file is in: the artist, in an artist-first layout. */
     /**

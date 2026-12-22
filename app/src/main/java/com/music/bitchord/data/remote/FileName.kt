@@ -35,7 +35,8 @@ object FileName {
             m.groupValues[1].toIntOrNull()
         }
         val parts = base.split(" - ").map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
-        if (parts.size > 1 && YEAR.matches(parts.last())) parts.removeAt(parts.lastIndex)
+        val dated = parts.size > 1 && YEAR.matches(parts.last())
+        if (dated) parts.removeAt(parts.lastIndex)
         if (parts.isEmpty()) return Parsed(base.ifBlank { fileName }, null, null, track, emptyList())
         if (parts.size == 1) return Parsed(parts[0], artistFolder, albumFolder, track, emptyList())
 
@@ -61,6 +62,8 @@ object FileName {
             // No folder to go by: three or more parts read as Title - Artist - Album
             // (what taggers write); two as the older Artist - Title.
             parts.size >= 3 -> Parsed(parts[0], parts[1], parts[2], track, emptyList())
+            // BitChord Audio: the library's own names, "Title - Artist - Year".
+            dated -> Parsed(parts[0], parts[1], albumFolder, track, emptyList())
             else -> Parsed(parts[1], parts[0], albumFolder, track, emptyList())
         }
     }
