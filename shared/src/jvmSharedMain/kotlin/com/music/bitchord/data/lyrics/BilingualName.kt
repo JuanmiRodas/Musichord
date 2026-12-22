@@ -1,5 +1,7 @@
 package com.music.bitchord.data.lyrics
 
+import java.text.Normalizer
+
 /**
  * BitChord Audio: names written in both scripts at once — "Ashita wa Atashi no
  * Kaze ga Fuku (アシタハアタシノカゼガフク)", "AiM (前田愛)" — as the two names
@@ -22,6 +24,13 @@ object BilingualName {
      * just [name] when it isn't written in two scripts.
      */
     fun split(name: String): List<String> {
+        // Names off pCloud's files come decomposed (か + ゛): no service matches those,
+        // and the same name in both forms would be searched twice.
+        val composed = Normalizer.normalize(name, Normalizer.Form.NFC)
+        return splitComposed(composed)
+    }
+
+    private fun splitComposed(name: String): List<String> {
         val segments = segments(name)
         val parts = segments.map { halves(it.first) }
         if (parts.all { it == null }) return listOf(name)

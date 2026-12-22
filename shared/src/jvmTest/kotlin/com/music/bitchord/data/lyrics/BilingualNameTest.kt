@@ -60,4 +60,11 @@ class BilingualNameTest {
         assertEquals("Uta", BilingualName.matching("Uta (歌)", "Ashita"))
         assertEquals("Best (Deluxe)", BilingualName.matching("Best (Deluxe)", "明日"))
     }
+
+    @Test
+    fun `a decomposed name is the same name`() {
+        val decomposed = "カセ\u3099"
+        assertEquals(listOf("Kaze", "カゼ"), BilingualName.split("Kaze ($decomposed)"))
+        assertEquals(listOf("カゼ"), BilingualName.splitAll(listOf(decomposed, "カゼ")))
+    }
 }
