@@ -25,6 +25,8 @@ import java.security.MessageDigest
  *
  *     videos/<first char of the videoId, lower case; not a letter or digit → _>.json  { "<videoId>": "<key>" }
  *     recordings/<first hex of sha1(key)>.json  { "<key>": { t, a, f?, y: [videoIds], releases: [ {id, title, type, year, thumbnail, y, n} ] } }
+ *     artists/<first hex of sha1(key)>.json  { "<key>": { name, albums: [album ids, newest first], appears?: [ids] } }
+ *     albums/<2 hex of sha1(id)>.json  { "<id>": { id, artist, title, type, year, date?, thumbnail, folders, tracks: [ {d, n, t, y, s, f} ] } }
  *
  * Nothing is read when the app opens. When a song plays, the two shards it needs are fetched
  * (only if pCloud's copy changed since) and written into a small database here; the song's
@@ -36,7 +38,7 @@ object Releases {
     private const val TAG = "BitChord"
     private const val ROOT = ".bitchord-library/releases/"
     private const val DB = "song_releases.db"
-    private const val DB_VERSION = 2
+    private const val DB_VERSION = 3
     private const val LIST_EVERY_MS = 15L * 60 * 1000
 
     class Release(val id: String, val title: String, val type: String, val year: Int?, val thumbnail: String?, val videoId: String?, val track: Int?)
@@ -77,6 +79,9 @@ object Releases {
             db.execSQL("CREATE INDEX folders_s ON folders(s)")
             db.execSQL("CREATE TABLE albums (id TEXT PRIMARY KEY, json TEXT NOT NULL, s TEXT NOT NULL) WITHOUT ROWID")
             db.execSQL("CREATE INDEX albums_s ON albums(s)")
+            db.execSQL("CREATE TABLE artists (k TEXT PRIMARY KEY, nk TEXT NOT NULL, json TEXT NOT NULL, s TEXT NOT NULL) WITHOUT ROWID")
+            db.execSQL("CREATE INDEX artists_s ON artists(s)")
+            db.execSQL("CREATE INDEX artists_nk ON artists(nk)")
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -84,6 +89,7 @@ object Releases {
             db.execSQL("DROP TABLE IF EXISTS recs")
             db.execSQL("DROP TABLE IF EXISTS folders")
             db.execSQL("DROP TABLE IF EXISTS albums")
+            db.execSQL("DROP TABLE IF EXISTS artists")
             onCreate(db)
         }
     }
@@ -233,6 +239,7 @@ object Releases {
                 "videos" -> importStrings(tmp, shard, "videos", "v", "k")
                 "folders" -> importStrings(tmp, shard, "folders", "p", "id")
                 "albums" -> importObjects(tmp, shard, "albums", "id")
+                "artists" -> importArtists(tmp, shard)
                 else -> importObjects(tmp, shard, "recs", "k")
             }
             if (rows >= 0) {
@@ -300,6 +307,80 @@ object Releases {
         return n
     }
 
+    /** artists/<shard>.json into its table, each with its name's letters for looking it up. -1 if unreadable. */
+    private fun importArtists(file: File, shard: String): Int {
+        val db = db() ?: return -1
+        var n = 0
+        db.beginTransaction()
+        try {
+            db.delete("artists", "s = ?", arrayOf(shard))
+            val ok = StreamJson.readRootEntries(file) { key, o ->
+                db.insertWithOnConflict("artists", null, ContentValues().apply {
+                    put("k", key); put("nk", letters(o.optString("name").ifBlank { key })); put("json", o.toString()); put("s", shard)
+                }, SQLiteDatabase.CONFLICT_REPLACE)
+                n++
+            }
+            if (!ok) {
+                TrackLog.w(TAG, "song releases: artists/$shard.json not readable")
+                return -1
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return n
+    }
+
+    private fun letters(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFKC)
+        .lowercase(java.util.Locale.ROOT).filter { it.isLetterOrDigit() }
+
+    // ── BitChord Audio: artists (releases/artists/) — each artist's albums, newest first ──
+
+    class Artist(val key: String, val name: String, val albums: List<String>, val appears: List<String>)
+
+    private fun artistOf(key: String, o: JSONObject): Artist {
+        fun ids(f: String) = o.optJSONArray(f)?.let { a -> List(a.length()) { a.optString(it) }.filter { it.isNotBlank() } }.orEmpty()
+        return Artist(key, o.optString("name").ifBlank { key }, ids("albums"), ids("appears"))
+    }
+
+    private fun artistHere(name: String): Artist? = runCatching {
+        val db = db() ?: return null
+        db.rawQuery("SELECT k, json FROM artists WHERE k = ? LIMIT 1", arrayOf(name)).use { if (it.moveToFirst()) return artistOf(it.getString(0), JSONObject(it.getString(1))) }
+        val nk = letters(name).takeIf { it.isNotEmpty() } ?: return null
+        db.rawQuery("SELECT k, json FROM artists WHERE nk = ? OR k = ? LIMIT 1", arrayOf(nk, nk)).use { if (it.moveToFirst()) artistOf(it.getString(0), JSONObject(it.getString(1))) else null }
+    }.getOrNull()
+
+    /**
+     * [name]'s albums as the Mac mapped them (newest first), fetching the artists' shards when
+     * pCloud has newer ones — all sixteen, as the key isn't always the name as shown; each only
+     * when it changed. Null for an artist not mapped: the page is built as before.
+     */
+    suspend fun artistFor(name: String): Artist? {
+        if (helper == null || name.isBlank()) return null
+        withTimeoutOrNull(10_000) {
+            runCatching {
+                // The shard of the name itself first: usually the key.
+                ensure("artists", keyShard(name))
+                if (artistHere(name) == null) for (h in "0123456789abcdef") ensure("artists", h.toString())
+            }
+        }
+        return artistHere(name)
+    }
+
+    /** [ids]' albums, fetching their shards (a few seconds at most); the ones this phone has. */
+    suspend fun albumsById(ids: List<String>): Map<String, Album> {
+        if (helper == null || ids.isEmpty()) return emptyMap()
+        withTimeoutOrNull(10_000) {
+            runCatching { ids.map { shard2(it) }.distinct().forEach { ensure("albums", it) } }
+        }
+        return ids.mapNotNull { id -> albumById(id)?.let { id to it } }.toMap()
+    }
+
+    /** Your album folder (relative to Biblioteca) → the album the Mac linked it to, among [albums]. */
+    fun albumOfFolder(folder: String, albums: Collection<Album>): Album? =
+        albums.firstOrNull { a -> a.folders.any { it.trim('/') == folder.trim('/') } }
+            ?: albumIdOfFolder(folder)?.let { id -> albums.firstOrNull { it.id == id } ?: albumById(id) }
+
     private fun infoOf(key: String, o: JSONObject): Info {
         val ys = o.optJSONArray("y")
         val rs = o.optJSONArray("releases")
@@ -341,8 +422,12 @@ object Releases {
         val thumbnail: String?,
         val folders: List<String>,
         val tracks: List<AlbumTrack>,
+        /** "YYYY", "YYYY-MM" or "YYYY-MM-DD" when known (the Mac's "date"), for sorting. */
+        val date: String? = null,
     ) {
         val onYouTube: Boolean get() = id.startsWith("MPREb")
+        /** What it sorts by, newest first: its date, else its year; "" when neither is known. */
+        val sortKey: String get() = date ?: year?.toString().orEmpty()
     }
 
     private fun albumOf(o: JSONObject): Album? {
@@ -370,8 +455,11 @@ object Releases {
             thumbnail = o.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" },
             folders = if (fs == null) emptyList() else List(fs.length()) { fs.optString(it) }.filter { it.isNotBlank() },
             tracks = tracks,
+            date = o.optString("date").takeIf { DATE.matches(it) },
         )
     }
+
+    private val DATE = Regex("""^\d{4}(-\d{2}(-\d{2})?)?$""")
 
     private fun albumIdOfFolder(folder: String): String? = runCatching {
         db()?.rawQuery("SELECT id FROM folders WHERE p = ? LIMIT 1", arrayOf(folder))?.use { if (it.moveToFirst()) it.getString(0) else null }
