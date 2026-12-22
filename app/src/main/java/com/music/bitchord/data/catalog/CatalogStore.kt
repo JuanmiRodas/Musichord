@@ -219,8 +219,13 @@ object CatalogStore {
         if (want != null && sha1(text.toByteArray()) != want) {
             TrackLog.d(TAG, "series catalog v3: $path doesn't match its sha1 in the manifest (being rewritten?) — kept anyway")
         }
-        runCatching { write(path, text) }
         parsed.remove(path)
+        // BitChord Audio: one cut short in pCloud never takes the place of a copy that can be read.
+        if (parse(path, text) == null && localJson(path) != null) {
+            TrackLog.w(TAG, "series catalog v3: $path can't be read as pCloud has it (${text.length} chars) — the copy kept here stays")
+            return text
+        }
+        runCatching { write(path, text) }
         return text
     }
 

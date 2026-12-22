@@ -267,6 +267,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // BitChord Audio: the songs' DNA (credits, story, connections), kept on the phone.
         com.music.bitchord.data.dna.SongDna.init(this)
         com.music.bitchord.data.catalog.SeriesCatalog.init(this)
+        com.music.bitchord.data.catalog.SeriesShelf.init(this)
         // BitChord Audio: the catalog v3's manifest asked for as the app opens (then every 30 min on Wi-Fi).
         CoroutineScope(Dispatchers.IO).launch {
             kotlinx.coroutines.delay(20_000)

@@ -9,7 +9,9 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Lan
 import androidx.compose.material.icons.rounded.LibraryMusic
 import androidx.compose.material.icons.rounded.Storage
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -19,6 +21,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
 import com.music.bitchord.sharedui.resources.Res
 import com.music.bitchord.sharedui.resources.spotify_logo
+import com.music.bitchord.data.LikedMusicCache
+import com.music.bitchord.data.LocalLikes
+import com.music.bitchord.data.catalog.SeriesDisplay
+import com.music.bitchord.data.catalog.SeriesShelf
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.download.Downloads
@@ -178,4 +184,24 @@ fun LibraryReplayEntry(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
         )
     }
+}
+
+private fun SeriesCard.asItem() = ShelfItem(title = title, subtitle = "", thumbnailUrl = image, videoId = null, browseId = browseId)
+
+/** BitChord Audio: the Library's row of series, those with the most likes first. Nothing until there is a catalog. */
+@Composable
+fun LibrarySeriesRow(onClick: (ShelfItem) -> Unit, onShowAll: () -> Unit) {
+    val shelf by SeriesShelf.shelf.collectAsStateWithLifecycle()
+    val youTube by LikedMusicCache.likedIds.collectAsStateWithLifecycle()
+    val here by LocalLikes.liked.collectAsStateWithLifecycle()
+    val names by SeriesDisplay.version.collectAsStateWithLifecycle()
+    LaunchedEffect(youTube, here.keys, names) { SeriesShelf.refresh() }
+    LibrarySeriesShelf(stringResource(R.string.library_series), shelf.top, { onClick(it.asItem()) }, onShowAll)
+}
+
+/** BitChord Audio: every series, by name: the row's "Show all". */
+@Composable
+fun LibrarySeriesAll(gridState: LazyGridState, onClick: (ShelfItem) -> Unit, contentPadding: PaddingValues) {
+    val shelf by SeriesShelf.shelf.collectAsStateWithLifecycle()
+    LibrarySeriesPage(shelf.all, gridState, { onClick(it.asItem()) }, contentPadding)
 }

@@ -37,6 +37,9 @@ sealed interface AppRoute {
     /** A Library shelf's "Show all" — its own cards laid out again as a grid. */
     data class LibraryShowAll(val shelf: HomeShelf) : AppRoute
 
+    /** BitChord Audio: the Library's series, "Show all": every one of them, by name. */
+    data object LibrarySeries : AppRoute
+
     /**
      * An artist page's "Show all" for one shelf. Not a page of its own: the
      * artist page draws the shelf in place, so this only records that it is

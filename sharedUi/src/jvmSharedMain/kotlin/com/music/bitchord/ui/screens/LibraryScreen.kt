@@ -116,6 +116,8 @@ fun LibraryScreen(
      * whole. Left off the page entirely while there are none.
      */
     deviceItems: List<ShelfItem>,
+    /** BitChord Audio: the row of series of the library's catalog, under the shelves of this device. */
+    series: (@Composable () -> Unit)? = null,
     /** The big "Library" heading; the desktop's pages carry none. */
     showTitle: Boolean = true,
 ) {
@@ -157,6 +159,7 @@ fun LibraryScreen(
                     )
                 }
             }
+            series?.let { row -> item(key = "series") { row() } }
             if (!signedIn) {
                 item(key = "shelf:$PLAYLISTS") {
                     val emptyPlaylists = HomeShelf(PLAYLISTS, emptyList())

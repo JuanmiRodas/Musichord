@@ -1372,6 +1372,7 @@ private fun BitChordApp(
     val libraryListState = rememberLazyListState()
     val historyListState = rememberLazyListState()
     val libraryShowAllGridState = rememberLazyGridState()
+    val librarySeriesGridState = rememberLazyGridState()
     val moodsGridState = rememberLazyGridState()
     val searchListState = rememberLazyListState()
     val mixesListState = rememberLazyListState()
@@ -3282,7 +3283,7 @@ private fun BitChordApp(
                         val tabSwap = initial is AppDestination.Tab && target is AppDestination.Tab
                         val libraryTab = AppDestination.Tab(TAB_LIBRARY)
                         fun AppDestination.isShowAll() =
-                            (this as? AppDestination.Route)?.entry?.route is AppRoute.LibraryShowAll
+                            (this as? AppDestination.Route)?.entry?.route.let { it is AppRoute.LibraryShowAll || it == AppRoute.LibrarySeries }
                         val libraryShowAllSwap = (initial.isShowAll() && target == libraryTab) ||
                             (target.isShowAll() && initial == libraryTab)
                         if (tabSwap || libraryShowAllSwap) {
@@ -3377,6 +3378,8 @@ private fun BitChordApp(
                                     contentPadding = listPadding,
                                 )
                             }
+                        } else if (pageRoute == AppRoute.LibrarySeries) {
+                            com.music.bitchord.ui.screens.LibrarySeriesAll(librarySeriesGridState, onLibraryItemClick, listPadding)
                         } else if (pageRoute == AppRoute.Moods) {
                             MoodGridPage(
                                 gridState = moodsGridState,
@@ -4174,6 +4177,13 @@ private fun BitChordApp(
                                 contentPadding = listPadding,
                                 links = libraryLinks(),
                                 deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems,
+                                series = {
+                                    com.music.bitchord.ui.screens.LibrarySeriesRow(onLibraryItemClick) {
+                                        // From the start each time, not where it was left the last.
+                                        librarySeriesGridState.requestScrollToItem(0)
+                                        navigator.push(AppRoute.LibrarySeries)
+                                    }
+                                },
                             )
                         }
                     }
@@ -4269,6 +4279,7 @@ private fun BitChordApp(
                         AppRoute.History -> stringResource(R.string.history)
                         is AppRoute.LibraryShowAll -> route.shelf.title
                         is AppRoute.ArtistShelf -> route.shelf.title
+                        AppRoute.LibrarySeries -> stringResource(R.string.library_series)
                         AppRoute.Moods -> stringResource(R.string.find_your_mood)
                         AppRoute.AccountScrobbling -> stringResource(R.string.account_scrobbling)
                         AppRoute.Sources -> stringResource(R.string.sources)

@@ -2179,6 +2179,7 @@
     <string name="series_shelf_games">Videojuegos</string>
     <string name="series_shelf_videos">Vídeos</string>
     <!-- BitChord Audio: páginas de series del catálogo v3 -->
+    <string name="library_series">Series</string>
     <string name="series_all">Todas</string>
     <string name="series_versions">%1$d versiones</string>
     <string name="series_section_unavailable">No se ha podido leer esta parte de la página (pCloud no responde y aún no hay copia en el móvil).</string>
