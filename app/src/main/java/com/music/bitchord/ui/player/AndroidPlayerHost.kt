@@ -392,6 +392,8 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     override fun albumPageIdOf(song: com.music.bitchord.data.model.Song): String? {
         // BitChord Audio: played from a series page's album: that album.
         song.albumId?.takeIf { it.startsWith(com.music.bitchord.data.catalog.SeriesCatalog.PREFIX) }?.let { return it }
+        // BitChord Audio: played from a release of a laid-out artist page: that release.
+        song.albumId?.takeIf(com.music.bitchord.data.library.ArtistPages::isRelease)?.let { return it }
         // A song of the catalog: where it first came out, found in [openAlbumOf].
         if (com.music.bitchord.data.catalog.CatalogAlbums.known(song)) return null
         return com.music.bitchord.data.webdav.PcloudAlbums.knownYouTubeAlbum(song) ?: com.music.bitchord.data.webdav.PcloudAlbums.pageIdOf(song)

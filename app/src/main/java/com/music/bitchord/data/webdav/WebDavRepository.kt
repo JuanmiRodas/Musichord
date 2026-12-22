@@ -143,6 +143,7 @@ object WebDavRepository {
         }
         com.music.bitchord.data.library.LibraryLinks.init(context)
         com.music.bitchord.data.library.Releases.init(context)
+        com.music.bitchord.data.library.ArtistPages.init(context)
         com.music.bitchord.data.library.LibraryCovers.init(context)
         com.music.bitchord.data.library.LikesImport.init(context)
         com.music.bitchord.data.library.BitChordLikes.init(context)

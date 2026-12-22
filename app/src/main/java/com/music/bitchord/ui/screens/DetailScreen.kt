@@ -197,6 +197,9 @@ private const val MAX_ARTIST_SONGS = 20
 private const val SONGS_PER_COLUMN = 4
 private const val ARTIST_ROW_MAX_ITEMS = 5
 
+/** BitChord Audio: cards of a shelf that fit across a phone. */
+private const val ARTIST_ROW_FITS = 2
+
 /** The artist photo, very slightly taller than it is wide. */
 private const val ARTIST_PHOTO_RATIO = 0.95f
 
@@ -430,7 +433,9 @@ fun DetailScreen(
     val isArtist = page.type == BrowseType.ARTIST
     // Whether the top release card's album is already saved isn't on the shelf
     // item; it is read off the album once, as soon as the card is known.
-    val topReleaseId = if (isArtist) page.sections.topRelease()?.browseId else null
+    // BitChord Audio: a series of an artist's page is laid out like an artist, but it isn't one.
+    val isGroup = com.music.bitchord.data.library.ArtistPages.isGroup(page.browseId)
+    val topReleaseId = if (isArtist) page.sections.topRelease()?.browseId?.takeIf { it.startsWith("MPRE") } else null
     LaunchedEffect(topReleaseId) { topReleaseId?.let { onLoadReleaseLibrary?.invoke(it) } }
     // Apple Music's hero photo and title logo for this artist, found by name and
     // confirmed by a shared title in both catalogues — so it waits for the
@@ -443,7 +448,7 @@ fun DetailScreen(
     // BitChord Audio: a series page's header is set by the page itself, maybe after it opens.
     val artChanges by AppleArtistArtRepository.changes.collectAsStateWithLifecycle()
     LaunchedEffect(page.browseId, page.title, songsLoading, artChanges) {
-        if (isArtist && !songsLoading) {
+        if (isArtist && !isGroup && !songsLoading) {
             appleArt = AppleArtistArtRepository.artFor(page.browseId, page.title) { page.appleCatalogue() } ?: appleArt
         }
     }
@@ -459,7 +464,7 @@ fun DetailScreen(
     // other name starts the moment the page opens.
     val nameSettled = !page.title.looksLikeCredit() || page.songs !is UiState.Loading
     LaunchedEffect(page.browseId, page.title, nameSettled, signatureEnabled, signatureBaseUrl, signatureUpdates) {
-        if (!isArtist || !nameSettled) return@LaunchedEffect
+        if (!isArtist || isGroup || !nameSettled) return@LaunchedEffect
         val base = ArtistSignatureRepository.effectiveBaseUrl(signatureEnabled, signatureBaseUrl)
         if (base == null) {
             signature = null
@@ -715,7 +720,7 @@ fun DetailScreen(
             }
 
             // BitChord Audio: your liked songs by this artist, as Spotify has it.
-            if (isArtist && onOpenLikedByArtist != null) {
+            if (isArtist && !isGroup && onOpenLikedByArtist != null) {
                 item(key = "liked-by-artist") {
                     val likedBy by androidx.compose.runtime.produceState(emptyList<Song>(), page.browseId, page.title) {
                         com.music.bitchord.data.LikedByArtist.flow(page.title, page.browseId).collect { value = it }
@@ -766,7 +771,7 @@ fun DetailScreen(
             }
 
             // The first release on the shelves below, pulled out as a card of its own.
-            val topRelease = if (isArtist) page.sections.topRelease() else null
+            val topRelease = if (isArtist && !isGroup) page.sections.topRelease() else null
             if (topRelease != null) {
                 item(key = "top-release") {
                     TopReleaseCard(
@@ -776,7 +781,8 @@ fun DetailScreen(
                         onLongPress = onSectionItemLongPress?.let { { it(topRelease) } },
                         saved = topRelease.browseId?.let { releaseLibrary[it]?.saved },
                         onToggleSaved = onToggleReleaseLibrary?.let { toggle ->
-                            topRelease.browseId?.let { id -> { toggle(id) } }
+                            // Only YouTube Music's releases can be saved there.
+                            topRelease.browseId?.takeIf { it.startsWith("MPRE") }?.let { id -> { toggle(id) } }
                         },
                     )
                 }
@@ -855,6 +861,8 @@ fun DetailScreen(
                         onSongLongPress = onSongLongPress,
                         onSongSwipe = onSongSwipe,
                     )
+                } else if (isGroup || (isArtist && state.data.isEmpty())) {
+                    // BitChord Audio: its albums and singles say it all; Play and Shuffle have the songs.
                 } else if (isArtist) {
                     // An artist's full song list would bury the album shelves, so
                     // it pages sideways four at a time and stops at twenty.
@@ -1006,7 +1014,8 @@ fun DetailScreen(
 
             // Albums / Singles & EPs carousels (artist pages).
             items(page.sections) { shelf ->
-                val canShowAll = shelf.items.size > ARTIST_ROW_MAX_ITEMS
+                // BitChord Audio: on an artist's page any shelf that runs past the screen opens whole.
+                val canShowAll = shelf.items.size > if (isArtist) ARTIST_ROW_FITS else ARTIST_ROW_MAX_ITEMS
                 val displayItems = remember(shelf.items) {
                     if (canShowAll) shelf.items.take(ARTIST_ROW_MAX_ITEMS) else shelf.items
                 }
@@ -2452,7 +2461,7 @@ private fun SuggestedSongRow(
 private fun List<HomeShelf>.topRelease(): ShelfItem? =
     asSequence()
         .flatMap { it.items.asSequence() }
-        .filter { it.browseId?.startsWith("MPRE") == true }
+        .filter { it.browseId?.let { id -> id.startsWith("MPRE") || com.music.bitchord.data.library.ArtistPages.isRelease(id) } == true }
         .withIndex()
         .maxWithOrNull(
             compareBy<IndexedValue<ShelfItem>> { it.value.releaseYear() ?: 0 }

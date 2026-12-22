@@ -4126,6 +4126,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             openSeriesPage(browseId, title, subtitle, thumbnailUrl)
             return
         }
+        if (com.music.bitchord.data.library.ArtistPages.isPage(browseId)) {
+            openLaidOutPage(browseId, title, subtitle, thumbnailUrl)
+            return
+        }
         val resolved = browseTypeOf(browseId, type)
         _detailStack.value += DetailPage(
             browseId = browseId,
@@ -4275,9 +4279,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             // after the page is up, so YouTube Music's part never waits on it.
                             if (_signedIn.value) com.music.bitchord.data.OwnLibrary.refreshUploads()
                             viewModelScope.launch(Dispatchers.Default) {
+                                // An artist laid out by hand: pCloud's newest layout in place of the
+                                // shelves; only their songs are still blended in.
+                                com.music.bitchord.data.library.ArtistPages.refresh()
+                                val laidOut = laidOutShelves(browseId, page0)
                                 val merged = runCatching {
                                     com.music.bitchord.data.OwnLibrary.mergeArtist(page0.name.orEmpty(), page0.songs, page0.sections, text(R.string.albums))
-                                }.getOrNull() ?: return@launch
+                                }.getOrNull()?.let { m -> if (laidOut != null) m.copy(sections = laidOut) else m }
+                                    ?: laidOut?.let { com.music.bitchord.data.OwnLibrary.Merged(page0.songs, it) }
+                                    ?: return@launch
                                 kotlinx.coroutines.delay(300)
                                 _detailStack.value = _detailStack.value.map { p ->
                                     if (p.browseId == browseId && p.songs is UiState.Success) {
@@ -4286,7 +4296,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 }
                             }
                             val page = page0
-                            sections = page.sections
+                            // BitChord Audio: as this phone last had the layout, so the page doesn't
+                            // open with YouTube Music's shelves and then change.
+                            sections = withContext(Dispatchers.IO) { laidOutShelves(browseId, page) } ?: page.sections
                             artwork = page.thumbnailUrl
                             name = page.name
                             description = page.description
@@ -4821,6 +4833,97 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    private fun laidOutLabels() = com.music.bitchord.data.library.ArtistPages.Labels(
+        albums = text(R.string.series_shelf_albums),
+        singles = text(R.string.series_shelf_singles),
+        soundtracks = text(R.string.artist_shelf_soundtracks),
+        projects = text(R.string.artist_shelf_projects),
+        lives = text(R.string.artist_shelf_lives),
+        events = text(R.string.artist_shelf_events),
+        compilations = text(R.string.artist_shelf_compilations),
+        videos = text(R.string.series_shelf_videos),
+        releases = { n -> getApplication<Application>().resources.getQuantityString(R.plurals.artist_release_count, n, n) },
+    )
+
+    /** BitChord Audio: the shelves of a YouTube Music artist page laid out by hand (see [com.music.bitchord.data.library.ArtistPages]), or null. */
+    private fun laidOutShelves(browseId: String, page: com.music.bitchord.data.model.ArtistPage): List<HomeShelf>? = runCatching {
+        com.music.bitchord.data.library.ArtistPages.shelvesFor(browseId, page.name.orEmpty(), page.sections, laidOutLabels())
+    }.onFailure { com.music.bitchord.data.TrackLog.w("BitChord", "artist pages: ${page.name} couldn't be laid out (${it.message})") }.getOrNull()
+
+    /**
+     * BitChord Audio: a page of a laid-out artist: a series with its albums and singles, a release
+     * with its songs, or one of the artist's projects.
+     */
+    private fun openLaidOutPage(browseId: String, title: String, subtitle: String, thumbnailUrl: String?) {
+        val pages = com.music.bitchord.data.library.ArtistPages
+        _detailStack.value += DetailPage(
+            browseId = browseId,
+            title = title,
+            subtitle = subtitle,
+            thumbnailUrl = thumbnailUrl,
+            songs = UiState.Loading,
+            type = if (pages.isRelease(browseId)) BrowseType.ALBUM else BrowseType.ARTIST,
+        )
+        fun show(change: (DetailPage) -> DetailPage) {
+            _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) change(it) else it }
+        }
+        viewModelScope.launch {
+            val artistKey = pages.artistKeyOf(browseId)
+            if (artistKey != null) {
+                openProject(browseId, artistKey, ::show)
+                return@launch
+            }
+            fun read() = runCatching {
+                if (pages.isRelease(browseId)) pages.release(browseId, laidOutLabels()) else pages.group(browseId, laidOutLabels())
+            }.getOrNull()
+            // Here already, but for a page opened from elsewhere before the layout ever came.
+            val view = withContext(Dispatchers.IO) { read() ?: run { pages.refresh(); read() } }
+            show { page ->
+                if (view == null) page.copy(songs = UiState.Error(text(R.string.series_section_unavailable)))
+                else page.copy(
+                    title = view.title.ifBlank { page.title },
+                    subtitle = view.subtitle.ifBlank { page.subtitle },
+                    thumbnailUrl = view.cover ?: page.thumbnailUrl,
+                    songs = if (view.songs.isEmpty() && pages.isRelease(browseId)) UiState.Error(text(R.string.no_tracks_here)) else UiState.Success(view.songs),
+                    sections = view.sections,
+                )
+            }
+        }
+    }
+
+    /**
+     * BitChord Audio: a project whose YouTube Music page the layout doesn't name: found by its
+     * name there for its songs, picture and videos; else what the layout has of it.
+     */
+    private suspend fun openProject(browseId: String, key: String, show: ((DetailPage) -> DetailPage) -> Unit) {
+        val pages = com.music.bitchord.data.library.ArtistPages
+        val artist = withContext(Dispatchers.IO) { pages.artist(key) }
+        if (artist == null) {
+            show { it.copy(songs = UiState.Error(text(R.string.series_section_unavailable))) }
+            return
+        }
+        val found = withTimeoutOrNull(12_000) {
+            YtMusicRepository.findArtistPageId(artist.name).getOrNull()?.let { YtMusicRepository.artistPage(it).getOrNull() }
+        }
+        val (songs, sections) = withContext(Dispatchers.IO) {
+            val shelves = pages.pages()?.let { pages.shelvesOf(artist, it, found?.sections.orEmpty(), laidOutLabels()) }.orEmpty()
+            val own = runCatching { com.music.bitchord.data.OwnLibrary.songsBy(artist.name) }.getOrDefault(emptyList())
+            found?.songs.orEmpty().ifEmpty { own }.ifEmpty { pages.songsOf(artist.sections.flatMap { s -> s.items.map { it.id } }) } to shelves
+        }
+        show {
+            it.copy(
+                title = artist.name,
+                thumbnailUrl = found?.thumbnailUrl ?: it.thumbnailUrl,
+                songs = UiState.Success(songs.withArtwork(found?.thumbnailUrl ?: it.thumbnailUrl)),
+                sections = sections,
+                description = found?.description,
+                subscriberCountText = found?.subscriberCountText,
+                monthlyListenerCount = found?.monthlyListenerCount,
+                subscription = found?.subscription,
+            )
+        }
+    }
+
     /** BitChord Audio: an album of a catalog v3 page, its tracks from its files (each disc a part). */
     private fun openSeriesAlbum(browseId: String, title: String, subtitle: String, thumbnailUrl: String?) {
         _detailStack.value += DetailPage(
@@ -5012,6 +5115,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val name = com.music.bitchord.data.OwnLibrary.albumNameOf(browseId)
             val full = if (name != null) runCatching { com.music.bitchord.data.AlbumReference.complete(name, songs) }.getOrDefault(songs) else songs
             return nonEmpty(full) { text(R.string.no_tracks_here) }
+        }
+        // BitChord Audio: a release of a laid-out artist page.
+        if (com.music.bitchord.data.library.ArtistPages.isPage(browseId)) {
+            val songs = withContext(Dispatchers.IO) {
+                com.music.bitchord.data.library.ArtistPages.releaseSongs(browseId) ?: com.music.bitchord.data.library.ArtistPages.group(browseId, laidOutLabels())?.songs
+            }
+            return nonEmpty(songs.orEmpty()) { text(R.string.no_tracks_here) }
         }
         // BitChord Audio: an artist page's "Liked songs".
         com.music.bitchord.data.LikedByArtist.parse(browseId)?.let { (artistId, name) ->

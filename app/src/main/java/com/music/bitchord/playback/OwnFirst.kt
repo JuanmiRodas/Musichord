@@ -151,6 +151,14 @@ internal class OwnFirst(
             runCatching { SourceMap.ensureSaavn(song) }
             verdict = decide()
         }
+        // BitChord Audio: an artist page that takes this song from YouTube Music does so because the
+        // only file of it is lossless: that file isn't put in its place, unless YouTube won't play it.
+        (verdict as? OwnFileMatcher.Play)?.file?.let { file ->
+            if (!refused && com.music.bitchord.data.sources.PreferredSource.get(song) == null &&
+                OwnFileMatcher.qualityRank(file, seconds) >= 9_000 &&
+                com.music.bitchord.data.library.ArtistPages.prefersYouTube(song.videoId)
+            ) return null
+        }
         return when (val v = verdict) {
             is OwnFileMatcher.Play -> if (v.file.videoId == song.videoId) null else v.file.also {
                 com.music.bitchord.data.LocalLikes.link(it, song)

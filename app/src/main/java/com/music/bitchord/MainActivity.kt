@@ -3725,7 +3725,9 @@ private fun BitChordApp(
                                     }
                                 },
                                 onSectionItemClick = { item ->
-                                    val video = shelfSong(item)?.takeIf { item.browseId == null }
+                                    // BitChord Audio: a concert film of yours plays from its file.
+                                    val video = com.music.bitchord.data.library.ArtistPages.videoSong(item, page.subtitle.substringBefore(" · "))
+                                        ?: shelfSong(item)?.takeIf { item.browseId == null }
                                     // BitChord Audio: a song on a series page plays the page's songs from it.
                                     val seriesSongs = (page.songs as? UiState.Success)?.data
                                         ?.takeIf { com.music.bitchord.data.catalog.SeriesCatalog.isPage(page.browseId) }

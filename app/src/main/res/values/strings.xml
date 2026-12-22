@@ -2135,6 +2135,16 @@
     <string name="series_kind_anime">Anime series</string>
     <string name="series_kind_game">Video game</string>
     <string name="series_kind_artist">Artist</string>
+    <!-- BitChord Audio: artist pages laid out by hand -->
+    <string name="artist_shelf_soundtracks">Anime soundtracks</string>
+    <string name="artist_shelf_projects">Projects</string>
+    <string name="artist_shelf_lives">Lives</string>
+    <string name="artist_shelf_events">Live Events</string>
+    <string name="artist_shelf_compilations">Compilations</string>
+    <plurals name="artist_release_count">
+        <item quantity="one">%1$d release</item>
+        <item quantity="other">%1$d releases</item>
+    </plurals>
     <string name="series_shelf_openings">Openings</string>
     <string name="series_shelf_endings">Endings</string>
     <string name="series_shelf_movies">Movies</string>

@@ -103,6 +103,9 @@ object OwnLibrary {
     // songs read from the library's database when asked for. It held the whole library before.
     @Volatile private var byArtist: Triple<String, List<Song>, Map<String, List<String>>>? = null
 
+    /** BitChord Audio: album names (as keys) that albums of more than one artist folder share ("Glad"). */
+    @Volatile private var sharedNames: Set<String> = emptySet()
+
     /** Every song of yours under each name it credits (and its artist folder), built once per library. */
     private fun artistIndex(): Map<String, List<String>> {
         val version = WebDavRepository.version()
@@ -118,13 +121,21 @@ object OwnLibrary {
 
     private fun buildArtists(version: String, uploads: List<Song>): Map<String, List<String>> {
         val map = HashMap<String, MutableList<String>>()
+        val foldersOf = HashMap<String, String>() // an album's key → its artist folder ("" once there are two)
         fun add(s: Song) {
-            val names = s.artist.split(PARTS) + listOfNotNull(WebDavRepository.artistFolderOf(s.videoId))
+            val folder = WebDavRepository.artistFolderOf(s.videoId)
+            if (folder != null) s.albumName?.takeIf { it.isNotBlank() }?.let { album ->
+                val k = OwnFileMatcher.key(album)
+                val before = foldersOf.putIfAbsent(k, folder)
+                if (before != null && before != folder) foldersOf[k] = ""
+            }
+            val names = s.artist.split(PARTS) + listOfNotNull(folder)
             names.map { OwnFileMatcher.key(it) }.filter { it.isNotEmpty() }.toSet()
                 .forEach { map.getOrPut(it) { ArrayList(2) } += s.videoId }
         }
         WebDavRepository.forEachLight(::add)
         uploads.forEach(::add)
+        sharedNames = foldersOf.filterValues { it.isEmpty() }.keys.toHashSet()
         byArtist = Triple(version, uploads, map)
         return map
     }
@@ -566,7 +577,10 @@ object OwnLibrary {
         val albums = own.filterKeys { it !in matchedOwn }
             .entries
             .mapNotNull { (name, tracks) ->
-                val id = pageOf(name, tracks) ?: return@mapNotNull null
+                // BitChord Audio: a name another artist's album has too opens only this artist's
+                // songs of it — by the name alone it opened the other artist's album.
+                val id = (if (OwnFileMatcher.key(name) in sharedNames && !isCompilationName(name)) OWN_ALBUM + artist + SEP + name else pageOf(name, tracks))
+                    ?: return@mapNotNull null
                 val source = if (tracks.any(::isPcloud)) "pCloud" else "YouTube Music"
                 val year = mappedOf[name]?.year ?: yearOf(tracks)
                 mappedOf[name]?.let { a ->
