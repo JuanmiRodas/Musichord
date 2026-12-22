@@ -69,6 +69,10 @@ object LikeBook {
     /** Whether [id] itself holds a like here, whatever YouTube lists. */
     fun holds(id: String): Boolean = book?.entryOf(id)?.let { it.liked && id in it.on && id !in it.off } == true
 
+    /** BitChord Audio: your files (not YouTube songs) that hold the like of [id]'s recording. */
+    fun likedFilesWith(id: String): Set<String> =
+        book?.entryOf(id)?.takeIf { it.liked }?.on?.filterTo(HashSet()) { !LocalLikes.isYouTubeId(it) && it !in (book?.entryOf(id)?.off ?: emptySet()) }.orEmpty()
+
     private fun mine(): Boolean {
         val now = LikedMusicCache.lastProfile ?: return true // Not read yet.
         return now == (prefs?.getString(PROFILE, null) ?: return true)

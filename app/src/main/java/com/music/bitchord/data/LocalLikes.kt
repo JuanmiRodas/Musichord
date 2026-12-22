@@ -253,8 +253,22 @@ object LocalLikes {
             byAnchor[song.videoId]?.let(out::addAll)
             out += song
         }
-        byAnchor.forEach { (anchor, songs) -> if (anchor != TOP && (anchor == null || anchor !in ids)) out.addAll(songs) }
-        return out
+        // BitChord Audio: a like whose anchor has left the list (the song above which it was
+        // liked was un-liked or replaced since) goes by when it was liked: above the first song
+        // liked before it, not at the very end of the list where nobody sees a new like.
+        val orphans = byAnchor.filterKeys { it != TOP && (it == null || it !in ids) }.values.flatten()
+        if (orphans.isEmpty()) return out
+        val dated = orphans.map { it to likedTime(it.videoId) }.sortedByDescending { it.second }
+        val known = out.map { s -> if (isYouTubeId(s.videoId)) LikedMusicCache.likedTime(s.videoId) else likedTime(s.videoId) }
+        val result = ArrayList<Song>(out.size + orphans.size)
+        var i = 0
+        for (k in out.indices) {
+            val t = known[k]
+            while (i < dated.size && dated[i].second > 0L && t in 1 until dated[i].second) result += dated[i++].first
+            result += out[k]
+        }
+        while (i < dated.size) result += dated[i++].first
+        return result
     }
 
     /** BitChord Audio: the song's cover now — your file's folder art when the like saved none. */
@@ -409,8 +423,8 @@ object LocalLikes {
     private fun seconds(s: Song): Int? = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
         ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
 
-    private val NOTE = Regex("\\s*[(\\[（【][^)\\]）】]*(karaoke|off ?vocal|instrumental|inst\\.|live|remix|mix|ver\\.|version|edit|acoustic)[^)\\]）】]*[)\\]）】]", RegexOption.IGNORE_CASE)
-    private val VARIANT = Regex("(?i)karaoke|off ?vocal|instrumental|\\binst\\b|live|remix|\\bmix\\b|acoustic|ver\\.|version|edit|カラオケ")
+    private val NOTE = Regex("\\s*[(\\[（【][^)\\]）】]*(karaoke|off ?vocal|without vocals?|w/o vocals?|no vocals?|backing track|instrumental|inst\\.|live|remix|mix|ver\\.|version|edit|acoustic|tv size|short)[^)\\]）】]*[)\\]）】]", RegexOption.IGNORE_CASE)
+    private val VARIANT = Regex("(?i)karaoke|off ?vocal|without vocals?|w/o vocals?|no vocals?|backing track|tv size|instrumental|\\binst\\b|live|remix|\\bmix\\b|acoustic|ver\\.|version|edit|カラオケ")
 
     /** Whether [a] and [b] are the same song: one title (in any script), one artist, one length. */
     fun sameSong(a: Song, b: Song): Boolean {

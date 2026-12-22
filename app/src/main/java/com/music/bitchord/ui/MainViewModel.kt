@@ -471,7 +471,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val o = overrides[s.videoId]
             val mine = local.containsKey(s.videoId)
             (o == null || o == LikeStatus.LIKE || mine) &&
-                (mine || !com.music.bitchord.data.library.LikesImport.hides(s)) &&
+                // BitChord Audio: a song the one list of likes holds is never hidden by a name
+                // the reviewer replaced (the replacement often has that same name).
+                (mine || com.music.bitchord.data.library.LikeBook.holds(s.videoId) ||
+                    !com.music.bitchord.data.library.LikesImport.hides(s)) &&
                 seen.add(s.videoId)
         }
     }

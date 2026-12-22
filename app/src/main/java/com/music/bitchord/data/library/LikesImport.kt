@@ -385,6 +385,15 @@ object LikesImport {
             else if (!LocalLikes.liked.value.containsKey(file.videoId)) { LocalLikes.setLocal(file, true); LikeBook.imported(file, o.optLong("at", 0L)) }
             return Outcome.KEPT
         }
+        // BitChord Audio: the YouTube song stands for a file of yours you liked yourself (a
+        // like tapped on your file, which the app also gave its YouTube copy): that file is the
+        // version you like, not the one the reviewer names. Nothing moves; the reviewer is told
+        // in the log.
+        val tapped = LikeBook.likedFilesWith(old) - file.videoId
+        if (tapped.isNotEmpty()) {
+            TrackLog.d(TAG, "likes import: '${o.optString("t")}' ($old) left as it is — it stands for your liked file ${tapped.first().substringAfterLast('/')}, not '${file.title}'")
+            return Outcome.KEPT
+        }
         if (AppSettings.meteredConnection.value != false) return Outcome.WAIT
         val target = own.firstOrNull { it != old }
         // BitChord Audio: the file's own song un-liked by you stays un-liked (unless the
