@@ -416,9 +416,15 @@ object SeriesV3 {
         val songs = ArrayList<Song>()
         // Each song carries this album: played from here, the player's album button comes back to it.
         val albumPage = "${SeriesCatalog.PREFIX}$kind/$pageId#album/$releaseId"
+        // BitChord Audio: numbered as this release lists them (its own track number, else its place
+        // in the list) — never the number in the file, which may be another release's: one file
+        // is reused by several albums, each in its own order. The file's tag is left as it is.
+        var position = 0
         fun add(tracks: JSONArray?) = tracks.objects().forEach { t ->
+            position++
             val built = build(t, library) ?: return@forEach
-            val song = built.second.copy(albumId = albumPage)
+            val number = t.optJSONObject("release")?.optInt("track", 0)?.takeIf { it > 0 } ?: position
+            val song = built.second.copy(albumId = albumPage, trackNumber = number)
             CatalogSongs.keep(built.first, song)
             songs += song
         }
