@@ -281,8 +281,12 @@ private const val ARTIST_LOGO_MAX_HEIGHT = 0.30f
 private const val LOGO_RETRIES = 2
 private const val LOGO_RETRY_DELAY_MS = 800L
 
-/** Vector signatures decode at this width so small files stay crisp laid out large. */
+/** Vectors (signatures and title logos) decode at this size so small files stay crisp laid out large. */
 private const val SVG_DECODE_WIDTH = 1600
+
+/** BitChord Audio: whether [url] names an SVG file, whatever query follows it. */
+internal fun isSvgUrl(url: String): Boolean =
+    url.substringBefore('?').substringBefore('#').endsWith(".svg", ignoreCase = true)
 
 private val CREDIT_SEPARATOR = Regex(""",\s|\s&\s|\s(?:x|and|feat\.?|ft\.?|with)\s""", RegexOption.IGNORE_CASE)
 
@@ -1606,10 +1610,15 @@ private fun ArtistHeader(
             // Vectors decode small (Charlie Puth's is 213px) and would upscale
             // ~3x into a blur, so SVGs render large; rasters keep ORIGINAL
             // since decoding past their pixels only spends memory.
+            // BitChord Audio: a series page's title logo can be a vector too (Digimon's
+            // names 91x23), so it is the file that decides, not only the signature.
+            val isVector = isSignatureSvg || isSvgUrl(imageUrl)
             val request = remember(imageUrl, attempt) {
                 ImageRequest.Builder(context).data(imageUrl).apply {
-                    if (isSignatureSvg) {
-                        size(SVG_DECODE_WIDTH, (SVG_DECODE_WIDTH / aspect).roundToInt())
+                    if (isVector) {
+                        // The longest side, so a tall logo does not decode into a huge bitmap.
+                        val width = if (aspect >= 1f) SVG_DECODE_WIDTH else (SVG_DECODE_WIDTH * aspect).roundToInt()
+                        size(width, (width / aspect).roundToInt())
                     } else {
                         size(coil3.size.Size.ORIGINAL)
                     }
