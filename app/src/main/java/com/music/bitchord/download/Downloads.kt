@@ -179,6 +179,7 @@ object Downloads {
             // read anew, downloads of the library's songs go where the library has them now.
             com.music.bitchord.data.library.LibraryLinks.version.collect { v ->
                 if (v > 0) {
+                    runCatching { nameAsFiles() }
                     com.music.bitchord.data.NightShift.work("downloads' folders", quiet = true) {
                         runCatching { DownloadLayout.followLibrary(context.applicationContext) }
                             .onFailure { Log.w(TAG, "download mirror failed: ${it.message}") }
@@ -920,6 +921,17 @@ object Downloads {
     }
 
     private val recordLock = Any()
+
+    /** BitChord Audio: downloads of the library's files saved with a folder as the artist ("Anime") get the file's own. */
+    private fun nameAsFiles() {
+        val named = _savedMetadata.value.mapNotNull { (id, m) ->
+            val song = Song(videoId = m.videoId, title = m.title, artist = m.artist, thumbnailUrl = null)
+            com.music.bitchord.data.library.LibraryNames.named(song).artist.takeIf { it != m.artist }?.let { id to it }
+        }.toMap()
+        if (named.isEmpty()) return
+        record(saved = { it }, meta = { all -> all.mapValues { (id, m) -> named[id]?.let { m.copy(artist = it) } ?: m } })
+        com.music.bitchord.data.TrackLog.d("BitChord", "downloads: ${named.size} named by their file's artist, not a folder's")
+    }
 
     /** BitChord Audio: the saved downloads' details, for [DownloadLayout]. */
     internal fun savedMetadataSnapshot(): Map<String, SavedSongMetadata> = _savedMetadata.value

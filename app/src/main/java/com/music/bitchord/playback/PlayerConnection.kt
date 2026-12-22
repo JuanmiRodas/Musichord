@@ -822,6 +822,11 @@ private fun Song.ownFilePlaysInstead(): Boolean = runCatching {
 }.getOrDefault(false)
 
 fun Song.toMediaItem(): MediaItem {
+    // BitChord Audio: a queue or a playlist kept from before a file had its artist.
+    if (com.music.bitchord.data.library.LibraryNames.isSorting(artist)) {
+        val named = com.music.bitchord.data.library.LibraryNames.named(this)
+        if (named.artist != artist) return named.toMediaItem()
+    }
     val sourceTrack = SourceRegistry.parseTrackKey(videoId)
     // A row from search or a playlist carries no file of its own, but the track
     // may still be on disk from a download — see [Downloads.saved].

@@ -5,6 +5,7 @@ import com.music.bitchord.data.SongListStore
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.lyrics.SidecarLyrics
 import com.music.bitchord.data.library.LibraryRoot
+import com.music.bitchord.data.library.LibraryNames
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.FileName
 import com.music.bitchord.data.remote.RemoteTagStore
@@ -641,6 +642,13 @@ object WebDavRepository {
         val fileName = displayName.ifBlank { decodedLast(url) }
         val parsed = FileName.parse(fileName, artistFolder(url), parentFolderName(url))
         fileNameAliases[WebDavConfig.idFor(url)] = parsed.alternatives
+        // BitChord Audio: a library file whose artist isn't its folder's is read the library's way
+        // ("K-On! - OP01 - Title - Artist - …"), not by the place of its parts.
+        val folder = artistFolder(url)
+        val byFolder = parsed.artist != null && folder != null && !LibraryNames.isSorting(folder) && FileName.key(parsed.artist) == FileName.key(folder)
+        LibraryNames.pathOf(WebDavConfig.idFor(url))?.takeUnless { byFolder }?.let { path ->
+            return WebDavConfig.songFor(url, LibraryNames.of(path).album ?: parentFolderName(url)).copy(trackNumber = parsed.track, thumbnailUrl = artworkUrl)
+        }
         return WebDavConfig.songFor(url, albumName = parsed.album ?: parentFolderName(url)).copy(
             title = parsed.title,
             artist = parsed.artist ?: WebDavConfig.songFor(url).artist,
@@ -692,14 +700,12 @@ object WebDavRepository {
         val folders = url.substringAfter("://").split('/').drop(1).dropLast(1)
             .mapTo(HashSet()) { FileName.key(runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)) }
         // The tag names a folder of the path (the series, "Anime") the file name doesn't give as the artist.
-        if (tagKey in folders || tagKey in GENERIC) return if (fileKey in folders && fileKey != FileName.key(artistFolder(url).orEmpty())) tag else file
+        if (tagKey in folders || LibraryNames.isSorting(tag)) return if (fileKey in folders && fileKey != FileName.key(artistFolder(url).orEmpty())) tag else file
         // The file name's artist is its artist folder, and the tag doesn't name it (its members, a real name).
         val folderArtist = artistFolder(url)?.let(FileName::key)
         if (folderArtist != null && folderArtist == fileKey && fileKey !in tagKey) return file
         return tag
     }
-
-    private val GENERIC = setOf("anime", "openings", "endings", "variousartists", "varios", "variosartistas", "soundtrack", "ost")
 
     /** The first folder under the music folder this file is in: the artist, in an artist-first layout. */
     /**

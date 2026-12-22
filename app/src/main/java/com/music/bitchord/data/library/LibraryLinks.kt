@@ -272,13 +272,7 @@ object LibraryLinks {
     }.getOrNull()
 
     /** A webdav id compared by its path as text: decoded, NFC, wherever its bytes came from. */
-    private fun key(id: String): String {
-        if (!WebDavConfig.isWebDavId(id)) return id
-        val url = id.removePrefix("webdav:")
-        val decoded = runCatching { java.net.URLDecoder.decode(url.replace("+", "%2B"), "UTF-8") }.getOrDefault(url)
-        val path = decoded.substringAfter("://").substringAfter('/')
-        return "w:" + Normalizer.normalize(path, Normalizer.Form.NFC)
-    }
+    private fun key(id: String): String = WebDavConfig.pathKey(id)
 
     private fun fileKeyOf(path: String): String? = "w:" + Normalizer.normalize(LibraryRoot.name + "/" + path.trimStart('/'), Normalizer.Form.NFC)
 
@@ -525,6 +519,7 @@ object LibraryLinks {
             rec.ytm.filterNot { otherRecording(rec, it, likedSongs) }.forEach(::link)
         }
         LocalLikes.aliasAll(pairs)
+        LocalLikes.nameAsFiles()
         TrackLog.d(TAG, "song links: ${done.size} liked recordings looked up, ${pairs.size} ids share a heart with their liked song${if (moved > 0) "; $moved like(s) moved onto the library's file" else ""}")
     }
 }

@@ -79,7 +79,7 @@ object WebDavConfig {
         val decoded = runCatching {
             java.net.URLDecoder.decode(fileUrl.substringAfterLast('/'), "UTF-8")
         }.getOrDefault(fileUrl.substringAfterLast('/'))
-        return com.music.bitchord.data.remote.RemoteSong.build(
+        val song = com.music.bitchord.data.remote.RemoteSong.build(
             videoId = idFor(fileUrl),
             streamUrl = fileUrl,
             fileName = decoded,
@@ -87,6 +87,24 @@ object WebDavConfig {
             source = "WebDAV",
             browseId = BROWSE_ID,
         )
+        // BitChord Audio: a file of the library has its own way of being named, title first.
+        val path = com.music.bitchord.data.library.LibraryNames.pathOf(song.videoId) ?: return song
+        val names = com.music.bitchord.data.library.LibraryNames.of(path)
+        val folder = path.substringBefore('/', "").takeUnless { it.isBlank() || com.music.bitchord.data.library.LibraryNames.isSorting(it) }
+        return song.copy(title = names.title, artist = names.artist ?: folder ?: "Unknown Artist", albumName = song.albumName ?: names.album)
+    }
+
+    /**
+     * BitChord Audio: a file's id compared by its path as text: decoded, NFC. The same file is
+     * written two ways ("K-On!" and "K-On%21", é in one letter or two), as pCloud lists it and
+     * as the Mac's data names it. Any other id as it is.
+     */
+    fun pathKey(id: String): String {
+        if (!isWebDavId(id)) return id
+        val url = id.removePrefix("webdav:")
+        val decoded = runCatching { java.net.URLDecoder.decode(url.replace("+", "%2B"), "UTF-8") }.getOrDefault(url)
+        val path = decoded.substringAfter("://").substringAfter('/')
+        return "w:" + java.text.Normalizer.normalize(path, java.text.Normalizer.Form.NFC)
     }
 }
 

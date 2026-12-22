@@ -323,7 +323,7 @@ object OwnLibrary {
                 ShelfItem(name, "$CLOUD $by", albumCover(name, tracks), null, id)
             }.sortedBy { it.subtitle.lowercase() + it.title.lowercase() }
         val firstCover = HashMap<String, String?>()
-        val artistNames = library.mapNotNull { s -> WebDavRepository.artistFolderOf(s.videoId) ?: s.artist.split(PARTS).firstOrNull() }
+        val artistNames = library.mapNotNull { s -> WebDavRepository.artistFolderOf(s.videoId)?.takeUnless(com.music.bitchord.data.library.LibraryNames::isSorting) ?: s.artist.split(PARTS).firstOrNull() }
             .map { it.trim() }.filter { it.isNotEmpty() }
             .distinctBy { OwnFileMatcher.key(it) }
             .sortedBy { it.lowercase() }

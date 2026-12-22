@@ -22,7 +22,7 @@ object LibraryIndex {
 
     private const val TAG = "BitChord"
     private const val DB = "library_index.db"
-    private const val VERSION = 1
+    private const val VERSION = 2
 
     @Volatile private var helper: Helper? = null
 
@@ -40,7 +40,7 @@ object LibraryIndex {
     fun has(id: String?): Boolean {
         if (id.isNullOrBlank()) return false
         return runCatching {
-            db()?.rawQuery("SELECT 1 FROM songs WHERE id = ? LIMIT 1", arrayOf(id))?.use { it.moveToFirst() } == true
+            db()?.rawQuery("SELECT 1 FROM songs WHERE id = ? OR path_key = ? LIMIT 1", arrayOf(id, WebDavConfig.pathKey(id)))?.use { it.moveToFirst() } == true
         }.getOrDefault(false)
     }
 
@@ -56,7 +56,7 @@ object LibraryIndex {
             h = 31 * h + (s.durationText?.hashCode() ?: 0)
             h = 31 * h + (s.sourceQuality?.hashCode() ?: 0)
         }
-        return "${songs.size}:$h"
+        return "$VERSION:${songs.size}:$h"
     }
 
     private class Helper(context: Context) : SQLiteOpenHelper(context, DB, null, VERSION) {
@@ -68,8 +68,9 @@ object LibraryIndex {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL(
                 "CREATE TABLE songs (id TEXT PRIMARY KEY, pos INTEGER, title TEXT, artist TEXT, album TEXT, " +
-                    "album_key TEXT, artist_key TEXT, folder TEXT, json TEXT NOT NULL)",
+                    "album_key TEXT, artist_key TEXT, folder TEXT, json TEXT NOT NULL, path_key TEXT)",
             )
+            db.execSQL("CREATE INDEX songs_path ON songs(path_key)")
             db.execSQL("CREATE INDEX songs_album ON songs(album_key)")
             db.execSQL("CREATE INDEX songs_artist ON songs(artist_key)")
             db.execSQL("CREATE INDEX songs_folder ON songs(folder)")
@@ -78,6 +79,12 @@ object LibraryIndex {
         }
 
         override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+            // 2: the file by its path, however its address is written. Filled by the next listing.
+            if (oldVersion == 1) {
+                db.execSQL("ALTER TABLE songs ADD COLUMN path_key TEXT")
+                db.execSQL("CREATE INDEX songs_path ON songs(path_key)")
+                return
+            }
             db.execSQL("DROP TABLE IF EXISTS songs")
             db.execSQL("DROP TABLE IF EXISTS songs_fts")
             onCreate(db)
@@ -122,6 +129,7 @@ object LibraryIndex {
                 row.put("album_key", key(s.albumName))
                 row.put("artist_key", key(s.artist))
                 row.put("folder", folderOf(s.videoId))
+                row.put("path_key", WebDavConfig.pathKey(s.videoId))
                 row.put("json", SongListStore.json(s).toString())
                 db.insertWithOnConflict("songs", null, row, SQLiteDatabase.CONFLICT_REPLACE)
                 fts.clear()
@@ -192,10 +200,15 @@ object LibraryIndex {
         out
     }.getOrDefault(emptyList())
 
-    /** The song with this id, or null. */
+    /**
+     * The song with this id, or null. A file found by its path when its address is written another
+     * way comes under the id asked for.
+     */
     fun song(id: String?): Song? {
         if (id.isNullOrBlank()) return null
-        return read("SELECT json FROM songs WHERE id = ?", arrayOf(id)).firstOrNull()
+        read("SELECT json FROM songs WHERE id = ?", arrayOf(id)).firstOrNull()?.let { return it }
+        if (!WebDavConfig.isWebDavId(id)) return null
+        return read("SELECT json FROM songs WHERE path_key = ? LIMIT 1", arrayOf(WebDavConfig.pathKey(id))).firstOrNull()?.copy(videoId = id)
     }
 
     /** The songs of the album named [album] (compared by [key]), in library order. */
