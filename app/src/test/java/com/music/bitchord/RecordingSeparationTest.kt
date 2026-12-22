@@ -1,5 +1,6 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.AlbumAppearances
 import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.library.LibraryLinks
 import com.music.bitchord.data.model.Song
@@ -214,5 +215,37 @@ class RecordingSeparationTest {
         LocalLikes.alias(epSong.videoId, origSong.videoId)
         assertNull(LocalLikes.youTubeOf(epSong.videoId))
         assertEquals(setOf(epSong.videoId), LocalLikes.sameAs(epSong.videoId))
+    }
+
+    /** A single that ends in a little more silence than the best-of's cut. */
+    @Test
+    fun `a few seconds of silence at the end are the same recording`() {
+        fun same(a: Int, b: Int, titleB: String = "Song", albumB: String = "Best Of") =
+            OwnFileMatcher.sameRecording("Song", "Song", a, titleB, albumB, b, artist = "Someone")
+        assertTrue(same(272, 269))
+        assertTrue(same(262, 258))
+        assertFalse(same(272, 267))
+        // In a short cue they are music.
+        assertFalse(same(73, 69))
+        // Another version is one whatever it lasts.
+        assertFalse(same(272, 269, titleB = "Song ~Instrumental~"))
+        assertFalse(same(272, 269, titleB = "Song (Orchestra Version-Live)"))
+        assertFalse(same(272, 269, albumB = "LIVE 2010 at the Hall"))
+        assertFalse(same(272, 269, titleB = "Song -groove mix-"))
+        assertFalse(same(272, 269, titleB = "Song (Less Vocal)"))
+        assertFalse(same(272, 269, titleB = "Song (2)"))
+        assertTrue(same(272, 269, titleB = "Song (ソング)"))
+    }
+
+    /** What is playing is marked in a list by the rule its star goes by. */
+    @Test
+    fun `the row marked as playing is the same recording`() {
+        fun song(id: String, title: String, album: String, length: String?) =
+            Song(videoId = id, title = title, artist = "Someone", thumbnailUrl = null, albumName = album, durationText = length)
+        val playing = song("aaaaaaaaaaa", "Song", "Song", "4:32")
+        assertTrue(AlbumAppearances.isPlaying(song("bbbbbbbbbbb", "Song", "Best Of", "4:29"), playing))
+        assertFalse(AlbumAppearances.isPlaying(song("ccccccccccc", "Song", "LIVE 2010 at the Hall", "4:31"), playing))
+        assertFalse(AlbumAppearances.isPlaying(song("ddddddddddd", "Song", "Best Of", "5:24"), playing))
+        assertTrue(AlbumAppearances.isPlaying(song("eeeeeeeeeee", "Song", "Best Of", null), playing))
     }
 }

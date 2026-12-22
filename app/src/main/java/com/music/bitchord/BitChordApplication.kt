@@ -69,6 +69,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // BitChord Audio: the running log and crash reports, first of all.
         com.music.bitchord.data.CrashLog.init(this)
         com.music.bitchord.data.LogUpload.init(this)
+        // BitChord Audio: one rule of "the same song" for the stars and for what is playing.
+        com.music.bitchord.data.model.PlayingRow.isSame = com.music.bitchord.data.AlbumAppearances::isPlaying
         com.music.bitchord.playback.tv.TvLink.init(this)
         com.music.bitchord.data.MemoryWatch.start(this)
         com.music.bitchord.data.CrashLog.context = {

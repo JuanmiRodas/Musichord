@@ -290,6 +290,16 @@ fun Song.isSameTrackAs(other: Song?): Boolean {
 }
 
 /**
+ * BitChord Audio: whether a row is the song playing when none is by its id. By name alone here;
+ * the Android app puts in the rule its stars use, so a song can't be playing in a list and
+ * another one for its star.
+ */
+object PlayingRow {
+    @kotlin.concurrent.Volatile
+    var isSame: (row: Song, playing: Song) -> Boolean = { row, playing -> row.isSameTrackAs(playing) }
+}
+
+/**
  * Which rows of one list get the now-playing highlight: the row that was
  * played, not every row that shares its name.
  *
@@ -300,6 +310,8 @@ fun Song.isSameTrackAs(other: Song?): Boolean {
  * row lights. Only when none is does the name rule apply, for the
  * cross-catalogue case it exists for (a local file playing over a YouTube
  * album page), and then only the first row it matches.
+ *
+ * BitChord Audio: that rule is [PlayingRow.isSame], the one the stars go by.
  */
 fun playingRowMatcher(rows: List<Song>, current: Song?): (Song) -> Boolean {
     current ?: return { false }
@@ -312,7 +324,7 @@ fun playingRowMatcher(rows: List<Song>, current: Song?): (Song) -> Boolean {
         }
         return { it.videoId == current.videoId }
     }
-    val byName = rows.firstOrNull { it.isSameTrackAs(current) } ?: return { false }
+    val byName = rows.firstOrNull { PlayingRow.isSame(it, current) } ?: return { false }
     return { it == byName }
 }
 

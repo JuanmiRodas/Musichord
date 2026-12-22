@@ -2551,7 +2551,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 for ((i, song) in songs.withIndex()) {
                     if (i % 10 == 9) kotlinx.coroutines.yield()
                     if (statuses[song.videoId] != null) continue
-                    val liked = runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull() ?: continue
+                    val liked = runCatching { com.music.bitchord.data.AlbumAppearances.likedCopy(song) }.getOrNull() ?: continue
                     if (liked.videoId != song.videoId) batch[song.videoId] = liked.videoId
                 }
                 if (batch.isNotEmpty()) com.music.bitchord.data.LocalLikes.aliasFound(batch)
@@ -2572,7 +2572,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 for ((i, song) in songs.withIndex()) {
                     if (i % 10 == 9) kotlinx.coroutines.yield()
                     if (statuses[song.videoId] != null) continue
-                    val liked = runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull() ?: continue
+                    val liked = runCatching { com.music.bitchord.data.AlbumAppearances.likedCopy(song) }.getOrNull() ?: continue
                     if (liked.videoId != song.videoId) batch[song.videoId] = liked.videoId
                 }
                 if (batch.isNotEmpty()) {

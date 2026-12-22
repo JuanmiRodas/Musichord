@@ -1332,10 +1332,10 @@ private fun BitChordApp(
         kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
             runCatching {
                 if (inLiked) com.music.bitchord.data.sources.SourceMap.likedSongInQueue(song)
-                else com.music.bitchord.data.sources.SourceMap.likedSongFor(song)
+                else com.music.bitchord.data.AlbumAppearances.likedCopy(song)
             }.getOrNull()
         }?.takeIf { it.videoId != song.videoId && it.videoId != linked }?.let {
-            if (isYouTube) com.music.bitchord.data.LocalLikes.alias(song.videoId, it.videoId)
+            if (isYouTube || !com.music.bitchord.data.LocalLikes.isYouTubeId(it.videoId)) com.music.bitchord.data.LocalLikes.alias(song.videoId, it.videoId)
             else com.music.bitchord.data.LocalLikes.link(song, it)
             // The release it was linked to is the same recording too.
             linked?.let { other -> com.music.bitchord.data.LocalLikes.alias(other, it.videoId) }

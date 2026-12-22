@@ -387,7 +387,7 @@ object OwnFileMatcher {
         "cover" to Regex("""\bcovers?\b|カバー|カヴァー"""),
         "remix" to Regex("""\bremix(es)?\b|リミックス|\bre-?mix\b"""),
         "acoustic" to Regex("""\bacoustic\b|\bac[uú]stic[oa]\b|アコースティック"""),
-        "karaoke" to Regex("""\bkaraoke\b|カラオケ|\binstrumental\b|\binst\.?\b|インスト(?!ール)|\b(?:off|without|no|minus) vocals?\b"""),
+        "karaoke" to Regex("""\bkaraoke\b|カラオケ|\binstrumental\b|\binst\.?\b|インスト(?!ール)|\b(?:off|less|without|no|minus) vocals?\b"""),
         "orchestra" to Regex("""\borchestra|\bsymphonic\b|オーケストラ|\bpiano (ver|collection)"""),
         "short" to Regex("""\btv\s*size\b|tvサイズ|ｔｖサイズ|テレビサイズ|\bshort ver|\bradio edit\b"""),
         "demo" to Regex("""\bdemo\b|\bmaqueta\b"""),
@@ -555,7 +555,7 @@ object OwnFileMatcher {
     /**
      * Whether two copies are the same recording: the same kinds (see [kindsOf]); a live one
      * off the same live release (two concerts are two recordings); and, when both lengths
-     * are known, within 2 seconds. A length unknown on a side needs the same release.
+     * are known, the same one ([sameLength]). A length unknown on a side needs the same release.
      * Titles and artists are the caller's to have matched.
      */
     fun sameRecording(
@@ -572,12 +572,35 @@ object OwnFileMatcher {
         if ((versionLabel(titleA) == null) != (versionLabel(titleB) == null)) return false
         if (!artist.isNullOrBlank() && AlbumVersionContext.areIncompatibleAlbums(artist, albumA, albumB)) return false
         if (lengthsChecked) return true
-        if (secondsA != null && secondsB != null) return abs(secondsA - secondsB) <= MAX_DRIFT_SEC
+        if (secondsA != null && secondsB != null) {
+            return sameLength(secondsA, secondsB) &&
+                // More apart than a measure, the names have to be the same, notes included.
+                (abs(secondsA - secondsB) <= MAX_DRIFT_SEC || otherNotes(titleA) == otherNotes(titleB))
+        }
         return sameAlbum(albumA, albumB) || (albumA.isNullOrBlank() && albumB.isNullOrBlank())
     }
 
+    /**
+     * BitChord Audio: whether two lengths can be one recording's: to 2 seconds, or 4 in a song they
+     * are a small part of. A single often ends in a few more seconds of silence than the album's or
+     * the best-of's cut (its instrumentals too), and is the same take to the ear; in a short cue
+     * those seconds are music.
+     */
+    internal fun sameLength(a: Int, b: Int): Boolean {
+        val drift = abs(a - b)
+        return drift <= MAX_DRIFT_SEC || drift <= SILENCE_SEC && drift * 50 <= minOf(a, b)
+    }
+    private const val SILENCE_SEC = 4
+
+    /** What [title]'s brackets say but for guests and the name in the other script: "(2)", "(Summer)". */
+    private fun otherNotes(title: String): Set<String> {
+        val cjk = hasCjk(title.replace(NOTE, " "))
+        return DUB_NOTES_SPLIT.findAll(title).map { it.groupValues[1].trim() }
+            .filter { hasCjk(it) == cjk && !GUEST_ONLY.matches(it) }.map(::key).toSet()
+    }
+
     private val LABEL = Regex("""[~〜～]([^~〜～]+)[~〜～]?|\s[-–—](?=[^\s\-–—])([^\-–—]+)[-–—]?\s*$""")
-    private val LABEL_WORD = Regex("""\b(ver|version|versi[oó]n|mix|remix|arrange|edit|edition|edici[oó]n)\b|バージョン|ヴァージョン""")
+    private val LABEL_WORD = Regex("""\b(ver|version|versi[oó]n|mix|remix|arrange|edit|edition|edici[oó]n|instrumental|inst|karaoke|(?:off|less) vocal)\b|バージョン|ヴァージョン|カラオケ""")
 
     /**
      * BitChord Audio: the version a title names outside brackets, as a key: "keep on ~tri.Version~"

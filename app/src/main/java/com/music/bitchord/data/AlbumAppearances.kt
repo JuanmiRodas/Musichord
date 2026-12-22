@@ -3,6 +3,7 @@ package com.music.bitchord.data
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.isSameTrackAs
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import kotlinx.coroutines.Dispatchers
@@ -78,6 +79,31 @@ object AlbumAppearances {
             b.title, b.albumName, seconds(b),
             artist = a.artist.ifBlank { b.artist },
         )
+    }
+
+    private class Playing(val song: Song, val asOf: Int, val ids: Set<String>)
+    @Volatile private var playing: Playing? = null
+
+    /**
+     * BitChord Audio: whether [row] is the song [current] is, for the mark of what is playing: a
+     * copy of it by the links (whatever it is called there), else the same name and the same
+     * recording, as the star asks. A video's length, or one not known, says nothing.
+     */
+    fun isPlaying(row: Song, current: Song): Boolean {
+        val asOf = LikeLookup.changes.value
+        val now = playing?.takeIf { it.asOf == asOf && it.song == current } ?: Playing(
+            current, asOf,
+            runCatching {
+                com.music.bitchord.data.library.LibraryLinks.membersOf(current.videoId, current) + LocalLikes.heartsOf(current.videoId, current)
+            }.getOrDefault(emptySet()) + current.videoId,
+        ).also { playing = it }
+        if (com.music.bitchord.data.sources.NotSame.blocked(row.videoId, current.videoId)) return false
+        if (row.videoId in now.ids || LocalLikes.links.value[row.videoId] in now.ids) return true
+        if (!row.isSameTrackAs(current)) return false
+        fun timeless(s: Song) = s.isVideo || SongVersions.looksLikeVideo(s) || seconds(s) == null
+        if (!timeless(row) && !timeless(current)) return same(row, current)
+        return com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(row.title, row.albumName) ==
+            com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(current.title, current.albumName)
     }
 
     @Volatile
