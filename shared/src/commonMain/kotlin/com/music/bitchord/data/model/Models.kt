@@ -481,6 +481,8 @@ data class BrowseItem(
     val subtitle: String,
     val thumbnailUrl: String?,
     val type: BrowseType,
+    /** BitChord Audio: a catalog series' other names ("Case Closed" for Detective Conan). */
+    val otherNames: List<String> = emptyList(),
 )
 
 /** Search rows are heterogeneous once filters other than "Songs" are used. */

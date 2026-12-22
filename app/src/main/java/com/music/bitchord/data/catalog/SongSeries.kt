@@ -49,7 +49,7 @@ object SongSeries {
 
     suspend fun of(song: Song): Tag? = withContext(Dispatchers.IO) {
         if (!CatalogStore.isV3) return@withContext null
-        cache[song.videoId]?.let { return@withContext it }
+        cache[song.videoId]?.let { return@withContext it.copy(title = SeriesCatalog.entryOf(it.page)?.title ?: it.title) }
         val url = WebDavConfig.fileUrlOf(song.videoId)
         val tag = if (url != null) {
             val path = libraryPath(url)

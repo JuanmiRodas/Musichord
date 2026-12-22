@@ -47,7 +47,7 @@ object SeriesPages {
     )
 
     fun build(entry: SeriesCatalog.Entry?, kind: String, slug: String, o: JSONObject, label: (String) -> String): Built {
-        val title = listOf("title", "name", "displayName").firstNotNullOfOrNull { o.optString(it).takeIf(String::isNotBlank) }
+        val title = SeriesDisplay.titleOf(slug) ?: listOf("title", "name", "displayName").firstNotNullOfOrNull { o.optString(it).takeIf(String::isNotBlank) }
             ?: entry?.title ?: slug
         val native = o.optJSONObject("names")?.let { n -> listOf("ja", "japanese", "native").firstNotNullOfOrNull { n.optString(it).takeIf(String::isNotBlank) } }
             ?: o.optString("titleJapanese").takeIf { it.isNotBlank() }

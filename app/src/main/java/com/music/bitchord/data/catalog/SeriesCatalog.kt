@@ -45,6 +45,8 @@ object SeriesCatalog {
         val image: String?,
         /** BitChord Audio: years and seasons, for the search row (catalog v3). */
         val detail: String? = null,
+        /** BitChord Audio: the series' round icon ([SeriesDisplay]); null: [image] is shown. */
+        val icon: String? = null,
     ) {
         val browseId: String get() = "$PREFIX$kind/$slug"
     }
@@ -56,6 +58,8 @@ object SeriesCatalog {
 
     fun init(context: Context) {
         dir = File(context.filesDir, "series_catalog").apply { mkdirs() }
+        // First: the pages are listed with the titles it gives.
+        SeriesDisplay.init(context)
         runCatching { entries = readLocalIndexes() }
         CatalogStore.init(context)
     }
@@ -139,6 +143,26 @@ object SeriesCatalog {
             .map { it.second }.take(limit)
     }
 
+    /**
+     * BitChord Audio: [search] while the query is being typed: only what is kept on the phone,
+     * so it answers at once. [warmUp] brings what it reads up to date.
+     */
+    suspend fun searchTyped(query: String, limit: Int = 4): List<Entry> = withContext(Dispatchers.IO) {
+        if (!CatalogStore.isV3) return@withContext search(query, limit)
+        val short = CatalogSearch.key(query).length < 3
+        runCatching { CatalogSearch.search(query, local = true) }.getOrDefault(emptyList())
+            // Two letters are in the middle of too many names: only the start of one counts.
+            .filter { !short || it.rank < CatalogSearch.ANYWHERE }
+            .mapNotNull { v3Entry(it.kind, it.id) }.distinctBy { it.browseId }.take(limit)
+    }
+
+    /** BitChord Audio: the indexes and the chosen titles and icons, made pCloud's current ones. */
+    suspend fun warmUp() {
+        runCatching { SeriesDisplay.refresh() }
+        if (!CatalogStore.isV3) return
+        for (kind in listOf("anime", "games")) runCatching { CatalogStore.json("$kind-index.json") }
+    }
+
     private fun key(s: String) = FileName.key(Normalizer.normalize(s, Normalizer.Form.NFKC))
 
     // ── Loading ────────────────────────────────────────────────────────────
@@ -152,6 +176,7 @@ object SeriesCatalog {
             checkedAt = System.currentTimeMillis()
             // BitChord Audio: the catalog v3 — its manifest, and the copies here that changed.
             runCatching { CatalogStore.sync() }.onFailure { TrackLog.w(TAG, "series catalog v3: sync failed: ${it.javaClass.simpleName} ${it.message}") }
+            warmUp()
             if (CatalogStore.isV3) return@withLock
             var got = 0
             for (name in KINDS.map { "$it-index.json" } + "manifest.json") {
@@ -189,13 +214,13 @@ object SeriesCatalog {
         val items = index.optJSONArray("items") ?: return null
         val item = (0 until items.length()).mapNotNull { items.optJSONObject(it) }.firstOrNull { it.optString("id") == id } ?: return null
         val n = item.optJSONObject("names")
-        val title = n?.optString("en")?.takeIf { it.isNotBlank() } ?: n?.optString("canonical")?.takeIf { it.isNotBlank() } ?: id
+        val title = SeriesDisplay.titleOf(id) ?: n?.optString("en")?.takeIf { it.isNotBlank() } ?: n?.optString("canonical")?.takeIf { it.isNotBlank() } ?: id
         val years = item.optJSONArray("years")?.let { a -> listOf(a.optInt(0, 0), a.optInt(1, 0)).filter { it > 0 }.distinct().joinToString("–") }
         val page = CatalogStore.localJson("$kind/$id/page.json")
         val seasons = (page?.optJSONArray("shows") ?: page?.optJSONArray("entries"))?.length()?.takeIf { it > 0 }
         val native = n?.optString("jp")?.takeIf { it.isNotBlank() && it != title }
         val detail = listOfNotNull(native, years?.takeIf { it.isNotBlank() }, seasons?.let { "$it ▤" }).joinToString(" · ").takeIf { it.isNotBlank() }
-        return Entry(kind, id, title, CatalogSearch.namesOf(n), anyUrl(item.optString("cover").takeIf { it.isNotBlank() } ?: item.optString("logo").takeIf { it.isNotBlank() }), detail)
+        return Entry(kind, id, title, (CatalogSearch.namesOf(n) + SeriesDisplay.namesOf(id)).distinct(), anyUrl(item.optString("cover").takeIf { it.isNotBlank() } ?: item.optString("logo").takeIf { it.isNotBlank() }), detail, SeriesDisplay.iconUrl(id))
     }
 
     private fun readLocalIndexes(): List<Entry> {
@@ -226,17 +251,18 @@ object SeriesCatalog {
             ?: slugHint ?: return null
         val names = LinkedHashSet<String>()
         collectNames(o, names, 0)
-        val title = listOf("title", "name", "displayName", "romaji", "titleRomaji").firstNotNullOfOrNull {
+        val title = SeriesDisplay.titleOf(slug) ?: listOf("title", "name", "displayName", "romaji", "titleRomaji").firstNotNullOfOrNull {
             o.optString(it).takeIf(String::isNotBlank)
         } ?: (o.optJSONObject("names")?.let { n -> listOf("romaji", "en", "english", "ja", "japanese").firstNotNullOfOrNull { n.optString(it).takeIf(String::isNotBlank) } })
             ?: names.firstOrNull() ?: slug
         names += title
         names += slug.replace('-', ' ')
+        names += SeriesDisplay.namesOf(slug)
         val hero = o.optJSONObject("hero")
         val image = listOf("poster", "posterFile", "logo", "logoFile", "image", "thumbnail").firstNotNullOfOrNull { k ->
             (o.optString(k).takeIf(String::isNotBlank) ?: hero?.optString(k)?.takeIf(String::isNotBlank))
         }?.let(::assetUrl)
-        return Entry(kind, slug, title, names.filter { it.isNotBlank() }, image)
+        return Entry(kind, slug, title, names.filter { it.isNotBlank() }, image, icon = SeriesDisplay.iconUrl(slug))
     }
 
     private val NAME_KEY = Regex("(?i)name|title|alias|romaji|japanese|english|^ja$|^en$|^es$|kana|native")

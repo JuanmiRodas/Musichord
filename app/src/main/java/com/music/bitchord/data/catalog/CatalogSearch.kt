@@ -37,6 +37,9 @@ object CatalogSearch {
         return s
     }
 
+    /** The [Hit.rank] of a name with the query anywhere in it but at its start. */
+    const val ANYWHERE = 4
+
     private val C_NOT_H = Regex("c(?!h)")
     private val DOUBLED = Regex("([a-z])\\1+")
 
@@ -90,12 +93,12 @@ object CatalogSearch {
             val items = index.optJSONArray("items") ?: continue
             for (i in 0 until items.length()) {
                 val item = items.optJSONObject(i) ?: continue
-                val keys = namesOf(item.optJSONObject("names")).map(::key)
+                val keys = (namesOf(item.optJSONObject("names")) + SeriesDisplay.namesOf(item.optString("id"))).map(::key)
                 val looseKeys = keys.mapNotNull(::loose)
                 val rank = when {
                     keys.any { it == k } -> 1
                     keys.any { it.startsWith(k) } || (l != null && looseKeys.any { it.startsWith(l) }) -> 3
-                    keys.any { k in it } || (l != null && looseKeys.any { l in it }) -> 4
+                    keys.any { k in it } || (l != null && looseKeys.any { l in it }) -> ANYWHERE
                     else -> continue
                 }
                 hits += Hit(kind, item.optString("id"), rank)

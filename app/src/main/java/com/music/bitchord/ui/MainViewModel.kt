@@ -259,7 +259,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * the field.
      */
     private val _typeaheadResults = MutableStateFlow<List<SearchResult>>(emptyList())
-    val typeaheadResults: StateFlow<List<SearchResult>> = _typeaheadResults.asStateFlow()
+
+    /** BitChord Audio: the library's series named like what is being typed, above YouTube's rows. */
+    private val _typeaheadSeries = MutableStateFlow<List<SearchResult>>(emptyList())
+    val typeaheadResults: StateFlow<List<SearchResult>> =
+        combine(_typeaheadSeries, _typeaheadResults) { series, media -> series + media }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Where the Search tab looks — see [setSearchSource]. */
     private val _searchSource = MutableStateFlow(SearchSource.YOUTUBE)
@@ -2611,6 +2616,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         startSearchPipeline()
         startSuggestPipeline()
+        startTypeaheadSeriesPipeline()
         startTypeaheadMediaPipeline()
         // BitChord Audio: YouTube Music's home page once the music is playing (4 s at most),
         // not in the same seconds as everything the song needs to start.
@@ -3306,7 +3312,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** Recent searches, kept on device as rich entity records. */
-    val searchHistory: StateFlow<List<SearchHistoryEntity>> = SearchHistory.recent
+    // BitChord Audio: a series opened before is listed with the title and icon it has now.
+    val searchHistory: StateFlow<List<SearchHistoryEntity>> =
+        combine(SearchHistory.recent, com.music.bitchord.data.catalog.SeriesDisplay.version) { recent, _ ->
+            recent.map { e ->
+                if (!com.music.bitchord.data.catalog.SeriesCatalog.isPage(e.id) || "#album/" in e.id) return@map e
+                val entry = com.music.bitchord.data.catalog.SeriesCatalog.entryOf(e.id) ?: return@map e
+                e.copy(title = entry.title, artworkUrl = entry.icon ?: entry.image ?: e.artworkUrl)
+            }
+        }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.Eagerly, SearchHistory.recent.value)
 
     /**
      * Records a full entity payload in the history — used when the user taps
@@ -3396,6 +3410,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchSubmitted = true
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
+        _typeaheadSeries.value = emptyList()
         // Signed in, like any search the user commits to: an anonymous search
         // ranks by what is popular, not by what this account listens to. A
         // term picked here is a whole query, the same one YouTube Music's own
@@ -3413,6 +3428,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             searchSubmitted = false
             _suggestions.value = emptyList()
             _typeaheadResults.value = emptyList()
+            _typeaheadSeries.value = emptyList()
             _results.value = null
             addonSearchJob?.cancel()
             _addonResults.value = null
@@ -3443,6 +3459,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         searchSubmitted = true
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
+        _typeaheadSeries.value = emptyList()
         if (_searchSource.value == SearchSource.ADDONS) {
             runAddonSearch(q)
             return
@@ -3498,6 +3515,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _searchSource.value = source
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
+        _typeaheadSeries.value = emptyList()
         _searchScrollReset.value += 1
         when (source) {
             SearchSource.LIBRARY -> loadLibrarySongs()
@@ -3669,16 +3687,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 val series = if (request.filter == SearchFilter.ALL || request.filter == SearchFilter.ARTISTS) {
                     kotlinx.coroutines.withTimeoutOrNull(2_500) { seriesAsync.await() }.orEmpty()
                 } else emptyList()
-                val seriesRows = series.map { e ->
-                    SearchResult.Browse(
-                        com.music.bitchord.data.model.BrowseItem(
-                            e.browseId, e.title,
-                            // BitChord Audio: the native name, years and seasons, as an artist's row has its own line.
-                            listOfNotNull(seriesLabel("kind:${e.kind}"), e.detail ?: text(R.string.series_in_library)).joinToString(" · "),
-                            e.image, BrowseType.ARTIST,
-                        ),
-                    )
-                }
+                val seriesRows = series.map(::seriesRow)
                 fun ownRows(yt: List<SearchResult>): List<SearchResult> {
                     if (own == null) return seriesRows
                     // BitChord Audio: "All" is SearchFilter.ALL, not null — your music was left out of it.
@@ -3815,6 +3824,45 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _typeaheadResults.value = result?.rows.orEmpty().take(TYPEAHEAD_MAX_RESULTS)
             }
     }
+
+    /**
+     * BitChord Audio: the library's series, listed while their name is typed. What the phone
+     * keeps answers at once, without waiting for YouTube (or without a connection); then again
+     * if pCloud had a newer index, title or icon.
+     */
+    @OptIn(FlowPreview::class)
+    private fun startTypeaheadSeriesPipeline() = viewModelScope.launch {
+        var warmUp: Job? = null
+        suggestRequests
+            .debounce(TYPEAHEAD_SERIES_DEBOUNCE_MS)
+            .collectLatest { input ->
+                suspend fun show() {
+                    val rows = com.music.bitchord.data.catalog.SeriesCatalog.searchTyped(input).map(::seriesRow)
+                    if (_query.value != input || searchSubmitted) return
+                    _typeaheadSeries.value = rows
+                    // The dropdown is up while there are suggestions; the text as typed is the first of them.
+                    if (rows.isNotEmpty() && _suggestions.value.isEmpty()) _suggestions.value = listOf(input)
+                }
+                show()
+                // On its own, so that the next letter doesn't cut it short.
+                val warming = warmUp?.takeIf { it.isActive }
+                    ?: viewModelScope.launch(Dispatchers.IO) { com.music.bitchord.data.catalog.SeriesCatalog.warmUp() }
+                        .also { warmUp = it }
+                warming.join()
+                show()
+            }
+    }
+
+    /** BitChord Audio: a series, game or artist of the catalog as a search row, with its round icon (or its cover). */
+    private fun seriesRow(e: com.music.bitchord.data.catalog.SeriesCatalog.Entry): SearchResult.Browse =
+        SearchResult.Browse(
+            com.music.bitchord.data.model.BrowseItem(
+                e.browseId, e.title,
+                // The native name, years and seasons, as an artist's row has its own line.
+                listOfNotNull(seriesLabel("kind:${e.kind}"), e.detail ?: text(R.string.series_in_library)).joinToString(" · "),
+                e.icon ?: e.image, BrowseType.ARTIST, e.names,
+            ),
+        )
 
     /** Caches and publishes the initial result page without waiting for later pages. */
     private fun published(
@@ -3971,6 +4019,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
          * needs a few results to fill the dropdown.
          */
         const val TYPEAHEAD_MEDIA_DEBOUNCE_MS = 350L
+
+        /** BitChord Audio: the series are read from the phone, so they hardly wait. */
+        const val TYPEAHEAD_SERIES_DEBOUNCE_MS = 60L
 
         /**
          * Maximum number of live media results shown in the typeahead dropdown.
@@ -4453,11 +4504,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             openSeriesAlbum(browseId, title, subtitle, thumbnailUrl)
             return
         }
+        // The header waits with the cover: a search row's picture may be the small round icon.
+        val entry = com.music.bitchord.data.catalog.SeriesCatalog.entryOf(browseId)
         _detailStack.value += DetailPage(
             browseId = browseId,
-            title = title,
+            title = entry?.title ?: title,
             subtitle = subtitle,
-            thumbnailUrl = thumbnailUrl,
+            thumbnailUrl = entry?.image ?: thumbnailUrl,
             songs = UiState.Loading,
             type = BrowseType.ARTIST,
         )

@@ -140,7 +140,7 @@ object SeriesV3 {
 
     private fun parsePage(kind: String, id: String, o: JSONObject): Page {
         val names = o.optJSONObject("names")
-        val title = names?.optString("canonical")?.takeIf { it.isNotBlank() }?.let(::shortTitle)
+        val title = SeriesDisplay.titleOf(id) ?: names?.optString("canonical")?.takeIf { it.isNotBlank() }?.let(::shortTitle)
             ?: names?.optString("en")?.takeIf { it.isNotBlank() } ?: id
         val other = listOfNotNull(
             names?.optString("jp"),

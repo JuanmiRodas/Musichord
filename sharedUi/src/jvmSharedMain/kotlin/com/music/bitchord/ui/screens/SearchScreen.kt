@@ -336,7 +336,7 @@ fun SearchScreen(
                     val topResult = results.data.filterIsInstance<SearchResult.TopTrack>().firstOrNull()
                     // BitChord Audio: a series of your catalog whose name is what was typed is the top result.
                     val topSeries = if (filter == SearchFilter.ALL) results.data.firstNotNullOfOrNull { row ->
-                        (row as? SearchResult.Browse)?.item?.takeIf { isSeriesItem(it) && seriesNameMatches(it.title, query) }
+                        (row as? SearchResult.Browse)?.item?.takeIf { isSeriesItem(it) && (listOf(it.title) + it.otherNames).any { name -> seriesNameMatches(name, query) } }
                     } else null
                     if (topSeries != null) {
                         item(key = "search:top-series:${topSeries.browseId}") {
@@ -984,14 +984,17 @@ private fun RecentSearchEntityRow(
                 .padding(start = PAGE_GUTTER, end = 8.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            // BitChord Audio: a series is round here too, as in the results.
+            val shape = if (isSeriesPage(entity.id)) CircleShape else RoundedCornerShape(8.dp)
             Box(Modifier.size(52.dp)) {
                 AsyncImage(
                     model = entity.artworkUrl,
                     contentDescription = null,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(52.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .thumbnailBorder(RoundedCornerShape(8.dp))
+                        .clip(shape)
+                        .thumbnailBorder(shape)
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 )
                 if (isCurrent && isPlaying) {
@@ -1050,6 +1053,8 @@ private fun BrowseRow(item: BrowseItem, onClick: () -> Unit, onLongPress: (() ->
         AsyncImage(
             model = item.thumbnailUrl.artworkAt(ROW_ART_PX),
             contentDescription = null,
+            // BitChord Audio: a cover that isn't square fills the circle too.
+            contentScale = ContentScale.Crop,
             modifier = Modifier
                 .size(52.dp)
                 .clip(
@@ -1087,7 +1092,10 @@ private const val BLOCKED_ROW_ALPHA = 0.38f
 
 
 /** BitChord Audio: a series or game page of the catalog ("series:anime/pokemon"). */
-private fun isSeriesItem(item: BrowseItem) = item.browseId.startsWith("series:")
+private fun isSeriesItem(item: BrowseItem) = isSeriesPage(item.browseId)
+
+/** BitChord Audio: a series page's id, not that of one of its albums ("series:anime/pokemon#album/…"). */
+private fun isSeriesPage(id: String) = id.startsWith("series:") && "#album/" !in id
 
 /** BitChord Audio: [title] is what was typed — accents, case and spacing aside — or starts with it. */
 private fun seriesNameMatches(title: String, query: String): Boolean {
@@ -1129,9 +1137,9 @@ private fun TopSeriesCard(item: BrowseItem, onClick: () -> Unit) {
                     model = item.thumbnailUrl?.artworkAt(ROW_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier.size(84.dp).clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                    modifier = Modifier.size(84.dp).clip(CircleShape).background(MaterialTheme.colorScheme.surfaceVariant),
                 )
-                SeriesBadge(Modifier.align(Alignment.BottomEnd).offset(x = 6.dp, y = 6.dp).size(28.dp))
+                SeriesBadge(Modifier.align(Alignment.BottomEnd).size(26.dp))
             }
             Spacer(Modifier.width(16.dp))
             Column(Modifier.weight(1f)) {
