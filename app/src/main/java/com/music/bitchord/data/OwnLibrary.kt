@@ -211,6 +211,7 @@ object OwnLibrary {
      * else the first file's.
      */
     fun albumCover(name: String, tracks: List<Song>): String? {
+        com.music.bitchord.data.covers.ReleaseCovers.folderRef(name, tracks)?.let { com.music.bitchord.data.covers.ReleaseCovers.urlOf(listOf(it)) }?.let { return it }
         tracks.firstOrNull()?.let { com.music.bitchord.data.covers.CoverOverrides.get(it) }?.let { return it }
         // BitChord Audio: the cover the library chose for the album (covers.json), not a file's.
         tracks.firstNotNullOfOrNull { t -> if (isPcloud(t)) com.music.bitchord.data.library.LibraryCovers.coverFor(t.videoId) else null }?.let { return it }

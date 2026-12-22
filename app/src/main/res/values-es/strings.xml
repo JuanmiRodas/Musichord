@@ -660,10 +660,14 @@
     <string name="cover_searching">Buscando portadas…</string>
     <string name="cover_none">No se encontraron portadas</string>
     <string name="cover_album_songs">También para el álbum (%1$d canciones)</string>
-    <string name="cover_album_hint">Desmarca las canciones que deben conservar su propia portada.</string>
+    <string name="cover_album_hint">Marca las canciones que también deben cambiar; las demás conservan la suya.</string>
     <string name="cover_all_of_them">Todas</string>
     <string name="cover_none_of_them">Ninguna</string>
     <string name="cover_save_pcloud">Guardarla también en los archivos de pCloud</string>
+    <string name="cover_release_songs">Usarla también en sus canciones</string>
+    <string name="cover_release_songs_hint">Si no, solo cambia el álbum y las canciones conservan su portada.</string>
+    <string name="cover_release_set">Portada del álbum guardada</string>
+    <string name="cover_release_failed">No se pudo descargar la portada; el álbum no ha cambiado</string>
     <string name="cover_apply">Usar esta portada</string>
     <string name="cover_reset">Original</string>
     <string name="cover_saved_files">Portada guardada en %1$d de %2$d archivos de pCloud</string>
@@ -1652,7 +1656,7 @@
     <string name="edit_info_restore">Volver a los datos originales</string>
     <string name="edit_info_no_files">Guardado. No hay archivos de pCloud ni descargas de estas canciones donde escribirlos.</string>
     <string name="edit_info_saved_files">Guardado, y escrito en %1$d de %2$d archivos</string>
-    <string name="album_change_cover">Cambiar la portada de todas las canciones</string>
+    <string name="album_change_cover">Cambiar la portada</string>
     <string name="album_edit_info">Editar datos del álbum</string>
     <string name="select_songs">Seleccionar canciones</string>
     <string name="selection_cover">Portada</string>

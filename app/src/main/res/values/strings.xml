@@ -923,10 +923,14 @@
     <string name="cover_searching">Looking for covers…</string>
     <string name="cover_none">No covers found</string>
     <string name="cover_album_songs">Also for the album (%1$d songs)</string>
-    <string name="cover_album_hint">Untick the songs that should keep their own cover.</string>
+    <string name="cover_album_hint">Tick the songs that should change too; the others keep their own cover.</string>
     <string name="cover_all_of_them">All</string>
     <string name="cover_none_of_them">None</string>
     <string name="cover_save_pcloud">Also save it into the pCloud files</string>
+    <string name="cover_release_songs">Also use it for its songs</string>
+    <string name="cover_release_songs_hint">Otherwise only the album changes and the songs keep their own cover.</string>
+    <string name="cover_release_set">Album cover saved</string>
+    <string name="cover_release_failed">The cover couldn\'t be downloaded; the album is unchanged</string>
     <string name="cover_apply">Use this cover</string>
     <string name="cover_reset">Original</string>
     <string name="cover_saved_files">Cover saved into %1$d of %2$d pCloud files</string>
@@ -1574,7 +1578,7 @@
     <string name="edit_info_restore">Back to the original details</string>
     <string name="edit_info_no_files">Saved. No pCloud file or download of these songs to write into.</string>
     <string name="edit_info_saved_files">Saved, and written into %1$d of %2$d files</string>
-    <string name="album_change_cover">Change cover of all songs</string>
+    <string name="album_change_cover">Change cover</string>
     <string name="album_edit_info">Edit album details</string>
     <string name="select_songs">Select songs</string>
     <string name="selection_cover">Cover</string>

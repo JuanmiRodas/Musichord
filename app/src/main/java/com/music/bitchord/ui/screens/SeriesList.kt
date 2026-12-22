@@ -2,6 +2,7 @@ package com.music.bitchord.ui.screens
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -19,6 +20,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AssistChip
@@ -30,6 +32,7 @@ import androidx.compose.material3.ScrollableTabRow
 import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,14 +50,18 @@ import com.music.bitchord.data.catalog.Sagas
 import com.music.bitchord.data.catalog.SeriesCatalog
 import com.music.bitchord.data.catalog.SeriesV3
 import com.music.bitchord.data.catalog.SeriesV3.Item
+import com.music.bitchord.data.covers.FoundCovers
+import com.music.bitchord.data.covers.ReleaseCovers
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.UiState
 import com.music.bitchord.data.model.playingRowMatcher
 import com.music.bitchord.data.text.NameText
 import com.music.bitchord.ui.MainViewModel.SeriesView
+import com.music.bitchord.ui.components.CoverPicker
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.SongRow
+import com.music.bitchord.ui.components.rememberReleaseCover
 import com.music.bitchord.ui.theme.ArtworkPalette
 
 /** BitChord Audio: what a catalog v3 series page shows under its header, and what its controls do. */
@@ -94,6 +101,8 @@ private sealed class SRow {
         val cover: String?,
         val ytmBrowseId: String?,
         override val key: String,
+        val type: String? = null,
+        val date: String? = null,
     ) : SRow()
     data class AlbumHead(val release: SeriesV3.Release, val line: String, override val key: String) : SRow()
     data class Song(val track: Item.Track, val number: Int?, override val key: String) : SRow()
@@ -148,7 +157,8 @@ internal fun LazyListScope.seriesItems(
     if (!searching && view.tab == DISCOGRAPHY && page.sections.any { view.content[it.id] == null || view.content[it.id] is UiState.Loading }) {
         item(key = "series-loading-more") { Loading(palette) }
     }
-    val queue = rows.mapNotNull { (it as? SRow.Song)?.track?.song }
+    // A song with no picture of its own shows its release's.
+    val queue = rows.mapNotNull { (it as? SRow.Song)?.track?.let { t -> t.song?.let { s -> inherited(page, t, s) } } }
     val isCurrentRow = playingRowMatcher(queue, currentSong)
     itemsIndexed(rows, key = { _, r -> "series-${view.tab}-${r.key}" }) { _, row ->
         when (row) {
@@ -162,14 +172,22 @@ internal fun LazyListScope.seriesItems(
                     FilterChip(selected = kind !in view.collapsed, onClick = { body.onCollapse(kind) }, label = { Text(label) })
                 }
             }
-            is SRow.Card -> AlbumCard(row, palette, jp = row.id in view.jp) {
-                body.onAlbum(Item.Album(row.id, row.title, row.line, row.cover, null, row.ytmBrowseId))
+            is SRow.Card -> {
+                val r = SeriesV3.Release(row.id, row.title, row.titleJp, row.cover, row.date, row.type)
+                val cover = releaseCover(page, r, row.ytmBrowseId)
+                AlbumCard(row, cover, palette, jp = row.id in view.jp, onPick = { pickCover(page, r, "", row.ytmBrowseId) }) {
+                    body.onAlbum(Item.Album(row.id, row.title, row.line, cover, null, row.ytmBrowseId))
+                }
             }
-            is SRow.AlbumHead -> AlbumHeader(
-                row, palette, jp = row.release.id in view.jp,
-                onName = { body.onJp(row.release.id) },
-                onOpen = { body.onAlbum(Item.Album(row.release.id, row.release.title, row.line, row.release.cover, null)) },
-            )
+            is SRow.AlbumHead -> {
+                val cover = releaseCover(page, row.release, null)
+                AlbumHeader(
+                    row, cover, palette, jp = row.release.id in view.jp,
+                    onName = { body.onJp(row.release.id) },
+                    onPick = { pickCover(page, row.release, row.line.substringBefore(" · "), null) },
+                    onOpen = { body.onAlbum(Item.Album(row.release.id, row.release.title, row.line, cover, null)) },
+                )
+            }
             is SRow.Video -> InfoRow(row.video.thumb, row.video.title, row.video.subtitle, palette, Modifier, wide = true) { body.onVideo(row.video) }
             is SRow.Song -> {
                 val t = row.track
@@ -178,7 +196,7 @@ internal fun LazyListScope.seriesItems(
                 val title = t.slot?.let { "$it · $name" } ?: name
                 val versions = if (t.versions > 0) stringResource(R.string.series_versions, t.versions + 1) else null
                 val subtitle = listOfNotNull(t.subtitle.takeIf { it.isNotBlank() }, versions).joinToString(" · ")
-                val song = t.song
+                val song = t.song?.let { inherited(page, t, it) }
                 if (song == null) {
                     // Neither in the library nor in YouTube Music: listed, dimmed, so the list is whole.
                     InfoRow(if (row.number == null) t.cover else null, title, subtitle, palette, Modifier.graphicsLayer { alpha = 0.42f }, onClick = null)
@@ -350,7 +368,7 @@ private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
                     else if (shown.add(r.id)) {
                         val count = tracks.count { it.release?.id == r.id }
                         val artist = item.subtitle.substringBefore(" · ")
-                        out += SRow.Card(r.id, r.title, r.titleJp, listOfNotNull(artist.takeIf { it.isNotBlank() }, yearOf(r.date) ?: item.year?.toString(), "$count ♪").joinToString(" · "), r.cover, null, "c$i")
+                        out += SRow.Card(r.id, r.title, r.titleJp, listOfNotNull(artist.takeIf { it.isNotBlank() }, yearOf(r.date) ?: item.year?.toString(), "$count ♪").joinToString(" · "), r.cover, null, "c$i", r.type, r.date)
                     }
                 }
                 is Item.Album -> if (shown.add(item.id)) out += card(item, "c$i", item.subtitle)
@@ -414,7 +432,7 @@ private fun headLine(first: Item.Track, r: SeriesV3.Release): String =
     listOfNotNull(first.subtitle.substringBefore(" · ").takeIf { it.isNotBlank() }, yearOf(r.date) ?: first.year?.toString()).joinToString(" · ")
 
 private fun card(a: Item.Album, key: String, line: String) =
-    SRow.Card(a.id, a.title, a.titleJp, line, a.cover, a.ytmBrowseId, key)
+    SRow.Card(a.id, a.title, a.titleJp, line, a.cover, a.ytmBrowseId, key, a.type, a.date)
 
 /** A release of the page and the kind it is listed under (a tab: "openings"; a discography group: "singles"). */
 private class Entry(val album: Item.Album, val kind: String, val date: String?)
@@ -556,12 +574,12 @@ private fun HeadingRow(row: SRow.Heading, palette: ArtworkPalette, onClick: (() 
 
 /** A release as Spotify lists a discography: a large cover, its name and what it is under it. */
 @Composable
-private fun AlbumCard(row: SRow.Card, palette: ArtworkPalette, jp: Boolean, onClick: () -> Unit) {
+private fun AlbumCard(row: SRow.Card, cover: String?, palette: ArtworkPalette, jp: Boolean, onPick: () -> Unit, onClick: () -> Unit) {
     Row(
-        Modifier.fillMaxWidth().clickable(onClick = onClick).padding(horizontal = GUTTER, vertical = 8.dp),
+        Modifier.fillMaxWidth().combinedClickable(onLongClick = onPick, onClick = onClick).padding(horizontal = GUTTER, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Cover(row.cover, 96.dp, palette)
+        Cover(cover, 96.dp, palette, onPick)
         Column(Modifier.padding(start = 16.dp).weight(1f)) {
             Text(
                 if (jp && row.titleJp != null) row.titleJp else row.title,
@@ -580,12 +598,12 @@ private fun AlbumCard(row: SRow.Card, palette: ArtworkPalette, jp: Boolean, onCl
  * it and its songs' names in Japanese script — and its artist and year.
  */
 @Composable
-private fun AlbumHeader(row: SRow.AlbumHead, palette: ArtworkPalette, jp: Boolean, onName: () -> Unit, onOpen: () -> Unit) {
+private fun AlbumHeader(row: SRow.AlbumHead, cover: String?, palette: ArtworkPalette, jp: Boolean, onName: () -> Unit, onPick: () -> Unit, onOpen: () -> Unit) {
     Row(
         Modifier.fillMaxWidth().padding(start = GUTTER, end = GUTTER, top = 16.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.clickable(onClick = onOpen)) { Cover(row.release.cover, 64.dp, palette) }
+        Box(Modifier.combinedClickable(onLongClick = onPick, onClick = onOpen)) { Cover(cover, 64.dp, palette, onPick) }
         Column(
             Modifier
                 .padding(start = 14.dp)
@@ -604,11 +622,37 @@ private fun AlbumHeader(row: SRow.AlbumHead, palette: ArtworkPalette, jp: Boolea
     }
 }
 
+private fun albumPage(page: SeriesV3.Page, r: SeriesV3.Release, ytmBrowseId: String?): String = ytmBrowseId ?: "${page.browseId}#album/${r.id}"
+
+private fun refsOf(page: SeriesV3.Page, r: SeriesV3.Release, ytmBrowseId: String?): List<String> =
+    ReleaseCovers.refs("${page.kind}/${page.id}", r.id, r.title, r.titleJp, r.type, r.date) + listOfNotNull(ytmBrowseId)
+
+/** The cover of a release of the page: picked, the catalogue's, or found for it. */
 @Composable
-private fun Cover(url: String?, size: androidx.compose.ui.unit.Dp, palette: ArtworkPalette) {
+private fun releaseCover(page: SeriesV3.Page, r: SeriesV3.Release, ytmBrowseId: String?): String? {
+    val refs = remember(page, r, ytmBrowseId) { refsOf(page, r, ytmBrowseId) }
+    return rememberReleaseCover(albumPage(page, r, ytmBrowseId), refs, r.cover, emptyList(), ytmBrowseId)
+}
+
+private fun inherited(page: SeriesV3.Page, t: Item.Track, song: Song): Song {
+    val r = t.release ?: return song
+    if (!song.thumbnailUrl.isNullOrBlank()) return song
+    return ReleaseCovers.inherit(song, ReleaseCovers.urlOf(refsOf(page, r, null)) ?: r.cover ?: FoundCovers.known(albumPage(page, r, null)))
+}
+
+private fun pickCover(page: SeriesV3.Page, r: SeriesV3.Release, artist: String, ytmBrowseId: String?) =
+    CoverPicker.openRelease(CoverPicker.Release(albumPage(page, r, ytmBrowseId), r.title, refsOf(page, r, ytmBrowseId)), artist, emptyList())
+
+/** With no [url], a button to pick one. */
+@Composable
+private fun Cover(url: String?, size: androidx.compose.ui.unit.Dp, palette: ArtworkPalette, onPick: () -> Unit) {
     Box(Modifier.size(size).clip(RoundedCornerShape(6.dp)).background(palette.elevated)) {
         if (url != null) {
             AsyncImage(model = url, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        } else {
+            Box(Modifier.matchParentSize().clickable(onClick = onPick), contentAlignment = Alignment.Center) {
+                Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = stringResource(R.string.album_change_cover), tint = palette.onBackgroundVariant)
+            }
         }
     }
 }
