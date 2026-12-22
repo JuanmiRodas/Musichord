@@ -320,7 +320,11 @@ object SeriesV3 {
         var read = 0
         var lastShow: String? = null
         for (file in section.files) {
-            val o = CatalogStore.json(file) ?: continue
+            val o = CatalogStore.json(file)
+            if (o == null) {
+                TrackLog.w(TAG, "series page ${page.id}: $file couldn't be read, so it isn't in ${section.id}")
+                continue
+            }
             read++
             runCatching {
                 // A dub's parts: each item carries its language, chosen with the chips above the list.

@@ -143,7 +143,14 @@ object CatalogStore {
     private suspend fun ensureFresh(path: String) {
         val d = dir ?: return
         val local = File(d, path)
-        listFolder(path.substringBeforeLast('/', ""))
+        val folder = path.substringBeforeLast('/', "")
+        lockOf("$folder/").withLock { listFolder(folder) }
+        // BitChord Audio: one at a time per file. A page asked for twice at once brought each of
+        // its files twice, and the two writes of a new file could leave it with none.
+        lockOf(path).withLock { bring(path, local) }
+    }
+
+    private suspend fun bring(path: String, local: File) {
         val remote = remoteStamps[path]
         val mine = localStamps[path]
         if (local.isFile && (remote == null || remote == mine)) return
@@ -152,6 +159,10 @@ object CatalogStore {
             saveStamps()
         }
     }
+
+    private val locks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
+
+    private fun lockOf(key: String): Mutex = locks.getOrPut(key) { Mutex() }
 
     private suspend fun listFolder(folder: String) {
         val now = System.currentTimeMillis()
@@ -259,11 +270,22 @@ object CatalogStore {
 
     private fun write(path: String, text: String) {
         val d = dir ?: return
-        val f = File(d, path)
+        replace(File(d, path), text)
+    }
+
+    /**
+     * Writes [text] as [f], whole: written beside it under a name of its own, then put in its
+     * place, so nobody finds it missing or half written, not even with two writing it at once.
+     */
+    internal fun replace(f: File, text: String) {
         f.parentFile?.mkdirs()
-        val tmp = File(f.parentFile, f.name + ".tmp")
-        tmp.writeText(text)
-        if (!tmp.renameTo(f)) { f.delete(); tmp.renameTo(f) }
+        val tmp = File.createTempFile("${f.name}.", ".tmp", f.parentFile)
+        try {
+            tmp.writeText(text)
+            if (!tmp.renameTo(f)) tmp.copyTo(f, overwrite = true)
+        } finally {
+            tmp.delete()
+        }
     }
 
     private fun sha1(f: File): String? = runCatching { sha1(f.readBytes()) }.getOrNull()
