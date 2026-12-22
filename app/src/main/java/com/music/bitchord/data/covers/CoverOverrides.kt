@@ -65,6 +65,7 @@ object CoverOverrides {
                 localAt == 0L -> read(remoteText, replace = false)
             }
             initialized = true
+            runCatching { OfflineCovers.forgetPicks(covers.values.toList()) }
             _version.value++
             CloudDocs.register(DOC, doc)
         }
@@ -133,11 +134,17 @@ object CoverOverrides {
     }
 
     fun set(songs: List<Song>, url: String) {
+        // BitChord Audio: a picture kept on the phone for this address may be another one.
+        OfflineCovers.forget(url)
+        val written = songs.mapNotNull(::keyOf).toSet()
+        written.forEach { covers[it] = url }
+        // The old cover for every version of the name goes: it was the one spilling over. Not
+        // when it is one just picked: a song with no album is filed by its name alone, and its
+        // file's copy, which has an album, took the pick away again.
         songs.forEach { s ->
-            keyOf(s)?.let { covers[it] = url }
-            // The old cover for every version of the name goes: it was the one spilling over.
-            if (albumKey(s) != null) PreferredSource.keyOf(s.title, s.artist)?.let { covers.remove(it) }
+            if (albumKey(s) != null) PreferredSource.keyOf(s.title, s.artist)?.takeIf { it !in written }?.let { covers.remove(it) }
         }
+        com.music.bitchord.data.TrackLog.d("BitChord", "cover picked for ${written.joinToString()}: ${url.take(160)}")
         changed()
     }
 
