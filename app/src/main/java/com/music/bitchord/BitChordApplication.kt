@@ -368,6 +368,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             // Coil's own transport never sees Http.client's interceptor, so
             // the header is attached per request instead. See WebDavCoilAuth.
             .components {
+                // BitChord Audio: first of all, while the address is still YouTube's: its black bands off.
+                add(com.music.bitchord.data.ThumbnailBands())
                 // BitChord Audio: a downloaded song's cover from the copy kept on the phone,
                 // so lists show it offline. See OfflineCovers.
                 add(com.music.bitchord.data.covers.OfflineCovers.CoilInterceptor())
