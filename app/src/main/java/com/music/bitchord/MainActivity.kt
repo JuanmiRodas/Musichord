@@ -4188,7 +4188,7 @@ private fun BitChordApp(
                                 pullState = libraryPull,
                                 contentPadding = listPadding,
                                 links = libraryLinks(),
-                                deviceItems = libraryDeviceItems(downloadedReleases) + localPlaylistItems,
+                                deviceItems = libraryDeviceItems(downloadedReleases, viewModel.likedMusicCard.takeIf { signedIn }) + localPlaylistItems,
                                 series = {
                                     com.music.bitchord.ui.screens.LibrarySeriesRow(onLibraryItemClick) {
                                         // From the start each time, not where it was left the last.

@@ -119,9 +119,12 @@ fun libraryLinks(): List<LibraryLink> {
  * costs nothing.
  */
 @Composable
-fun libraryDeviceItems(downloadedReleases: List<SavedCollection>): List<ShelfItem> {
+fun libraryDeviceItems(downloadedReleases: List<SavedCollection>, likedMusic: ShelfItem?): List<ShelfItem> {
     val downloadedPlaylist = stringResource(R.string.downloaded_playlist)
-    return downloadedReleases.map { release ->
+    // BitChord Audio: Liked Music first and once: the whole list, not a second one of its downloads.
+    val releases = if (likedMusic == null) downloadedReleases
+        else downloadedReleases.filterNot { it.id in com.music.bitchord.data.LikedMusicCache.IDS }
+    return listOfNotNull(likedMusic) + releases.map { release ->
         ShelfItem(
             title = release.title,
             // The credit the release was downloaded with, because this is also

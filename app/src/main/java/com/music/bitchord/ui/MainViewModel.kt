@@ -131,35 +131,25 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val signedIn: StateFlow<Boolean> = _signedIn.asStateFlow()
 
     private val _home = MutableStateFlow<UiState<List<HomeShelf>>>(UiState.Loading)
-    private val pinnedLiked by lazy {
-        HomeShelf(
-            title = text(R.string.pinned),
-            items = listOf(
-                ShelfItem(
-                    title = text(R.string.liked_music_pin_title),
-                    subtitle = text(R.string.liked_music_pin_subtitle),
-                    // BitChord Audio: BitChord's list (YouTube's likes and the ones kept here) has
-                    // the app's icon; YouTube's own list ("Me gusta", in the library) its thumbs-up.
-                    thumbnailUrl = bitchordLikesArt(),
-                    videoId = null,
-                    browseId = YtMusicRepository.LIKED_MUSIC,
-                ),
-            ),
+    /**
+     * BitChord Audio: the one card of "Liked Music" as BitChord has it (YouTube's likes and the
+     * ones kept here), with the app's star; it is in the Library, on the shelf of this device.
+     * YouTube's own list ("Me gusta", beside the playlists) has its thumbs-up.
+     */
+    val likedMusicCard: ShelfItem by lazy {
+        ShelfItem(
+            title = text(R.string.liked_music_pin_title),
+            subtitle = text(R.string.liked_music_pin_subtitle),
+            thumbnailUrl = bitchordLikesArt(),
+            videoId = null,
+            browseId = YtMusicRepository.LIKED_MUSIC,
         )
     }
 
-    private fun pinnedLikedShelf(): HomeShelf = pinnedLiked
-
-    /**
-     * Home as drawn. BitChord Audio: while signed in, a "Pinned" shelf holding
-     * Liked Music always comes first, whatever YouTube's feed puts on top. It
-     * is added here, on the way out, so no part of the feed's own loading,
-     * paging or de-duplication ever sees it.
-     */
-    val home: StateFlow<UiState<List<HomeShelf>>> = combine(_home, _signedIn, com.music.bitchord.data.catalog.ListedNames.version) { read, signedIn, _ ->
+    /** Home as drawn. BitChord Audio: without any card of Liked Music, which lives in the Library. */
+    val home: StateFlow<UiState<List<HomeShelf>>> = combine(_home, com.music.bitchord.data.catalog.ListedNames.version) { state, _ ->
         // An upload under its song's names, not its channel's.
-        val state = if (read is UiState.Success) UiState.Success(com.music.bitchord.data.catalog.ListedNames.shelves(read.data)) else read
-        if (signedIn && state is UiState.Success) UiState.Success(listOf(pinnedLikedShelf()) + withoutYouTubeLikedCards(state.data)) else state
+        if (state is UiState.Success) UiState.Success(withoutYouTubeLikedCards(com.music.bitchord.data.catalog.ListedNames.shelves(state.data))) else state
     }.stateIn(viewModelScope, SharingStarted.Eagerly, _home.value)
 
 
@@ -483,6 +473,33 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     !com.music.bitchord.data.library.LikesImport.hides(s)) &&
                 seen.add(s.videoId)
         }
+    }
+
+    /** BitChord Audio: Liked Music as last worked out, and whose: on screen the moment its page opens. */
+    @Volatile private var likedShown: Pair<String?, List<Song>>? = null
+
+    /** [withLocalLikes], away from the screen's thread (thousands of rows, covers looked up), and kept. */
+    private suspend fun likedMusicShown(profile: String?, songs: List<Song>): List<Song> =
+        withContext(Dispatchers.Default) { withLocalLikes(songs) }.also { if (it.isNotEmpty()) likedShown = profile to it }
+
+    @Volatile private var likedDownloadsTold = false
+
+    /** BitChord Audio: downloads of Liked Music that are not in the list, once a run: un-liked since, or unknown to it. */
+    private fun tellLikedDownloads(shown: List<Song>) {
+        if (likedDownloadsTold) return
+        likedDownloadsTold = true
+        val record = Downloads.collections.value.values.firstOrNull { it.id in LikedMusicCache.IDS } ?: return
+        val saved = Downloads.saved.value
+        val ids = shown.mapTo(HashSet()) { it.videoId }
+        val files = ids.mapNotNullTo(HashSet()) { saved[it] }
+        val others = record.videoIds.filter { it in saved && it !in ids && saved[it] !in files }.distinctBy { saved[it] }
+        val (gone, unknown) = others.partition(LikedMusicCache::isUnliked)
+        com.music.bitchord.data.TrackLog.d(
+            "BitChord",
+            "liked music: ${shown.size} songs, ${ids.count { it !in saved }} without a download of their own id; " +
+                "downloaded for it and no longer in it: ${gone.size} un-liked here, ${unknown.size} others" +
+                unknown.take(40).joinToString(prefix = " (", postfix = ")").takeIf { unknown.isNotEmpty() }.orEmpty(),
+        )
     }
 
     private var lyricsShownFor: String? = null
@@ -2518,7 +2535,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         // Liked Music as shown: YouTube's likes plus your local likes (pCloud
                         // files, downloads). Without them a "complete" list lacked every local
                         // like, so those downloads were deleted 30 s after being saved.
-                        val songs = withLocalLikes(youtube)
+                        val profile = _activeProfileId.value
+                        val songs = if (LikedMusicCache.lastProfile == profile) likedMusicShown(profile, youtube) else withLocalLikes(youtube)
                         if (songs.isNotEmpty()) kept.sync(kept.LIKED, songs, complete = true, title = getApplication<Application>().getString(R.string.liked_music_pin_title))
                         for (k in on - kept.LIKED) {
                             val list = com.music.bitchord.data.PlaylistPageCache.load("VL$k") ?: com.music.bitchord.data.PlaylistPageCache.load(k) ?: continue
@@ -3147,12 +3165,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /**
      * BitChord Audio: YouTube Music's own liked list, as the library feed lists it, becomes
-     * "Me gusta" — YouTube's likes only — beside BitChord's "Música que te gusta" on Home.
+     * "Me gusta" — YouTube's likes only — apart from BitChord's "Música que te gusta".
      */
     /**
      * BitChord Audio: Home's own cards for YouTube's Liked Music ("Música que te gusta" in
-     * YouTube's feed) are left out: the pinned card is BitChord's list, and YouTube's own one
-     * lives in the library as "Me gusta". Two cards with the same name read as a third list.
+     * YouTube's feed) are left out: BitChord's list and YouTube's own one ("Me gusta") are both
+     * in the Library. Two cards with the same name read as a third list.
      */
     private fun withoutYouTubeLikedCards(shelves: List<HomeShelf>): List<HomeShelf> =
         if (shelves.none { s -> s.items.any { it.browseId in LikedMusicCache.IDS } }) shelves
@@ -4174,6 +4192,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 it.browseId == browseId && it.songs is UiState.Loading
             } == true
         ) return
+        // BitChord Audio: the downloads of Liked Music are not a second list: only the songs with a
+        // file, un-liked ones too, every file looked for at each opening. It is the one list.
+        if (_signedIn.value && Downloads.recordIdOf(browseId) in LikedMusicCache.IDS) {
+            openDetail(YtMusicRepository.LIKED_MUSIC, likedMusicCard.title, likedMusicCard.subtitle, likedMusicCard.thumbnailUrl, type)
+            return
+        }
         if (browseId.startsWith(SPOTIFY_PAGE_PREFIX)) {
             openSpotifyPage(browseId, title, subtitle, thumbnailUrl)
             return
@@ -4191,12 +4215,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             return
         }
         val resolved = browseTypeOf(browseId, type)
+        val likedNow = likedShown?.takeIf { browseId in LikedMusicCache.IDS && _signedIn.value && it.first == _activeProfileId.value }?.second
         _detailStack.value += DetailPage(
             browseId = browseId,
             title = title,
             subtitle = subtitle,
             thumbnailUrl = thumbnailUrl,
-            songs = UiState.Loading,
+            songs = likedNow?.let { UiState.Success(it) } ?: UiState.Loading,
             type = resolved,
         )
         viewModelScope.launch {
@@ -4252,14 +4277,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // only its first page is fetched below — see [LikedMusicCache].
             val likedProfile = _activeProfileId.value
             val likedSaved = if (browseId in LikedMusicCache.IDS && onDevice.isEmpty()) {
-                LikedMusicCache.load(likedProfile)
+                withContext(Dispatchers.IO) { LikedMusicCache.load(likedProfile) }
             } else {
                 null
             }
             if (likedSaved != null) {
+                val shown = likedMusicShown(likedProfile, likedSaved.songs)
                 _detailStack.value = _detailStack.value.map {
-                    if (it.browseId == browseId && it.songs is UiState.Loading) it.copy(songs = UiState.Success(withLocalLikes(likedSaved.songs))) else it
+                    if (it.browseId == browseId && (it.songs as? UiState.Success)?.data != shown) it.copy(songs = UiState.Success(shown)) else it
                 }
+                launch(Dispatchers.Default) { tellLikedDownloads(shown) }
             }
             // BitChord Audio: any other playlist or album as last seen goes up at
             // once (and is what shows offline); the listing below replaces it.
@@ -4428,8 +4455,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // them — added after the merge, which would otherwise drop them.
                 val shown = (pageState as? UiState.Success)?.data ?: state.data
                 // Each where it was liked (not all on top), with your file's cover.
-                val local = com.music.bitchord.data.LocalLikes
-                pageState = UiState.Success(withLocalLikes(shown))
+                pageState = UiState.Success(likedMusicShown(likedProfile, shown))
+            } else if (browseId in LikedMusicCache.IDS && likedSaved == null) {
+                // Never read on this phone and no answer now: what is downloaded of it.
+                downloadedCopyOf(browseId).takeIf { it.isNotEmpty() }?.let { pageState = UiState.Success(it) }
             }
             // BitChord Audio: a YouTube Music album with songs of it you have (pCloud, uploads,
             // liked copies) that YouTube Music doesn't list here — not in your region, Premium
@@ -5598,7 +5627,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 is UiState.Success -> Result.success(local.data)
                 is UiState.Error -> Result.failure(IllegalStateException(local.message))
                 UiState.Loading -> Result.failure(IllegalStateException(text(R.string.no_tracks_here)))
-                null -> YtMusicRepository.allSongs(browseId)
+                // BitChord Audio: Liked Music is the list its page shows, not YouTube's read again.
+                null -> (if (browseId in LikedMusicCache.IDS) {
+                    val profile = _activeProfileId.value
+                    withContext(Dispatchers.IO) { LikedMusicCache.load(profile) }?.let { Result.success(likedMusicShown(profile, it.songs)) }
+                } else null) ?: YtMusicRepository.allSongs(browseId)
             }
             onResult(result.map { it.withArtwork(artworkFallback) })
         }
