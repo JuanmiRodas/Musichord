@@ -3,7 +3,14 @@ package com.music.bitchord.playback.smart
 import android.content.Context
 import android.media.MediaDataSource
 import android.net.Uri
+import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.innertube.InnerTubeXResolver
+import com.music.bitchord.data.remote.RemoteTagStore
+import com.music.bitchord.data.webdav.WebDavConfig
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import okhttp3.Request
 import org.json.JSONObject
 import java.io.File
 import java.io.RandomAccessFile
@@ -39,6 +46,10 @@ object AudioCheck {
     enum class Verdict { SAME, DIFFERENT, UNKNOWN }
 
     private val verdicts = ConcurrentHashMap<String, Verdict>()
+    /** The size of your file when it was heard: another size is another file. */
+    private val heardSize = ConcurrentHashMap<String, Long>()
+    /** The songs with a copy heard to be another recording. */
+    private val doubted = ConcurrentHashMap.newKeySet<String>()
     @Volatile private var store: File? = null
 
     private fun key(songId: String, copy: String) = "$songId|$copy"
@@ -46,16 +57,19 @@ object AudioCheck {
     fun verdict(songId: String, copy: String): Verdict? = verdicts[key(songId, copy)]
 
     /**
-     * BitChord Audio: the download at [uri] was heard to be another recording than the song
-     * it is filed under (a live take, the video's own cut, another song by its name).
+     * BitChord Audio: a copy of the song [songId] — its download or your file — was once heard to
+     * be another recording. The verdict was given to an address, and files move and are corrected:
+     * it is a reason to hear today's copy again ([LibraryQuality]), never the answer itself.
      */
-    fun otherRecording(uri: String): Boolean {
-        val tail = "|download:$uri"
-        return verdicts.entries.any { (k, v) -> v == Verdict.DIFFERENT && k.endsWith(tail) }
-    }
+    fun doubted(songId: String) = songId in doubted
 
-    /** Heard to be another recording: never linked again. */
-    fun rejected(songId: String, copy: String) = verdict(songId, copy) == Verdict.DIFFERENT
+    /** Heard to be another recording: never linked again, as long as it is the file that was heard. */
+    fun rejected(songId: String, copy: String): Boolean {
+        if (verdict(songId, copy) != Verdict.DIFFERENT) return false
+        val was = heardSize[key(songId, copy)] ?: return true
+        val now = WebDavConfig.fileUrlOf(copy)?.let { runCatching { RemoteTagStore.sizeOf(it) }.getOrNull() } ?: return true
+        return was == now
+    }
 
     fun init(context: Context) {
         store = File(context.filesDir, FILE)
@@ -71,7 +85,11 @@ object AudioCheck {
         runCatching {
             val o = JSONObject(text)
             o.keys().forEach { k ->
-                verdicts[k] = runCatching { Verdict.valueOf(o.getString(k).substringBefore(':')) }.getOrNull() ?: return@forEach
+                val v = o.getString(k).split(':')
+                val verdict = runCatching { Verdict.valueOf(v[0]) }.getOrNull() ?: return@forEach
+                verdicts[k] = verdict
+                v.getOrNull(2)?.toLongOrNull()?.let { heardSize[k] = it }
+                if (verdict == Verdict.DIFFERENT) doubted += k.substringBefore('|')
             }
         }
     }
@@ -122,6 +140,35 @@ object AudioCheck {
         val a = LocalAudioSource.open(context.contentResolver, download)?.let { print(it) } ?: return null
         val b = print(FileSource(file)) ?: return null
         return bestBer(a, b)
+    }
+
+    /** How different two files sound: see the other [berBetween]. */
+    internal fun berBetween(one: File, other: File): Double? {
+        val a = print(FileSource(one)) ?: return null
+        val b = print(FileSource(other)) ?: return null
+        return bestBer(a, b)
+    }
+
+    /** BitChord Audio: the opening of YouTube Music's own [songId] (its first ~2 minutes) in [to]. */
+    internal suspend fun fetchYouTube(songId: String, to: File): Boolean {
+        val got = InnerTubeXResolver.extract(songId, 64) ?: return false
+        return withContext(Dispatchers.IO) {
+            val chunk = 1L shl 20
+            var at = 0L
+            to.outputStream().use { out ->
+                while (at < 2 * chunk) {
+                    val req = Request.Builder().url(got.url)
+                        .apply { got.headers.forEach { (k, v) -> header(k, v) } }
+                        .header("Range", "bytes=$at-${at + chunk - 1}")
+                        .build()
+                    val bytes = Http.client.newCall(req).execute().use { r -> if (r.code in 200..299) r.body?.bytes() else null } ?: break
+                    out.write(bytes)
+                    at += bytes.size
+                    if (bytes.size < chunk) break
+                }
+            }
+            at > 0
+        }
     }
 
     const val SAME_BELOW = 0.33

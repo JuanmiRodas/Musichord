@@ -117,6 +117,8 @@ object DownloadUpgrader {
         if (!AppSettings.upgradeDownloads.value || AppSettings.meteredConnection.value != false) return
         if (!LocalLikes.isYouTubeId(videoId)) return
         val (uri, format) = Downloads.savedEntry(videoId) ?: return
+        // BitChord Audio: a good file of the wrong song is put right once this play is over.
+        com.music.bitchord.data.webdav.LibraryQuality.correctAfterPlaying(context, videoId)
         // BitChord Audio: already good enough — no library copy, no better copy looked for.
         if ((savedKbps(format) ?: 0) >= GOOD_ENOUGH_KBPS) return
         // BitChord Audio: a download not made from the song's file in the Mac's library (an old

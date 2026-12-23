@@ -7,6 +7,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.download.Downloads
+import com.music.bitchord.playback.smart.AudioCheck
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -74,6 +75,7 @@ object LibraryQuality {
             while (true) {
                 com.music.bitchord.data.NightShift.work("downloads from your library") {
                 if (AppSettings.meteredConnection.value == false && WebDavRepository.isConfigured()) {
+                    runCatching { correctNight() }.onFailure { TrackLog.w(TAG, "library quality: corrections: ${it.message}") }
                     runCatching { upgradeNight() }.onFailure { TrackLog.w(TAG, "library quality: ${it.message}") }
                     runCatching { writeTodo() }.onFailure { TrackLog.w(TAG, "library quality: to-do not written: ${it.message}") }
                 }
@@ -82,6 +84,100 @@ object LibraryQuality {
             }
         }
     }
+
+    /** The downloads of songs once heard with another recording's sound, heard again ([correct]). */
+    private suspend fun correctNight() {
+        val ctx = app ?: return
+        var n = 0
+        for (s in Downloads.savedMetadataSongs()) {
+            if (!AudioCheck.doubted(s.videoId)) continue
+            if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) break
+            if (runCatching { correct(ctx, s) }.getOrDefault(false)) n++
+        }
+        if (n > 0) TrackLog.d(TAG, "library quality: $n downloads that were another recording put right")
+    }
+
+    private val correcting = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** A doubted download is playing: put right as soon as another song is on, not at night. */
+    fun correctAfterPlaying(context: Context, videoId: String) {
+        if (!AudioCheck.doubted(videoId) || !correcting.add(videoId)) return
+        scope.launch {
+            try {
+                val s = Downloads.savedMetadataSongs().firstOrNull { it.videoId == videoId } ?: return@launch
+                correct(context.applicationContext, s)
+            } catch (e: Exception) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                TrackLog.w(TAG, "download check: '$videoId' failed: ${e.message}")
+            } finally {
+                correcting -= videoId
+            }
+        }
+    }
+
+    /**
+     * BitChord Audio: a download can be another song altogether — made from a library file with
+     * the wrong sound under the right name. Its quality is already the best, so nothing ever
+     * looked at it again, not even once the library's file was corrected. Here the library's
+     * file of today takes its place when the ear says all of it: the download does not sound
+     * like the library's file, and the library's file does sound like the song on YouTube Music.
+     * Once per version of the library's file.
+     */
+    private suspend fun correct(ctx: Context, s: Song): Boolean {
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val (current, _) = Downloads.savedEntry(s.videoId) ?: return false
+        val id = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s) ?: return false
+        val url = WebDavConfig.fileUrlOf(id) ?: return false
+        val user = AppSettings.webdavUsername.value
+        val pass = AppSettings.webdavPassword.value
+        val name = java.net.URLDecoder.decode(url.substringAfterLast('/').replace("+", "%2B"), "UTF-8")
+        val listed = WebDavClient.listFiles(url.substringBeforeLast('/') + "/", user, pass).getOrNull()
+            ?.firstOrNull { nfc(it.displayName) == nfc(name) } ?: return false
+        val done = "heard:" + s.videoId
+        val version = "$current|${listed.size}|${listed.modified}"
+        if (prefs.getString(done, null) == version) return false
+        val work = java.io.File(ctx.cacheDir, "library-correct/${s.videoId}").apply { mkdirs() }
+        try {
+            val head = java.io.File(work, "head.audio")
+            head.writeBytes(WebDavClient.readHead(url, user, pass, HEAD_BYTES).getOrNull() ?: return false)
+            val apart = AudioCheck.berBetween(ctx, android.net.Uri.parse(current), head) ?: return false
+            if (apart <= AudioCheck.OTHER_ABOVE) {
+                // The download is the library's file, right or wrong: nothing better to put there.
+                prefs.edit().putString(done, version).apply()
+                return false
+            }
+            if (com.music.bitchord.data.YouTubeLimit.active()) return false
+            val youTube = java.io.File(work, "yt.audio")
+            if (!AudioCheck.fetchYouTube(s.videoId, youTube)) return false
+            val toSong = AudioCheck.berBetween(head, youTube) ?: return false
+            if (toSong >= AudioCheck.SAME_BELOW) {
+                prefs.edit().putString(done, version).apply()
+                TrackLog.d(TAG, "download check: '${s.title}' — the library's file isn't the song either (bit error ${"%.2f".format(toSong)}); kept")
+                return false
+            }
+            val whole = java.io.File(work, name.replace(Regex("""[\\/:*?"<>|]"""), " "))
+            val got = WebDavClient.download(url, user, pass, whole).getOrNull() ?: return false
+            if (got != listed.size) return false
+            val kbps = bitrateOf(whole)
+            val ext = whole.extension.lowercase()
+            val format = if (ext in GOOD_EXT && ext != "mp3") "${ext.uppercase()} · lossless (your library)" else "${ext.uppercase()} · ${kbps ?: "?"} kbps (your library)"
+            // Never under the music.
+            while (com.music.bitchord.download.DownloadUpgrader.playing == s.videoId) delay(5_000)
+            if (Downloads.savedEntry(s.videoId)?.first != current) return false
+            if (!Downloads.replaceWith(ctx, s.videoId, whole, format)) return false
+            com.music.bitchord.download.DownloadUpgrader.refreshQueued?.let { refresh ->
+                kotlinx.coroutines.withContext(Dispatchers.Main) { runCatching { refresh(s.videoId) } }
+            }
+            TrackLog.d(TAG, "download put right: '${s.title}' was another recording (bit error ${"%.2f".format(apart)}); now the library's $name (${"%.2f".format(toSong)} from YouTube Music's)")
+            return true
+        } finally {
+            work.deleteRecursively()
+        }
+    }
+
+    /** ~75 s and more of a 320 kbps file, with its cover. */
+    private const val HEAD_BYTES = 6 shl 20
+    private fun nfc(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
 
     /**
      * Downloads replaced by the library's better file of the same recording, safely:
