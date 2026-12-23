@@ -28,7 +28,7 @@ import java.text.Normalizer
  * BitChord Audio: the album covers the Mac chose for the library (`Biblioteca/.bitchord-library/
  * covers/covers.json`, macLibrary/COVERS_SPEC.md) — the release's own cover, for its page and
  * its card. A song shows the picture inside its file, the release it first came out on; its
- * folder's cover only when it has none ([ownFirst]).
+ * folder's cover only when it has none ([ownFirst]), or first of all for a concert's ([coverOfLive]).
  *
  * Only what the phone needs is kept: each release's folder → its cover image
  * (`covers/img/<hash>.jpg`), a few hundred KB. The 6 MB file is read entry by entry when pCloud
@@ -196,6 +196,15 @@ object LibraryCovers {
         } ?: return null
         return base + SeriesCatalog.encodePath(DIR + cover)
     }
+
+    /** Whether [folder] is a concert's of its own ("Yuki Kajiura/Lives/…"). */
+    internal fun isLive(folder: String): Boolean = "/Lives/" in "/$folder"
+
+    /**
+     * The library's cover of the concert the song [id] is from: a live take came out nowhere
+     * before, so its picture is its concert's, not whatever its file carries. Null otherwise.
+     */
+    fun coverOfLive(id: String?): String? = if (folderOf(id)?.let(::isLive) == true) coverFor(id) else null
 
     /** The folder of the library the file [id] is in ("Garnet Crow/Singles/2000 - flying"). */
     fun folderOf(id: String?): String? {
