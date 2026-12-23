@@ -1401,6 +1401,7 @@
 
     <string name="shelf_trending">Trending</string>
 
+    <string name="home_favorites_and_recents">Favorites and recents</string>
     <string name="shelf_recents">Recents</string>
 
     <string name="subscriptions">Subscriptions</string>

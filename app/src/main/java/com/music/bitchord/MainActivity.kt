@@ -883,6 +883,7 @@ private fun BitChordApp(
         dark = !darkTheme && !showNowPlaying && route != AppRoute.Replay && replayStory == null && !onboardingVisible,
     )
 
+    val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
     val homeState by viewModel.home.collectAsStateWithLifecycle()
     val hideRecents by AppSettings.hideRecents.collectAsStateWithLifecycle()
     val hideHomeVideos by AppSettings.hideHomeVideos.collectAsStateWithLifecycle()
@@ -893,19 +894,27 @@ private fun BitChordApp(
     val homeOrder by com.music.bitchord.data.HomeSections.order.collectAsStateWithLifecycle()
     val homeHidden by com.music.bitchord.data.HomeSections.hidden.collectAsStateWithLifecycle()
     val homeMixCard by com.music.bitchord.data.HomeSections.mixCard.collectAsStateWithLifecycle()
-    val visibleHomeState = remember(homeState, hideHomeVideos, hideRecents, homeOrder, homeHidden) {
+    val homeRecentlyPlayedLoading by viewModel.homeRecentlyPlayedLoading.collectAsStateWithLifecycle()
+    val favoritesTitle = stringResource(R.string.home_favorites_and_recents)
+    val visibleHomeState = remember(homeState, hideHomeVideos, hideRecents, homeOrder, homeHidden, signedIn, homeRecentlyPlayedLoading, favoritesTitle) {
         val loaded = homeState as? UiState.Success
         if (loaded != null) {
             var shelves = loaded.data
             if (hideRecents) shelves = shelves.filterNot { it.title == YtMusicRepository.RECENT_TITLE }
             if (hideHomeVideos) shelves = shelves.withoutVideos()
-            UiState.Success(com.music.bitchord.data.HomeSections.apply(shelves))
+            // BitChord Audio: Liked Music always leads the recent plays; while those are still
+            // being read, their placeholder has the row's place.
+            val waiting = homeRecentlyPlayedLoading && !hideRecents && loaded.data.none { it.title == YtMusicRepository.RECENT_TITLE }
+            val chosen = com.music.bitchord.data.HomeSections.apply(shelves)
+            UiState.Success(
+                if (!signedIn || waiting) chosen
+                else com.music.bitchord.data.HomeSections.withFavorites(chosen, viewModel.likedMusicCard, favoritesTitle),
+            )
         } else {
             homeState
         }
     }
     val homeLoadingMore by viewModel.homeLoadingMore.collectAsStateWithLifecycle()
-    val homeRecentlyPlayedLoading by viewModel.homeRecentlyPlayedLoading.collectAsStateWithLifecycle()
     val topPicks by viewModel.topPicks.collectAsStateWithLifecycle()
     val topPicksLoading by viewModel.topPicksLoading.collectAsStateWithLifecycle()
 
@@ -965,7 +974,6 @@ private fun BitChordApp(
         metered = AppSettings.meteredConnection.collectAsStateWithLifecycle().value,
         override = AppSettings.streamCeilingOverride.collectAsStateWithLifecycle().value,
     )
-    val signedIn by viewModel.signedIn.collectAsStateWithLifecycle()
     val incomingJamInvite by JamInviteLink.pending.collectAsStateWithLifecycle()
     var activeJamInviteCode by rememberSaveable { mutableStateOf<String?>(null) }
     var activeJamInviteServer by rememberSaveable { mutableStateOf<String?>(null) }

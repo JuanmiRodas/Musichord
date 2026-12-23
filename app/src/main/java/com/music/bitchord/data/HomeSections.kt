@@ -2,7 +2,10 @@ package com.music.bitchord.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.music.bitchord.R
 import com.music.bitchord.data.model.HomeShelf
+import com.music.bitchord.data.model.ShelfItem
+import com.music.bitchord.data.model.ShelfLayout
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -37,10 +40,12 @@ object HomeSections {
         if (prefs != null) return
         val p = context.getSharedPreferences("bitchord_home_sections", Context.MODE_PRIVATE)
         prefs = p
-        _order.value = p.getString("order", "").orEmpty().split(SEP).filter { it.isNotBlank() }
+        // The "Pinned" shelf is gone: its card leads the recent plays ([withFavorites]).
+        val pinned = context.getString(R.string.pinned)
+        _order.value = p.getString("order", "").orEmpty().split(SEP).filter { it.isNotBlank() && it != pinned }
         _hidden.value = p.getString("hidden", "").orEmpty().split(SEP).filter { it.isNotBlank() }.toSet()
         _mixCard.value = p.getBoolean("mix_card", true)
-        _seen.value = p.getString("seen", "").orEmpty().split(SEP).filter { it.isNotBlank() }
+        _seen.value = p.getString("seen", "").orEmpty().split(SEP).filter { it.isNotBlank() && it != pinned }
     }
 
     /** [shelves] hidden and ordered as chosen; also remembers their titles. */
@@ -58,6 +63,17 @@ object HomeSections {
         return visible.withIndex()
             .sortedWith(compareBy({ rank[it.value.title] ?: Int.MAX_VALUE }, { it.index }))
             .map { it.value }
+    }
+
+    /**
+     * [shelves], as [apply] left them, with [favorite] always the first of the recent plays, in a
+     * row called [title]. With no recent plays (none yet, or hidden) the row is there with it alone.
+     */
+    fun withFavorites(shelves: List<HomeShelf>, favorite: ShelfItem, title: String): List<HomeShelf> {
+        fun row(recent: List<ShelfItem>) = HomeShelf(title = title, items = listOf(favorite) + recent, layout = ShelfLayout.LIST)
+        val at = shelves.indexOfFirst { it.title == YtMusicRepository.RECENT_TITLE }
+        if (at < 0) return listOf(row(emptyList())) + shelves
+        return shelves.mapIndexed { i, shelf -> if (i == at) row(shelf.items) else shelf }
     }
 
     /** The settings list: ordered titles first, then the rest seen. */

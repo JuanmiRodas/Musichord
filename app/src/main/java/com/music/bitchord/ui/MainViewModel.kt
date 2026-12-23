@@ -133,7 +133,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _home = MutableStateFlow<UiState<List<HomeShelf>>>(UiState.Loading)
     /**
      * BitChord Audio: the one card of "Liked Music" as BitChord has it (YouTube's likes and the
-     * ones kept here), with the app's star; it is in the Library, on the shelf of this device.
+     * ones kept here), with the app's star: first of Home's recent plays, and in the Library on the
+     * shelf of this device. Both open the same list.
      * YouTube's own list ("Me gusta", beside the playlists) has its thumbs-up.
      */
     val likedMusicCard: ShelfItem by lazy {
@@ -146,7 +147,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** Home as drawn. BitChord Audio: without any card of Liked Music, which lives in the Library. */
+    /** Home as drawn. BitChord Audio: without YouTube's cards of Liked Music; BitChord's is put in by [com.music.bitchord.data.HomeSections.withFavorites]. */
     val home: StateFlow<UiState<List<HomeShelf>>> = combine(_home, com.music.bitchord.data.catalog.ListedNames.version) { state, _ ->
         // An upload under its song's names, not its channel's.
         if (state is UiState.Success) UiState.Success(withoutYouTubeLikedCards(com.music.bitchord.data.catalog.ListedNames.shelves(state.data))) else state
@@ -3169,8 +3170,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      */
     /**
      * BitChord Audio: Home's own cards for YouTube's Liked Music ("Música que te gusta" in
-     * YouTube's feed) are left out: BitChord's list and YouTube's own one ("Me gusta") are both
-     * in the Library. Two cards with the same name read as a third list.
+     * YouTube's feed) are left out: BitChord's list leads the recent plays, and YouTube's own
+     * one ("Me gusta") is in the Library. Two cards with the same name read as a third list.
      */
     private fun withoutYouTubeLikedCards(shelves: List<HomeShelf>): List<HomeShelf> =
         if (shelves.none { s -> s.items.any { it.browseId in LikedMusicCache.IDS } }) shelves
