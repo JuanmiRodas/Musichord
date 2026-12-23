@@ -3624,7 +3624,7 @@ private fun BitChordApp(
                                     onDelete = if (isDownloads) {
                                         { selected ->
                                             scope.launch {
-                                                selected.forEach { song -> Downloads.delete(context, song.videoId) }
+                                                Downloads.deleteAll(context, selected.map { it.videoId })
                                             }
                                         }
                                     } else {

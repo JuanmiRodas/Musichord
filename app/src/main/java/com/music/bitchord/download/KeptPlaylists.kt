@@ -178,7 +178,7 @@ object KeptPlaylists {
     private fun disown(id: String, k: String) {
         val set = owners[id] ?: return
         set.remove(k)
-        save()
+        saveSoon()
         if (set.isNotEmpty()) return
         val ctx = app ?: return
         pendingRemoval.remove(id)?.cancel()
@@ -191,15 +191,45 @@ object KeptPlaylists {
             // whatever list came in without it.
             if (k == LIKED && com.music.bitchord.data.LocalLikes.liked.value.containsKey(id)) {
                 owners.getOrPut(id) { ConcurrentHashMap.newKeySet() }.add(k)
-                save()
+                saveSoon()
                 TrackLog.d(TAG, "kept downloaded: $id is still a local like — kept")
                 return@launch
             }
-            owners.remove(id)
+            leaving += id
+            if (removing.compareAndSet(false, true)) scope.launch { removeLeft(ctx) }
+        }
+    }
+
+    /** BitChord Audio: songs out of every kept list, their files still to go. */
+    private val leaving = ConcurrentHashMap.newKeySet<String>()
+    private val removing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** BitChord Audio: the songs that left their lists together go together, with one write of the lists. */
+    private suspend fun removeLeft(ctx: Context) {
+        delay(GATHER_MS)
+        removing.set(false)
+        val ids = leaving.toList()
+        leaving.removeAll(ids.toSet())
+        // Back in a kept list meanwhile: kept.
+        val out = ids.filter { id -> owners[id]?.isNotEmpty() != true && latest.values.none { id in it } }
+        if (out.isEmpty()) return
+        out.forEach { owners.remove(it); Downloads.cancel(it) }
+        saveSoon()
+        val gone = runCatching { Downloads.deleteAll(ctx, out) }.getOrDefault(emptySet())
+        TrackLog.d(TAG, "kept downloaded: ${out.size} left their list — ${gone.size} downloads deleted, the others already gone: ${out.take(20).joinToString()}")
+    }
+
+    private const val GATHER_MS = 2_000L
+
+    private val saveWaiting = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** BitChord Audio: [save] once for the many changes of one moment. */
+    private fun saveSoon() {
+        if (!saveWaiting.compareAndSet(false, true)) return
+        scope.launch {
+            delay(500)
+            saveWaiting.set(false)
             save()
-            Downloads.cancel(id)
-            val gone = runCatching { Downloads.delete(ctx, id) }.getOrDefault(false)
-            TrackLog.d(TAG, "kept downloaded: $id left its list — download ${if (gone) "deleted" else "already gone"}")
         }
     }
 

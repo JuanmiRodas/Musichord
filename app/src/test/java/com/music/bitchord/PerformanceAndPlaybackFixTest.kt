@@ -62,7 +62,7 @@ class PerformanceAndPlaybackFixTest {
     }
 
     @Test
-    fun `VgmdbNet circuit breaker opens after 3 consecutive 403s and cools down after 30 minutes`() {
+    fun `VgmdbNet circuit breaker rests half an hour after three 429s and a week after three 403s`() {
         var now = 1_000_000L
         VgmdbNet.resetCircuitBreaker()
         VgmdbNet.clock = { now }
@@ -73,17 +73,23 @@ class PerformanceAndPlaybackFixTest {
         VgmdbNet.recordBlock(403)
         assertFalse(VgmdbNet.isBlocked())
 
-        // 3rd consecutive 403 trips the 30-minute cooldown.
+        // Refused three times running: left alone for a week.
         VgmdbNet.recordBlock(403)
         assertTrue(VgmdbNet.isBlocked())
+        now += 6 * 24 * 60 * 60_000L
+        assertTrue(VgmdbNet.isBlocked())
+        now += 25 * 60 * 60_000L
+        assertFalse(VgmdbNet.isBlocked())
 
-        // Still blocked at 29 minutes.
+        // Too many requests: half an hour.
+        VgmdbNet.resetCircuitBreaker()
+        VgmdbNet.clock = { now }
+        repeat(3) { VgmdbNet.recordBlock(429) }
         now += 29 * 60_000L
         assertTrue(VgmdbNet.isBlocked())
-
-        // Unblocked once 30 minutes have elapsed.
         now += 2 * 60_000L
         assertFalse(VgmdbNet.isBlocked())
+        VgmdbNet.recordSuccess()
 
         // A successful response resets the consecutive counter.
         VgmdbNet.recordBlock(429)

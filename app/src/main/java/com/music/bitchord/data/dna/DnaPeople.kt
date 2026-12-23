@@ -149,18 +149,20 @@ object DnaPeople {
     /** Every song of your library (as far as its DNA is known) [name] is credited on. */
     fun inLibrary(name: String): List<LibrarySong> {
         val k = SongDna.personKey(name)
-        return SongDna.all().mapNotNull { d ->
+        val out = ArrayList<LibrarySong>()
+        SongDna.forEach { d ->
             val roles = d.credits.filter { SongDna.personKey(it.name) == k }.map { it.role }
-            if (roles.isEmpty()) null else LibrarySong(d, roles.distinct())
-        }.sortedBy { it.dna.title.lowercase() }
+            if (roles.isNotEmpty()) out += LibrarySong(d, roles.distinct())
+        }
+        return out.sortedBy { it.dna.title.lowercase() }
     }
 
     /** Who [name] worked with in your library, the most often first: name → songs together. */
     fun collaborators(name: String): List<Pair<SongDna.Credit, Int>> {
         val k = SongDna.personKey(name)
         val count = HashMap<String, Pair<SongDna.Credit, Int>>()
-        for (d in SongDna.all()) {
-            if (d.credits.none { SongDna.personKey(it.name) == k }) continue
+        SongDna.forEach { d ->
+            if (d.credits.none { SongDna.personKey(it.name) == k }) return@forEach
             d.credits.filter { SongDna.personKey(it.name) != k }.distinctBy { SongDna.personKey(it.name) }.forEach { c ->
                 val pk = SongDna.personKey(c.name)
                 val old = count[pk]
@@ -231,19 +233,22 @@ object DnaPeople {
      * producing credit, and the performers. Called from [SongDna.fillAll].
      */
     internal suspend fun fillSome(limit: Int, ready: () -> Boolean): Int {
-        val people = SongDna.all().flatMap { it.credits }
-            .filter { DnaRoles.group(it.role) != DnaRoles.Group.OTHER }
-            .groupBy { SongDna.personKey(it.name) }
-            .filter { (k, _) -> cache.freshUntil(k) <= System.currentTimeMillis() }
-            .values.sortedByDescending { it.size }
-            .map { list ->
-                list.reduce { a, b ->
-                    a.copy(
-                        mbid = a.mbid ?: b.mbid, geniusId = a.geniusId ?: b.geniusId, discogsId = a.discogsId ?: b.discogsId,
-                        ytId = a.ytId ?: b.ytId, image = a.image ?: b.image,
-                    )
-                }
+        // One credit for each person, and how many they have: not every credit of every song at once.
+        val merged = HashMap<String, Pair<SongDna.Credit, Int>>()
+        SongDna.forEach { d ->
+            for (b in d.credits) {
+                if (DnaRoles.group(b.role) == DnaRoles.Group.OTHER) continue
+                val k = SongDna.personKey(b.name)
+                val (a, n) = merged[k] ?: run { merged[k] = b to 1; continue }
+                merged[k] = a.copy(
+                    mbid = a.mbid ?: b.mbid, geniusId = a.geniusId ?: b.geniusId, discogsId = a.discogsId ?: b.discogsId,
+                    ytId = a.ytId ?: b.ytId, image = a.image ?: b.image,
+                ) to n + 1
             }
+        }
+        val people = merged.entries
+            .filter { cache.freshUntil(it.key) <= System.currentTimeMillis() }
+            .map { it.value }.sortedByDescending { it.second }.map { it.first }
         var n = 0
         for (c in people.take(limit)) {
             if (!com.music.bitchord.data.NightShift.breathe(ready)) break

@@ -73,6 +73,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         com.music.bitchord.data.model.PlayingRow.isSame = com.music.bitchord.data.AlbumAppearances::isPlaying
         com.music.bitchord.playback.tv.TvLink.init(this)
         com.music.bitchord.data.MemoryWatch.start(this)
+        com.music.bitchord.data.sources.VgmdbNet.init(this)
+        com.music.bitchord.data.MotionWatch.start(this)
         com.music.bitchord.data.CrashLog.context = {
             val cast = com.music.bitchord.playback.cast.CastController.state.value
             listOf("Cast: $cast")
@@ -401,7 +403,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    .maxSizePercent(context, 0.20)
+                    // BitChord Audio: 64 MB, not a fifth of the heap (102): several screens of covers,
+                    // and the disk has the rest.
+                    .maxSizeBytes(64L * 1024 * 1024)
                     .build()
             }
             .diskCache {

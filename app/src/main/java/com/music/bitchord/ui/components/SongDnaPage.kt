@@ -140,8 +140,8 @@ fun SongDnaPage(
         value = withContext(Dispatchers.Default) { runCatching { libraryIndex() }.getOrDefault(emptyMap()) }
     }
     // Your songs by their DNA key, to play one from a person's page.
-    val pool by produceState<Map<String, Song>>(emptyMap(), song.videoId) {
-        value = withContext(Dispatchers.IO) { runCatching { libraryPool() }.getOrDefault(emptyMap()) }
+    val pool by produceState(SongPool(emptyMap(), emptyMap()), song.videoId) {
+        value = withContext(Dispatchers.IO) { runCatching { libraryPool() }.getOrDefault(value) }
     }
 
     fun playOther(title: String, artist: String, url: String?) {
@@ -474,7 +474,7 @@ private fun mergedCredit(list: List<SongDna.Credit>): SongDna.Credit = list.redu
 private fun libraryIndex(): Map<String, Pair<Int, Int>> {
     val songs = HashMap<String, Int>()
     val with = HashMap<String, HashSet<String>>()
-    for (d in SongDna.all()) {
+    SongDna.forEach { d ->
         val keys = d.credits.filter { DnaRoles.group(it.role) != DnaRoles.Group.LABEL }.map { SongDna.personKey(it.name) }.toSet()
         for (k in keys) {
             songs[k] = (songs[k] ?: 0) + 1
@@ -484,14 +484,21 @@ private fun libraryIndex(): Map<String, Pair<Int, Int>> {
     return songs.mapValues { (k, n) -> n to (with[k]?.size ?: 0) }
 }
 
-private fun libraryPool(): Map<String, Song> {
+/** Your songs by their DNA key. BitChord Audio: the library's by their id only, without the whole of it in memory. */
+private class SongPool(private val held: Map<String, Song>, private val files: Map<String, String>) {
+    operator fun get(key: String): Song? = held[key] ?: files[key]?.let(com.music.bitchord.data.webdav.WebDavRepository::song)
+}
+
+private fun libraryPool(): SongPool {
     val all = com.music.bitchord.data.LikedMusicCache.likedSongs.value +
-        com.music.bitchord.data.LocalLikes.liked.value.values +
-        runCatching { com.music.bitchord.data.webdav.WebDavRepository.library() }.getOrDefault(emptyList()) +
-        com.music.bitchord.data.OwnLibrary.uploads.value
-    val out = HashMap<String, Song>()
-    for (s in all) out.putIfAbsent(SongDna.keyOf(s), s)
-    return out
+        com.music.bitchord.data.LocalLikes.liked.value.values
+    val held = HashMap<String, Song>()
+    for (s in all) held.putIfAbsent(SongDna.keyOf(s), s)
+    val files = HashMap<String, String>()
+    runCatching { com.music.bitchord.data.webdav.WebDavRepository.forEachLight { files.putIfAbsent(SongDna.keyOf(it), it.videoId) } }
+    // Your uploads last, as before: only for what no file has.
+    for (s in com.music.bitchord.data.OwnLibrary.uploads.value) SongDna.keyOf(s).let { if (it !in files) held.putIfAbsent(it, s) }
+    return SongPool(held, files)
 }
 
 @Composable

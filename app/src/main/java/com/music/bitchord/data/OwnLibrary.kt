@@ -67,30 +67,51 @@ object OwnLibrary {
     private var file: File? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile private var refreshedAt = 0L
+    @Volatile private var reading: kotlinx.coroutines.Job? = null
+    private val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Pages read at most: a stop for a list that never ends, well past any real one. */
+    private const val MAX_UPLOAD_PAGES = 1_000
 
     fun init(context: Context) {
         file = File(context.filesDir, "uploads.json")
-        scope.launch { file?.let { SongListStore.load(it) }?.songs?.let { _uploads.value = it } }
+        reading = scope.launch {
+            val saved = file?.let { SongListStore.load(it) } ?: return@launch
+            _uploads.value = saved.songs
+            // BitChord Audio: read in an earlier run counts too: every start read all 80 pages again.
+            refreshedAt = saved.savedAt.coerceAtMost(System.currentTimeMillis())
+        }
     }
 
     /** Your uploads, read again from YouTube Music (signed in) at most every 6 hours. */
     fun refreshUploads(force: Boolean = false) {
+        if (!refreshing.compareAndSet(false, true)) return
+        scope.launch {
+            try { readUploads(force) } finally { refreshing.set(false) }
+        }
+    }
+
+    private suspend fun readUploads(force: Boolean) {
+        reading?.join()
         if (!force && System.currentTimeMillis() - refreshedAt < 6 * 3_600_000L) return
         refreshedAt = System.currentTimeMillis()
-        scope.launch {
-            val all = ArrayList<Song>()
-            var page = YtMusicRepository.browseSongs(UPLOADS).getOrNull() ?: return@launch
-            all += page.songs
-            var guard = 0
-            while (page.continuation != null && guard++ < 80) {
-                page = YtMusicRepository.moreSongs(page.continuation!!).getOrNull() ?: break
-                all += page.songs
+        val all = ArrayList<Song>()
+        var page = YtMusicRepository.browseSongs(UPLOADS).getOrNull() ?: return
+        all += page.songs
+        var guard = 0
+        while (page.continuation != null && guard++ < MAX_UPLOAD_PAGES) {
+            // Cut off half-way: the list there was is whole, this one isn't.
+            page = YtMusicRepository.moreSongs(page.continuation!!).getOrNull() ?: run {
+                TrackLog.d(TAG, "own library: your uploads stopped answering after ${all.size} songs; the ones known are kept")
+                if (_uploads.value.isEmpty()) _uploads.value = all.distinctBy { it.videoId }
+                return
             }
-            val songs = all.distinctBy { it.videoId }
-            _uploads.value = songs
-            file?.let { runCatching { SongListStore.save(it, songs) } }
-            TrackLog.d(TAG, "own library: ${songs.size} songs uploaded to YouTube Music")
+            all += page.songs
         }
+        val songs = all.distinctBy { it.videoId }
+        _uploads.value = songs
+        file?.let { runCatching { SongListStore.save(it, songs) } }
+        TrackLog.d(TAG, "own library: ${songs.size} songs uploaded to YouTube Music (${guard + 1} pages)")
     }
 
     // ---- the blend --------------------------------------------------------------------

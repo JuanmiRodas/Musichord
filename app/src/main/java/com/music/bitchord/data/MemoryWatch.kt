@@ -78,20 +78,38 @@ object MemoryWatch {
         }
         scope.launch {
             var last = 0L
+            // From the start, so the first minute (opening the app) is measured too.
+            runCatching { lastTicks = HashMap(ticks()); lastAt = System.currentTimeMillis() }
+            var allocated = allocatedMb()
             while (true) {
                 delay(60_000)
                 val used = usedMb()
+                val nowAllocated = allocatedMb()
+                val made = nowAllocated - allocated
+                allocated = nowAllocated
                 // Every minute while it grows fast or is high; else every ten.
                 val high = used > maxMb() * 6 / 10
                 if (high || used - last > 40 || System.currentTimeMillis() / 60_000 % 10 == 0L) {
-                    TrackLog.d("BitChord", line())
+                    TrackLog.d("BitChord", line() + " · $made MB allocated in the last minute")
                     last = used
                 }
-                if (used > maxMb() * 85 / 100) freeCaches(app)
+                if (used > maxMb() * 80 / 100) {
+                    freeCaches(app)
+                    // BitChord Audio: with a large heap Android lets the garbage grow up to the very
+                    // limit (485–502 of 512 MB for four minutes). Collected now, in the background,
+                    // and what is really in use said.
+                    Runtime.getRuntime().gc()
+                    delay(3_000)
+                    TrackLog.d("BitChord", "after a collection: ${line()}")
+                }
                 runCatching { cpu() }
             }
         }
     }
+
+    /** MB of objects made since the app started, as the runtime counts them. */
+    private fun allocatedMb(): Long =
+        (android.os.Debug.getRuntimeStat("art.gc.bytes-allocated")?.toLongOrNull() ?: 0L) / (1024 * 1024)
 
     // ── CPU: which threads keep the phone busy (and hot) ──
 

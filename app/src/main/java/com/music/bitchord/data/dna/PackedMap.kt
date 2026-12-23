@@ -10,6 +10,8 @@ import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.Deflater
 import java.util.zip.Inflater
 
+private const val SCAN_PAGE = 300
+
 /**
  * BitChord Audio: entries kept compressed in a WAL-mode SQLite database (when [attachDisk] is
  * called) and decoded one at a time on demand, with a small in-memory LRU of recently opened
@@ -308,6 +310,27 @@ internal class PackedMap<T : Any, S : Any>(
     fun slimEntries(): List<Pair<String, S>> =
         if (helper == null) ramMap.entries.map { (k, e) -> k to e.slim }
         else metaMap.entries.map { (k, m) -> k to m.slim }
+
+    /**
+     * BitChord Audio: every entry's slim form in turn, read from the database a page at a time
+     * and let go of. What a store too big to hold (Song DNA) is looked through with.
+     */
+    fun forEachSlim(block: (S) -> Unit) {
+        val db = db()
+        val dec = slimDecode
+        if (db == null || dec == null) { slims().forEach(block); return }
+        var last = ""
+        while (true) {
+            val page = ArrayList<String?>(SCAN_PAGE)
+            val read = runCatching {
+                db.rawQuery("SELECT k, slim FROM entries WHERE k > ? ORDER BY k LIMIT $SCAN_PAGE", arrayOf(last)).use { c ->
+                    while (c.moveToNext()) { last = c.getString(0); page += if (c.isNull(1)) null else c.getString(1) }
+                }
+            }.isSuccess
+            for (s in page) if (s != null) runCatching { dec(s) }.getOrNull()?.let(block)
+            if (!read || page.size < SCAN_PAGE) return
+        }
+    }
 
     /** The slim form of every entry (a copy). */
     fun slims(): List<S> =

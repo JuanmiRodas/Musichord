@@ -21,7 +21,6 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
-import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
@@ -43,7 +42,6 @@ import coil3.request.SuccessResult
 import coil3.request.allowHardware
 import coil3.toBitmap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlin.math.cos
 import kotlin.math.sin
@@ -182,7 +180,10 @@ private const val TEXTURE_PX = 256
 private const val TEXTURE_CACHE = 3
 private const val CROSSFADE_MS = 1400
 private const val APPEAR_MS = 800
-private const val FRAME_INTERVAL_MS = 33L
+
+// BitChord Audio: some 15 a second, on the frames the waves are drawn on anyway. It is a slow
+// drift under a very wide blur, and the blur is worked out again for each of them.
+private const val FRAMES_EVERY = 4
 
 private val textureCache = LinkedHashMap<String, Bitmap>()
 
@@ -289,11 +290,9 @@ actual fun LastWaveFluid(artworkUrl: String?, seedKey: String, playing: Boolean,
     // Paused: the pose it had, held.
     LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
-        var last = withFrameNanos { it }
-        while (true) {
-            delay(FRAME_INTERVAL_MS)
-            val now = withFrameNanos { it }
-            seconds += ((now - last) / 1_000_000_000f).coerceIn(0f, 0.1f)
+        var last = 0L
+        pacedFrames(FRAMES_EVERY) { now ->
+            if (last != 0L) seconds += ((now - last) / 1_000_000_000f).coerceIn(0f, 0.2f)
             last = now
         }
     }

@@ -26,6 +26,18 @@ object VgmdbNet {
     private const val BLOCK_AFTER = 3
     private const val BLOCK_COOLDOWN_MS = 30 * 60_000L
 
+    /**
+     * BitChord Audio: a 403 is its "are you a person" page, shown to every app: some 15,000
+     * look-ups in a month and not one answered. Tried once a week, in case it opens again.
+     */
+    private const val REFUSED_COOLDOWN_MS = 7 * 24 * 60 * 60_000L
+    private var prefs: android.content.SharedPreferences? = null
+
+    fun init(context: android.content.Context) {
+        prefs = context.applicationContext.getSharedPreferences("vgmdb", android.content.Context.MODE_PRIVATE)
+        blockedUntil = prefs?.getLong("blockedUntil", 0L) ?: 0L
+    }
+
     private val DIRECT_REGEX = Regex("""vgmdb\.net/(album|artist)/(\d+)""")
     private val COVER_URL_REGEX = Regex("""url\(['"]?([^'")]+)""")
     private val DATE_REGEX = Regex("""([A-Za-z]{3})[a-z]*\.?\s+(?:(\d{1,2}),\s*)?(\d{4})""")
@@ -40,16 +52,19 @@ object VgmdbNet {
 
     internal fun recordBlock(code: Int) {
         if (consecutiveBlocks.incrementAndGet() >= BLOCK_AFTER) {
-            blockedUntil = clock() + BLOCK_COOLDOWN_MS
+            val pause = if (code == 403) REFUSED_COOLDOWN_MS else BLOCK_COOLDOWN_MS
+            blockedUntil = clock() + pause
+            prefs?.edit()?.putLong("blockedUntil", blockedUntil)?.apply()
             if (!loggedBlock) {
                 loggedBlock = true
-                TrackLog.w("BitChord", "vgmdb.net: HTTP $code repeated — pausing requests for 30 min")
+                TrackLog.w("BitChord", "vgmdb.net: HTTP $code repeated — not asked again for ${pause / 3_600_000.0} h")
             }
         }
     }
 
     internal fun recordSuccess() {
         consecutiveBlocks.set(0)
+        if (blockedUntil != 0L) prefs?.edit()?.remove("blockedUntil")?.apply()
         blockedUntil = 0L
         loggedBlock = false
     }

@@ -2449,6 +2449,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     override fun onCleared() {
         com.music.bitchord.data.LikeLookup.toggle = null
+        keepScreens()
         super.onCleared()
     }
 
@@ -2481,7 +2482,52 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     // BitChord Audio: songs un-liked here that YouTube still lists — un-liked there again, once a run.
     private val unlikedAgain = java.util.Collections.synchronizedSet(HashSet<String>())
 
+    /**
+     * BitChord Audio: Home and the Library as the last screen left them. The music goes on when the
+     * app is closed, and with it the app; opening it again made both from nothing, with some
+     * twenty requests and every album compared with your likes, minutes after the last time.
+     */
+    private class Kept(
+        val identity: String?,
+        val home: List<HomeShelf>,
+        val continuation: String?,
+        val titles: Set<String>,
+        val library: UiState<LibraryPage>,
+        val albums: Pair<String?, HomeShelf?>?,
+        val playlists: List<UserPlaylist>,
+        val account: Account?,
+        val loadedAt: Long,
+    ) {
+        /** Shown all the same, and read again behind it. */
+        val old: Boolean get() = android.os.SystemClock.elapsedRealtime() - loadedAt > KEPT_FRESH_MS
+    }
+
+    private var screensLoadedAt = 0L
+
+    private fun keepScreens() {
+        val home = (_home.value as? UiState.Success)?.data ?: return
+        // Only whole: a page still arriving is asked for again.
+        if (_homePendingShelves.value > 0 || _signedIn.value && _library.value !is UiState.Success) return
+        lastScreens = Kept(
+            listenerKey(), home, homeContinuation, homeSeenTitles.toSet(), _library.value, savedAlbumsShelf,
+            _playlists.value, _account.value, screensLoadedAt,
+        )
+    }
+
+    private val kept: Kept? = lastScreens.also { lastScreens = null }
+        ?.takeIf { it.identity == listenerKey() && (it.library is UiState.Success) == _signedIn.value }
+
     init {
+        kept?.let { k ->
+            _home.value = UiState.Success(k.home)
+            homeContinuation = k.continuation
+            homeSeenTitles += k.titles
+            _library.value = k.library
+            _playlists.value = k.playlists
+            _account.value = k.account
+            screensLoadedAt = k.loadedAt
+            com.music.bitchord.data.TrackLog.d("BitChord", "home and library as they were left${if (k.old) ", read again behind" else ""}")
+        }
         // BitChord Audio: an un-like is only hidden while YouTube catches up (see
         // LikedMusicCache.markUnliked) — never un-liked again behind your back: a song
         // you liked once more elsewhere stays liked.
@@ -2646,15 +2692,24 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // not in the same seconds as everything the song needs to start.
         viewModelScope.launch {
             com.music.bitchord.data.StartupGate.awaitMusic()
-            loadHome()
+            if (kept == null) loadHome() else {
+                loadTopPicks(kept.identity, rebuild = false)
+                if (kept.old) refreshHome(kept.identity)
+            }
         }
         // Explore waits for its tab (see [onExploreShown]): its category list
         // and the dozen-odd artwork browses after it went out at launch with
         // Home's own requests, to the same host, for a page not yet opened.
         if (_signedIn.value) {
-            loadLibrary()
-            loadAccount()
-            loadPlaylists()
+            if (kept == null) {
+                loadLibrary()
+                loadAccount()
+                loadPlaylists()
+            } else if (kept.old) viewModelScope.launch {
+                com.music.bitchord.data.StartupGate.awaitMusic()
+                fetchLibrary(kept.identity, keepOnError = true)
+                loadPlaylists()
+            }
         }
         viewModelScope.launch {
             // drop(1): the current value is just the count so far, not a play.
@@ -2740,7 +2795,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * whoever is reading it, and the tab is usually in the background anyway.
      * It's re-fetched when the tab is next opened instead.
      */
-    private var homeStale = false
+    private var homeStale = kept != null
 
     /** Call when the home tab becomes visible. */
     fun onHomeShown() {
@@ -2951,6 +3006,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val generation = homeLoadGeneration.incrementAndGet()
         _home.value = UiState.Loading
         homeContinuation = null
+        screensLoadedAt = android.os.SystemClock.elapsedRealtime()
         homeSeenTitles.clear()
         _homeLoadingMore.value = false
         _homeRecentlyPlayedLoading.value = _signedIn.value
@@ -3132,6 +3188,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (identity != listenerKey()) return@onSuccess
             homeContinuation = feed.continuation
             homeSeenTitles.clear()
+            screensLoadedAt = android.os.SystemClock.elapsedRealtime()
             val shelves = feed.shelves.withoutRepeatsOf(emptyList())
                 .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
             if (shelves.isNotEmpty()) _home.value = UiState.Success(shelves)
@@ -3232,7 +3289,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     /** BitChord Audio: YouTube Music's albums shelf as it came, and whose it is. */
-    @Volatile private var savedAlbumsShelf: Pair<String?, HomeShelf?>? = null
+    @Volatile private var savedAlbumsShelf: Pair<String?, HomeShelf?>? = kept?.albums
 
     /** BitChord Audio: the Library's albums again, after your likes or the filter changed. */
     private suspend fun albumsAgain() {
@@ -3254,7 +3311,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _library.value = UiState.Success(page.copy(shelves = shelves))
     }
 
-    private suspend fun fetchLibrary(identity: String?) {
+    private suspend fun fetchLibrary(identity: String?, keepOnError: Boolean = false) {
         val next = YtMusicRepository.library().fold(
             onSuccess = { page ->
                 // Liked Music is published with just its first page on the tab;
@@ -3273,7 +3330,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             },
             onFailure = { UiState.Error(it.friendly()) },
         )
-        if (identity == listenerKey()) _library.value = next
+        if (identity == listenerKey() && !(keepOnError && next is UiState.Error)) _library.value = next
     }
 
     /**
@@ -4035,6 +4092,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        /** BitChord Audio: Home and the Library of the screen last closed, while the app lives on. */
+        @Volatile private var lastScreens: Kept? = null
+        private const val KEPT_FRESH_MS = 10 * 60_000L
+
         /** YouTube Music's own Liked Music cover. */
         /** BitChord Audio: the page of YouTube Music's own liked songs ("Me gusta"). */
         const val YOUTUBE_LIKES = "bitchord:youtube-likes"

@@ -497,21 +497,41 @@ object Downloads {
     }
 
     /** Delete the file saved for [videoId] and forget it. */
-    suspend fun delete(context: Context, videoId: String): Boolean = withContext(Dispatchers.IO) {
-        val uri = _saved.value[videoId]?.toUri() ?: return@withContext false
-        val deleted = DownloadStore.delete(context, uri)
-        forget(videoId)
-        deleted
+    suspend fun delete(context: Context, videoId: String): Boolean =
+        deleteAll(context, listOf(videoId)).isNotEmpty()
+
+    /**
+     * BitChord Audio: [videoIds] off the phone, and the ids whose file went. The list of downloads
+     * (2 MB) is written once for every [DELETE_BATCH] of them: written for each one, taking 332
+     * songs off kept two cores busy for minutes.
+     */
+    suspend fun deleteAll(context: Context, videoIds: Collection<String>): Set<String> = withContext(Dispatchers.IO) {
+        val gone = HashSet<String>()
+        for (batch in videoIds.distinct().chunked(DELETE_BATCH)) {
+            val here = batch.filter { it in _saved.value }
+            for (id in here) {
+                val uri = _saved.value[id]?.toUri() ?: continue
+                if (DownloadStore.delete(context, uri)) gone += id
+            }
+            if (here.isNotEmpty()) forget(here)
+        }
+        gone
     }
 
-    private fun forget(videoId: String) {
+    private const val DELETE_BATCH = 50
+
+    private fun forget(videoId: String) = forget(listOf(videoId))
+
+    private fun forget(videoIds: List<String>) {
         // BitChord Audio: every download that goes is logged with what let it go (sprinter's,
         // downloaded on 16 Dec, was gone by the 21st without a trace).
-        if (videoId in _saved.value) {
-            val title = _savedMetadata.value[videoId]?.title ?: "?"
-            Log.d(TAG, "download forgotten: $videoId '$title' — by ${caller()}")
+        val by = caller()
+        for (id in videoIds) if (id in _saved.value) {
+            val title = _savedMetadata.value[id]?.title ?: "?"
+            Log.d(TAG, "download forgotten: $id '$title' — by $by")
         }
-        record(saved = { it - videoId }, meta = { it - videoId })
+        val ids = videoIds.toSet()
+        record(saved = { it - ids }, meta = { it - ids })
     }
 
     /**
@@ -603,7 +623,7 @@ object Downloads {
             val size = saved[id]?.toUri()?.takeIf { it.scheme == "file" }?.path?.let(::File)?.length() ?: 0L
             return (if (flac) 0L else 1L shl 50) + (kbps shl 32) + size.coerceAtMost(0xFFFFFFFFL)
         }
-        var deleted = 0
+        val extra = LinkedHashSet<String>()
         for ((ref, ids) in groups) {
             if (ids.size < 2) continue
             val best = ids.maxByOrNull(::quality) ?: continue
@@ -613,10 +633,11 @@ object Downloads {
                 if (com.music.bitchord.data.sources.NotSame.blocked(best, id)) continue
                 val uri = saved[id] ?: continue
                 if (uri == keptUri) continue
-                if (delete(context, id)) deleted++
-                Log.d(TAG, "repeated download of $ref: kept $best (${meta[best]?.downloadFormat ?: "?"}), deleted $id (${meta[id]?.downloadFormat ?: "?"}) '${meta[id]?.title}'")
+                extra += id
+                Log.d(TAG, "repeated download of $ref: kept $best (${meta[best]?.downloadFormat ?: "?"}), deleting $id (${meta[id]?.downloadFormat ?: "?"}) '${meta[id]?.title}'")
             }
         }
+        val deleted = deleteAll(context, extra).size
         if (deleted > 0) Log.d(TAG, "repeated downloads: $deleted copies of a recording already downloaded deleted")
         deleted
     }
@@ -734,9 +755,7 @@ object Downloads {
         // the next check fetch every one of them again. Taking them off the
         // device says the listener no longer wants that, so it ends here.
         if (id == com.music.bitchord.data.YtMusicRepository.LIKED_MUSIC) AppSettings.setDownloadLikedSongs(false)
-        var any = false
-        tracksOnlyIn(id, _collections.value, _saved.value)
-            .forEach { videoId -> if (delete(context, videoId)) any = true }
+        val any = deleteAll(context, tracksOnlyIn(id, _collections.value, _saved.value)).isNotEmpty()
         forgetCollection(id)
         return any
     }

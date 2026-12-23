@@ -180,7 +180,7 @@ object SongDna {
     fun personKey(name: String): String = OwnFileMatcher.key(name).ifEmpty { name.trim().lowercase() }
 
     /** Everything known, for the people pages (who worked on what in your library). */
-    fun all(): Collection<Dna> { startLoad(); return cache.slims() }
+    fun forEach(block: (Dna) -> Unit) { startLoad(); cache.forEachSlim(block) }
 
     fun keyOf(song: Song): String = OwnFileMatcher.key(bareTitle(song.title)) + "|" + OwnFileMatcher.key(firstArtist(song.artist))
 
@@ -203,6 +203,9 @@ object SongDna {
         },
         slimEncode = { toJson(it).toString() },
         slimDecode = { fromJson(JSONObject(it)) },
+        // BitChord Audio: 16,700 songs' credits stayed in memory from the first song whose DNA
+        // was asked for (some 100 MB more in two seconds); read from the database when needed.
+        keepMetaInMemory = false,
     )
     private val inFlight = ConcurrentHashMap<String, Deferred<Dna>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

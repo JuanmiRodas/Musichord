@@ -62,11 +62,17 @@ object LogUpload {
         scope.launch {
             delay(30_000)
             while (true) {
-                runCatching { send(force = false) }
-                delay(120_000)
+                val sent = runCatching { send(force = false) }.getOrDefault(0)
+                delay(waitAfter(sent))
             }
         }
     }
+
+    /**
+     * BitChord Audio: GitHub takes the file whole each time, so the longer it is the less often
+     * it goes: every 2 minutes at first, every 15 from some 300 KB on (a day sent 27 MB).
+     */
+    internal fun waitAfter(bytes: Int): Long = (bytes / 40_000L * 2 * 60_000L).coerceIn(2 * 60_000L, 15 * 60_000L)
 
     fun configure(repo: String, token: String?) {
         val clean = repo.trim().removePrefix("https://github.com/").trim('/')
@@ -99,15 +105,16 @@ object LogUpload {
 
     private val device: String get() = (Build.MANUFACTURER + "-" + Build.MODEL).replace(Regex("[^A-Za-z0-9_-]"), "_")
 
-    private suspend fun send(force: Boolean) = lock.withLock {
-        if (!configured) return@withLock
-        if (!force && TrackLog.written == lastWritten) return@withLock
+    /** The size of the log sent; 0 when there was nothing to send. */
+    private suspend fun send(force: Boolean): Int = lock.withLock {
+        if (!configured) return@withLock 0
+        if (!force && TrackLog.written == lastWritten) return@withLock 0
         val written = TrackLog.written
         val day = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(started)
         val time = SimpleDateFormat("HH-mm-ss", Locale.ROOT).format(started)
-        val text = CrashLog.sessionText()
+        val text = CrashLog.sessionText().toByteArray()
         val path = "logs/$device/$day/$time.log"
-        val sha = put(path, text.toByteArray(), "log $day $time", sessionSha ?: shaOf(path))
+        val sha = put(path, text, "log $day $time", sessionSha ?: shaOf(path))
         if (sha != null) {
             sessionSha = sha
             lastWritten = written
@@ -123,6 +130,7 @@ object LogUpload {
         if (sha != null) {
             _status.value = "ok " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
         }
+        text.size
     }
 
     private fun connection(path: String, method: String): HttpURLConnection {
