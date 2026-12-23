@@ -248,4 +248,20 @@ class RecordingSeparationTest {
         assertFalse(AlbumAppearances.isPlaying(song("ddddddddddd", "Song", "Best Of", "5:24"), playing))
         assertTrue(AlbumAppearances.isPlaying(song("eeeeeeeeeee", "Song", "Best Of", null), playing))
     }
+
+    @Test
+    fun `a title written twice after a dash is the same name, and its English version another song`() {
+        val file = Song("a1", "RE:I AM", "Aimer", null, albumName = "RE:I AM EP", durationText = "5:47")
+        val liked = Song("b2", "RE:I AM - Re: I Am", "Aimer", null, albumName = "Midnight Sun", durationText = "5:46")
+        val english = Song("c3", "RE:I AM -English ver.- - RE:I AM -English Version-", "SawanoHiroyuki[nZk], Aimer", null, albumName = "UnChild", durationText = "5:48")
+        assertTrue(AlbumAppearances.isPlaying(liked, file))
+        assertTrue(AlbumAppearances.isPlaying(file, liked))
+        assertFalse(AlbumAppearances.isPlaying(english, file))
+        assertTrue(OwnFileMatcher.sameRecording("RE:I AM -English ver.-", "UnChild", 347, english.title, "UnChild", 348))
+    }
+
+    @Test
+    fun `without vocal is no name of a song`() {
+        assertFalse(OwnFileMatcher.titleKeys("Prototype (without Vocal)").any { it in OwnFileMatcher.titleKeys("Little Bird (without vocal)") })
+    }
 }

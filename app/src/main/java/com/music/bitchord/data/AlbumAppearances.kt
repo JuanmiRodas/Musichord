@@ -4,6 +4,7 @@ import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.isSameTrackAs
+import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import kotlinx.coroutines.Dispatchers
@@ -74,7 +75,7 @@ object AlbumAppearances {
         // Each as its own file says it is, not as the list it is shown in does.
         val a = com.music.bitchord.data.sources.RecordingIdentity.of(one)
         val b = com.music.bitchord.data.sources.RecordingIdentity.of(other)
-        return com.music.bitchord.data.sources.OwnFileMatcher.sameRecording(
+        return OwnFileMatcher.sameRecording(
             a.title, a.albumName, seconds(a),
             b.title, b.albumName, seconds(b),
             artist = a.artist.ifBlank { b.artist },
@@ -86,24 +87,28 @@ object AlbumAppearances {
 
     /**
      * BitChord Audio: whether [row] is the song [current] is, for the mark of what is playing: a
-     * copy of it by the links (whatever it is called there), else the same name and the same
-     * recording, as the star asks. A video's length, or one not known, says nothing.
+     * copy of it by the links (whatever it is called there), the liked copy its star stands for,
+     * else the same name (either script) and the same recording. A video's length, or one not
+     * known, says nothing: then the names have to be the same as written.
      */
     fun isPlaying(row: Song, current: Song): Boolean {
-        val asOf = LikeLookup.changes.value
+        val asOf = LikeLookup.changes.value * 31 + version.value
         val now = playing?.takeIf { it.asOf == asOf && it.song == current } ?: Playing(
             current, asOf,
             runCatching {
                 com.music.bitchord.data.library.LibraryLinks.membersOf(current.videoId, current) + LocalLikes.heartsOf(current.videoId, current)
-            }.getOrDefault(emptySet()) + current.videoId,
+            }.getOrDefault(emptySet()) + setOfNotNull(current.videoId, runCatching { likedCopy(current)?.videoId }.getOrNull()),
         ).also { playing = it }
         if (com.music.bitchord.data.sources.NotSame.blocked(row.videoId, current.videoId)) return false
         if (row.videoId in now.ids || LocalLikes.links.value[row.videoId] in now.ids) return true
-        if (!row.isSameTrackAs(current)) return false
-        fun timeless(s: Song) = s.isVideo || SongVersions.looksLikeVideo(s) || seconds(s) == null
-        if (!timeless(row) && !timeless(current)) return same(row, current)
-        return com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(row.title, row.albumName) ==
-            com.music.bitchord.data.sources.OwnFileMatcher.kindsOf(current.title, current.albumName)
+        val written = row.isSameTrackAs(current)
+        val lengths = seconds(row)?.let { a -> seconds(current)?.let { b -> a to b } }
+        // The lengths first: reading the names of every row of a long list takes a while.
+        if (!written && (lengths == null || !OwnFileMatcher.sameLength(lengths.first, lengths.second) || !OwnFileMatcher.sameName(row, current))) return false
+        fun timeless(s: Song) = s.isVideo || SongVersions.looksLikeVideo(s)
+        if (lengths != null && !timeless(row) && !timeless(current)) return same(row, current)
+        return written && OwnFileMatcher.kindsOf(row.title, row.albumName) ==
+            OwnFileMatcher.kindsOf(current.title, current.albumName)
     }
 
     @Volatile

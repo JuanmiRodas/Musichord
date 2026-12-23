@@ -36,10 +36,15 @@ object AlbumVersionContext {
         val durationSec: Int?,
         val kinds: Set<String>,
     ) {
-        /** The version the title itself names ("~tri.Version~", "(2009 ver.)"), or "". */
+        private val titleKinds: Set<String> by lazy(LazyThreadSafetyMode.PUBLICATION) { OwnFileMatcher.kindsOf(title, null) }
+
+        /** What the title itself says of which version it is ("~tri.Version~", "Album version", "(Re-echoed by …)"), or "". */
         val named: String by lazy(LazyThreadSafetyMode.PUBLICATION) {
-            OwnFileMatcher.versionLabel(title).orEmpty() + OwnFileMatcher.kindsOf(title, null).sorted().joinToString("")
+            OwnFileMatcher.versionLabel(title).orEmpty() + titleKinds.sorted().joinToString("") + OwnFileMatcher.statedVersion(title)
         }
+
+        /** Whether the title says the song was made anew: the mark of an album of new versions. */
+        val madeAnew: Boolean get() = titleKinds.any { it == "anniversary" || it == "rerecord" || it == "edition" }
     }
 
     internal data class ArtistAlbumProfile(
@@ -100,7 +105,16 @@ object AlbumVersionContext {
      * suspect. A compilation of songs that each say they are another version hides nothing: the
      * titles keep them apart, and its songs are the ones their singles and albums have.
      */
-    private fun isUntoldDivergent(a: TrackInfo, b: TrackInfo): Boolean = isDivergent(a, b) && a.named == b.named
+    private fun isUntoldDivergent(a: TrackInfo, b: TrackInfo): Boolean = a.kinds == b.kinds && a.named == b.named && isDivergent(a, b)
+
+    /** An album's songs, each once: the library holds copies of a file, and your likes the song again. */
+    private fun eachOnce(tracks: List<TrackInfo>): List<TrackInfo> {
+        val out = ArrayList<TrackInfo>(tracks.size)
+        for (t in tracks) {
+            if (out.none { it.kinds == t.kinds && it.named == t.named && sharesKey(it, t) && !isDivergent(it, t) }) out += t
+        }
+        return out
+    }
 
     private fun isSame(a: TrackInfo, b: TrackInfo): Boolean =
         a.kinds == b.kinds &&
@@ -111,7 +125,7 @@ object AlbumVersionContext {
         val valid = tracks.filter { it.albumKey.isNotBlank() && it.baseTitleKeys.isNotEmpty() }
         if (valid.size < 2) return ArtistAlbumProfile.EMPTY
 
-        val byAlbum = valid.groupBy { it.albumKey }
+        val byAlbum = valid.groupBy { it.albumKey }.mapValues { (_, list) -> eachOnce(list) }
         if (byAlbum.size < 2) return ArtistAlbumProfile.EMPTY
 
         val albumKeys = byAlbum.keys.toList()
@@ -146,10 +160,12 @@ object AlbumVersionContext {
                             },
                     ) ?: continue
                     when {
-                        isDivergent(tA, best) -> {
+                        // Told apart by the titles: no evidence against the other songs.
+                        isUntoldDivergent(tA, best) -> {
                             pairDiff++
-                            if (isUntoldDivergent(tA, best)) untold = true
+                            untold = true
                         }
+                        isDivergent(tA, best) -> if (tA.madeAnew || best.madeAnew) pairDiff++
                         isSame(tA, best) -> pairSame++
                     }
                 }
@@ -183,7 +199,10 @@ object AlbumVersionContext {
                 if (others.any { isSame(tA, it) }) {
                     sameCount++
                 } else {
-                    val divOthers = others.filter { isDivergent(tA, it) }
+                    // BitChord Audio: only what the titles don't explain, or this album's own
+                    // word that its songs are new. A studio album whose songs have an
+                    // instrumental, a remix or a live take elsewhere is no album of versions.
+                    val divOthers = others.filter { isUntoldDivergent(tA, it) || tA.madeAnew && isDivergent(tA, it) }
                     if (divOthers.isNotEmpty()) {
                         diffCount++
                         if (divOthers.any { isUntoldDivergent(tA, it) }) untold = true
@@ -195,6 +214,8 @@ object AlbumVersionContext {
             val overlap = sameCount + diffCount
             if (untold && diffCount >= 2 &&
                 overlap > 0 && diffCount * 100 >= overlap * 50 &&
+                // BitChord Audio: two songs of fourteen that share a title with others ("Bonustrack") say nothing of the rest.
+                diffCount * 100 >= aTracks.size * 25 &&
                 (divergentOtherAlbums.size >= 2 || explicitVersionTracks >= 2)
             ) {
                 alternateAlbums += aKey

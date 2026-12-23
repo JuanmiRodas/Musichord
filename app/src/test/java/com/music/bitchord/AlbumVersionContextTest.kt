@@ -208,6 +208,48 @@ class AlbumVersionContextTest {
     }
 
     @Test
+    fun `an album whose songs have remixes and live takes elsewhere is no album of versions`() {
+        val artist = "Night Singer"
+        val tracks = listOf(
+            track("Studio LP", "First - 1st", 347),
+            track("Studio LP", "Second", 273),
+            track("Studio LP", "Third", 284),
+            track("Studio LP", "Fourth", 309),
+            track("Studio LP", "Fifth", 359),
+            track("Studio LP", "Sixth (Re-echoed by Somebody)", 350),
+            track("First EP", "First", 347),
+            track("First EP", "Sixth", 355),
+            track("Remix EP", "Second (A Remix)", 225),
+            track("Remix EP", "Fourth (B Remix)", 244),
+            track("Other Single", "Third (Live at Hall)", 299),
+            track("Other Single", "Fifth (Live at Hall)", 374),
+        )
+        AlbumVersionContext.setProfileForTest(artist, AlbumVersionContext.analyze(tracks))
+
+        assertFalse(AlbumVersionContext.isAlternateVersionAlbum(artist, "Studio LP"))
+        assertTrue(OwnFileMatcher.sameRecording("First", "First EP", 347, "First - 1st", "Studio LP", 346, artist = artist))
+    }
+
+    @Test
+    fun `a single whose song has an album version keeps its other songs`() {
+        val artist = "Quiet Singer"
+        val tracks = listOf(
+            track("The Single", "Model", 342),
+            track("The Single", "Rain", 281),
+            track("The Single", "Model (without Vocal)", 342),
+            track("The Single", "Rain (without Vocal)", 281),
+            track("The Album", "Model ～Album version", 387),
+            track("The Album", "Rain", 285),
+            track("Another Single", "Bird (without vocal)", 305),
+        )
+        AlbumVersionContext.setProfileForTest(artist, AlbumVersionContext.analyze(tracks))
+
+        assertTrue(OwnFileMatcher.sameRecording("Rain", "The Single", 281, "Rain", "The Album", 285, artist = artist))
+        assertFalse(OwnFileMatcher.sameRecording("Model", "The Single", 342, "Model ～Album version", "The Album", 387, artist = artist))
+        assertFalse(OwnFileMatcher.sameRecording("Rain (without Vocal)", "The Single", 281, "Rain", "The Album", 285, artist = artist))
+    }
+
+    @Test
     fun `unlinkFrom blocks non-canonical pCloud file and bumps NotSame version`() {
         val before = NotSame.version.value
         val altFile = song(

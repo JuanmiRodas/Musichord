@@ -91,7 +91,7 @@ object OwnFileMatcher {
         val bare = title.replace(TILDE, " ").replace(NOTE, " ").replace(GUEST, "").trim()
         val names = (listOf(bare) + bare.split(SEPARATOR) +
             NOTE.findAll(title).map { it.value.trim().trim('(', ')', '[', ']', '（', '）', '【', '】') }
-                .filter { inner -> versionNotes("($inner)").isEmpty() })
+                .filter { inner -> versionNotes("($inner)").isEmpty() && statedKinds(inner).isEmpty() })
             .map { it.trim() }.filter { it.isNotEmpty() }
         return names.mapNotNull { n -> JapaneseReading.romaji(n)?.let(JapaneseReading::soundKey) }
             .filter { it.length >= 4 }
@@ -127,7 +127,8 @@ object OwnFileMatcher {
             // unless the bracket only says which version it is.
             NOTE.findAll(title).map { it.value.trim().trim('(', ')', '[', ']', '（', '）', '【', '】').trim() }
                 .filter { inner ->
-                    inner.isNotEmpty() && versionNotes("($inner)").isEmpty() &&
+                    // BitChord Audio: "(without vocal)" is no name: every single's was "the same song".
+                    inner.isNotEmpty() && versionNotes("($inner)").isEmpty() && statedKinds(inner).isEmpty() &&
                         !REMASTER_NOTE.containsMatchIn(inner) && !GUEST_ONLY.matches(inner)
                 }
                 .forEach { add(it) }
@@ -159,6 +160,13 @@ object OwnFileMatcher {
         }.filter { it.isNotEmpty() }
         artistNamesMemo[s] = out
         return out
+    }
+
+    /** BitChord Audio: whether two songs share a name (either script, "Name - Its other script") and an artist. */
+    fun sameName(a: Song, b: Song): Boolean {
+        if (!sameArtist(a.artist, b.artist)) return false
+        val names = titleKeys(b.title)
+        return titleKeys(a.title).any { it in names }
     }
 
     fun sameArtist(a: String, b: String): Boolean {
@@ -393,6 +401,9 @@ object OwnFileMatcher {
         "demo" to Regex("""\bdemo\b|\bmaqueta\b"""),
     )
 
+    private fun statedKinds(text: String): Set<String> =
+        text.lowercase(Locale.ROOT).let { t -> KINDS.filter { (_, re) -> re.containsMatchIn(t) }.mapTo(HashSet()) { it.first } }
+
     private val REMASTER_NOTE = Regex("""\bremaster(?:ed|s)?\b|リマスター""", RegexOption.IGNORE_CASE)
     private val ORIGINAL_OR_ALBUM_VER = Regex("""\b(?:original|album|explicit|clean|radio|standard)\s+(?:ver\.?|versi[oó]n|version|mix|edit)\b|\boriginal\s+mix\b""", RegexOption.IGNORE_CASE)
     private val TITLE_ANNIVERSARY = Regex("""\b(?:aniversario|anniversary)\b""", RegexOption.IGNORE_CASE)
@@ -547,9 +558,10 @@ object OwnFileMatcher {
     fun kindsOf(title: String, album: String?): Set<String> {
         // The title's bracketed notes and anything after a dash ("Song - Live at X"); the album whole.
         val notes = versionNotesRaw(title) + " " + (SEPARATOR.split(title).drop(1).joinToString(" "))
-        val text = (notes + " " + album.orEmpty()).lowercase(Locale.ROOT)
-        val base = KINDS.filter { (_, re) -> re.containsMatchIn(text) }.map { it.first }.toSet()
-        return base + titleVersionKinds(notes, base) + dubTags(title, album)
+        val base = statedKinds(notes + " " + album.orEmpty())
+        // Which language it is in is the version it names: "-English ver.-" and "(English)" are one.
+        val dubs = dubTags(title, album)
+        return base + titleVersionKinds(notes, base).let { if (dubs.isEmpty()) it else it - "altver" } + dubs
     }
 
     /**
@@ -597,6 +609,12 @@ object OwnFileMatcher {
         val cjk = hasCjk(title.replace(NOTE, " "))
         return DUB_NOTES_SPLIT.findAll(title).map { it.groupValues[1].trim() }
             .filter { hasCjk(it) == cjk && !GUEST_ONLY.matches(it) }.map(::key).toSet()
+    }
+
+    /** The version words of [title], as a key, for telling two titles apart ("Album version" too): "" when it has none. */
+    internal fun statedVersion(title: String): String {
+        val notes = otherNotes(title).sorted().joinToString("")
+        return if (TITLE_EXPLICIT_VER.containsMatchIn(title)) notes + key(title) else notes
     }
 
     private val LABEL = Regex("""[~〜～]([^~〜～]+)[~〜～]?|\s[-–—](?=[^\s\-–—])([^\-–—]+)[-–—]?\s*$""")
