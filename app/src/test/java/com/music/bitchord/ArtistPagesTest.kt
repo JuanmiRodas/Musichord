@@ -61,6 +61,14 @@ class ArtistPagesTest {
     }
 
     @Test
+    fun `a release whole in the library is only yours unless YouTube Music has it`() {
+        fun mark(c: Card) = ArtistPages.shelfItem(c, { it }).subtitle
+        assertEquals("☁▶ 2011", mark(Card("MPREb_9", "In both", "2011", "own")))
+        assertEquals("☁ 2010", mark(Card("r9", "Only yours", "2010", "own")))
+        assertEquals("2023", mark(Card("MPREb_8", "Only there", "2023", "yt")))
+    }
+
+    @Test
     fun `cards say who sings and open the right page`() {
         val out = shelves()
         val single = out.first { it.title == "Singles" }.items.single()

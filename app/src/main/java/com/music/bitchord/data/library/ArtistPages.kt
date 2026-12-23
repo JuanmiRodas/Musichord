@@ -231,15 +231,19 @@ object ArtistPages {
 
     // ── The shelves ────────────────────────────────────────────────────────
 
-    private fun mark(source: String) = when (source) {
-        "own" -> OwnLibrary.CLOUD + " "
-        "both" -> OwnLibrary.BOTH + " "
+    /**
+     * Where the release is, not what it plays from: "own" says every song of it is a file of yours,
+     * and one YouTube Music has too ([Card.id] is its album there) is in both.
+     */
+    private fun mark(c: Card) = when {
+        c.source == "own" && !c.id.startsWith("MPREb") -> OwnLibrary.CLOUD + " "
+        c.source == "own" || c.source == "both" -> OwnLibrary.BOTH + " "
         else -> ""
     }
 
     internal fun shelfItem(c: Card, cover: (String?) -> String?, fallback: String? = null) = ShelfItem(
         title = c.title,
-        subtitle = (mark(c.source) + listOfNotNull(c.singer, c.year.takeIf { it.isNotEmpty() }).joinToString(" · ")).trim(),
+        subtitle = (mark(c) + listOfNotNull(c.singer, c.year.takeIf { it.isNotEmpty() }).joinToString(" · ")).trim(),
         thumbnailUrl = com.music.bitchord.data.covers.ReleaseCovers.urlOf(listOf(c.id, RELEASE + c.id)) ?: cover(c.cover ?: fallback),
         videoId = null,
         // Only on YouTube Music: its own page there. Else the release with each song's best copy.

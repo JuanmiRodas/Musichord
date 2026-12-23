@@ -814,7 +814,12 @@ object OwnLibrary {
                 }
                 ShelfItem(
                     title = name,
-                    subtitle = "${if (partial(name, tracks, haveKeys)) PARTIAL else CLOUD} $source" + (year?.let { " · $it" } ?: ""),
+                    // One the Mac linked to YouTube Music's is in both, though the page there doesn't list it.
+                    subtitle = when {
+                        partial(name, tracks, haveKeys) -> "$PARTIAL $source"
+                        mappedOf[name]?.onYouTube == true -> "$BOTH $source"
+                        else -> "$CLOUD $source"
+                    } + (year?.let { " · $it" } ?: ""),
                     thumbnailUrl = albumCover(name, tracks),
                     videoId = null,
                     browseId = id,
