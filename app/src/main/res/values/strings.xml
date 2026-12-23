@@ -1751,6 +1751,11 @@
     <string name="kept_downloaded_off">Download this list and keep it up to date</string>
     <string name="appears_on_title">Appears on…</string>
     <string name="appears_on_albums">Albums</string>
+    <string name="appears_on_kind_single">Single</string>
+    <string name="appears_on_kind_ep">EP</string>
+    <string name="appears_on_kind_album">Album</string>
+    <string name="appears_on_kind_soundtrack">Soundtrack</string>
+    <string name="appears_on_kind_compilation">Compilation</string>
     <string name="appears_on_performances">Other performances</string>
     <string name="appears_on_other_artists">By other artists</string>
     <string name="appears_on_none">No other performances found</string>

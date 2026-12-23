@@ -171,6 +171,15 @@ object Releases {
         return file.takeUnless { com.music.bitchord.data.sources.NotSame.blocked(videoId, it) }
     }
 
+    /**
+     * Every release the recording [videoId] is on, as the Mac mapped them and this phone has them —
+     * none when the record is clearly another recording's than [song].
+     */
+    fun releasesOf(videoId: String, song: Song? = null): List<Release> {
+        val info = cached(videoId) ?: return emptyList()
+        return if (otherRecording(info, videoId, song)) emptyList() else info.releases
+    }
+
     /** Another YouTube id of the same recording that is in Liked Music (its heart), or null. */
     fun likedCopyOf(videoId: String?, song: com.music.bitchord.data.model.Song? = null): String? {
         if (videoId == null) return null
@@ -458,6 +467,20 @@ object Releases {
 
     /** BitChord Audio: the album [id] as this phone has it, without asking for it. */
     fun cachedAlbum(id: String): Album? = if (helper == null) null else albumById(id)
+
+    /** The album the Mac linked [folder] (relative to Biblioteca) to — this phone's copy only. */
+    fun cachedAlbumOfFolder(folder: String): Album? = if (helper == null) null else albumIdOfFolder(folder)?.let(::albumById)
+
+    /** Fetches what pCloud has newer about [folders]' albums (a few seconds at most), for [cachedAlbumOfFolder]. */
+    suspend fun refreshFolders(folders: Collection<String>) {
+        if (helper == null || folders.isEmpty()) return
+        withTimeoutOrNull(8_000) {
+            runCatching {
+                folders.map(::shard2).distinct().forEach { ensure("folders", it) }
+                folders.mapNotNull(::albumIdOfFolder).map(::shard2).distinct().forEach { ensure("albums", it) }
+            }
+        }
+    }
 
     /** The Biblioteca folder (relative, NFC) of the library file [fileId], or null. */
     fun folderOf(fileId: String): String? {

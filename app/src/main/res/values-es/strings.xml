@@ -1817,6 +1817,11 @@
     <string name="kept_downloaded_off">Descargar esta lista y mantenerla al día</string>
     <string name="appears_on_title">Aparece en…</string>
     <string name="appears_on_albums">Álbumes</string>
+    <string name="appears_on_kind_single">Single</string>
+    <string name="appears_on_kind_ep">EP</string>
+    <string name="appears_on_kind_album">Álbum</string>
+    <string name="appears_on_kind_soundtrack">Banda sonora</string>
+    <string name="appears_on_kind_compilation">Recopilatorio</string>
     <string name="appears_on_performances">Otras interpretaciones</string>
     <string name="appears_on_other_artists">Por otros artistas</string>
     <string name="appears_on_none">No hay otras interpretaciones</string>

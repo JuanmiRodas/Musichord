@@ -118,7 +118,7 @@ fun SongDnaPage(
         value = runCatching { SongInfoRepository.load(song) }.getOrNull()
     }
     val albums by produceState(AlbumAppearances.known(song), song.videoId) {
-        value = runCatching { AlbumAppearances.search(song) }.getOrDefault(value)
+        value = runCatching { AlbumAppearances.search(song) { value = it } }.getOrDefault(value)
     }
     val performances by produceState(SongFamily.cachedPerformances(song), song.videoId) {
         value = runCatching { SongFamily.performances(song) }.getOrDefault(value ?: emptyList())
@@ -322,7 +322,7 @@ fun SongDnaPage(
                     if (withPage.isNotEmpty()) {
                         LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                             items(withPage) { a ->
-                                Tile(a.cover, a.name, a.source, 112) {
+                                Tile(a.cover, a.name, albumLine(a), 112) {
                                     onClose?.invoke()
                                     SongDnaActions.openAlbum?.invoke(a.browseId!!, a.name, a.cover)
                                 }

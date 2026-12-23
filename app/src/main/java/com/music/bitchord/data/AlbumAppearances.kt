@@ -18,10 +18,23 @@ import kotlinx.coroutines.withTimeoutOrNull
  * "The same song" is the same title and artist exactly (a live version or a
  * remix is a song of its own). Known straight away from your Liked Music and
  * your pCloud files; [search] also asks YouTube Music, for the song's menu.
+ *
+ * Where a song is on is asked of everything that knows: the Mac's release mapping
+ * ([com.music.bitchord.data.library.Releases]) for every copy of the recording, each folder of
+ * yours it is in, the series catalog, your likes, and YouTube Music. [AlbumMerge] makes one list of it.
  */
 object AlbumAppearances {
 
-    data class Album(val name: String, val browseId: String?, val source: String, val cover: String? = null)
+    data class Album(
+        val name: String,
+        val browseId: String?,
+        val source: String,
+        val cover: String? = null,
+        /** "single", "ep", "album", "soundtrack", "compilation" when known. */
+        val type: String? = null,
+        /** "YYYY", "YYYY-MM" or "YYYY-MM-DD" when known. */
+        val date: String? = null,
+    )
 
     /**
      * BitChord Audio: the page of [song]'s own album — YouTube Music's, else the album of
@@ -212,41 +225,128 @@ object AlbumAppearances {
         return Album(name, id, source, s.thumbnailUrl)
     }
 
-    /** The albums [song] is known to be on, from what is on the phone already. */
-    fun known(song: Song): List<Album> {
+    /** Every id of [song]'s recording the song links and the release mapping tie to it; its own first. */
+    private fun idsOf(song: Song): Set<String> {
+        val links = com.music.bitchord.data.library.LibraryLinks
+        val out = linkedSetOf(song.videoId)
+        runCatching { out += links.membersOf(song.videoId, song) }
+        runCatching { com.music.bitchord.data.library.Releases.fileIdFor(song.videoId, song) }.getOrNull()?.let { file ->
+            out += file
+            runCatching { out += links.membersOf(file) }
+        }
+        return out.filterTo(LinkedHashSet()) { it == song.videoId || !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, it) }
+    }
+
+    /** The page of your pCloud album [name], when you have files on it. */
+    private fun ownPage(name: String?): String? = name?.takeIf { it.isNotBlank() }
+        ?.let { n -> com.music.bitchord.data.webdav.LibraryIndex.album(n).firstOrNull()?.albumName }
+        ?.let { LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, it) }
+
+    /** The page of an album the Mac mapped: YouTube Music's, else (a folder of yours) your own album's. */
+    private fun pageOfRelease(id: String, title: String): String? {
+        if (!id.startsWith("dir:")) return id
+        val file = com.music.bitchord.data.library.Releases.cachedAlbum(id)?.tracks.orEmpty()
+            .firstNotNullOfOrNull { t -> t.file?.let(com.music.bitchord.data.library.LibraryLinks::fileIdOf)?.let(WebDavRepository::song)?.albumName }
+        return ownPage(file) ?: ownPage(title)
+    }
+
+    /** The releases the Mac mapped the recording to, by any of its [ids]. */
+    private fun mapped(song: Song, ids: Collection<String>): List<Album> = ids.filter(LocalLikes::isYouTubeId).flatMap { id ->
+        com.music.bitchord.data.library.Releases.releasesOf(id, song).filter { it.title.isNotBlank() }.map { r ->
+            Album(r.title, pageOfRelease(r.id, r.title), "YouTube Music", r.thumbnail, r.type.ifBlank { null }, r.year?.toString())
+        }
+    }
+
+    /** The albums of yours the recording's files are on: the one the Mac linked the folder to, else the file's own. */
+    private fun ofFiles(ids: Collection<String>): List<Album> = ids.filter(WebDavConfig::isWebDavId).mapNotNull { id ->
+        val releases = com.music.bitchord.data.library.Releases
+        val names = com.music.bitchord.data.library.LibraryNames
+        val file = WebDavRepository.song(id)
+        releases.folderOf(id)?.let(releases::cachedAlbumOfFolder)?.let { a ->
+            val page = if (a.onYouTube) a.id else ownPage(file?.albumName) ?: pageOfRelease(a.id, a.title)
+            return@mapNotNull Album(a.title, page, "pCloud", a.thumbnail ?: file?.thumbnailUrl, a.type.ifBlank { null }, a.sortKey.ifBlank { null })
+        }
+        // An alias in another album's folder is no file of the listing: its folder says the album.
+        val path = names.pathOf(id) ?: return@mapNotNull null
+        val name = (if (file != null) file.albumName else names.releaseOf(path))
+            ?.takeIf { it.isNotBlank() && !names.isRoleAlbum(it, path) } ?: return@mapNotNull null
+        ownPage(name)?.let { Album(name, it, "pCloud", file?.thumbnailUrl) }
+    }
+
+    private fun named(song: Song): List<Album> {
         val key = keyOf(song.title, song.artist)
         val idx = index()
         val copies = listOf(song) + (key?.let { idx.byKey[it].orEmpty() + idx.files[it].orEmpty() }.orEmpty())
             .distinct().mapNotNull { id -> idx.likedById[id] ?: WebDavRepository.song(id) }.filter { same(song, it) }
         return copies.mapNotNull { s -> albumOf(s, if (WebDavConfig.isWebDavId(s.videoId)) "pCloud" else "YouTube Music") }
-            .distinctBy { norm(it.name) }
+    }
+
+    /** The albums [song] is known to be on, from what is on the phone already. */
+    fun known(song: Song): List<Album> {
+        val ids = idsOf(song)
+        return AlbumMerge.merge(song.title, mapped(song, ids) + ofFiles(ids) + named(song))
     }
 
     /** On more than one album (as far as is known here). */
     fun onSeveral(song: Song): Boolean = known(song).size > 1
 
-    /** [known], and what YouTube Music's song search says on top. */
-    suspend fun search(song: Song): List<Album> = withContext(Dispatchers.IO) {
-        // BitChord Audio: a song of the catalog: every release it is on there, first out first.
-        val catalog = runCatching { com.music.bitchord.data.catalog.CatalogAlbums.of(song) }.getOrDefault(emptyList()).map { r ->
-            Album(r.title, r.browseId, listOfNotNull(r.type?.replaceFirstChar { it.uppercase() }, r.date?.take(4)).joinToString(" · "), r.cover)
-        }
-        if (catalog.isNotEmpty()) return@withContext catalog
-        val known = known(song)
-        val key = keyOf(song.title, song.artist) ?: return@withContext known
-        val found = withTimeoutOrNull(8_000) {
+    /** What YouTube Music's search said of a song this run: a menu opened again doesn't ask again. */
+    private val searched = android.util.LruCache<String, List<Album>>(200)
+
+    private suspend fun onYouTube(song: Song): List<Album> {
+        val memo = song.videoId + "|" + song.title
+        searched.get(memo)?.let { return it }
+        if (YouTubeLimit.active()) return emptyList()
+        val matcher = com.music.bitchord.data.sources.OwnFileMatcher
+        val results = withTimeoutOrNull(8_000) {
             YtMusicRepository.search("${song.title} ${song.artist}", SearchFilter.SONGS).getOrNull()
-        }.orEmpty().mapNotNull { r ->
+        } ?: return emptyList()
+        val wanted = matcher.wantedKeys(song.title, song.artist)
+        return results.mapNotNull { r ->
             val s = when (r) {
                 is SearchResult.Track -> r.song
                 is SearchResult.TopTrack -> r.song
                 else -> null
             } ?: return@mapNotNull null
             // BitChord Audio: the same recording, not just the same title (a tribute, a live
-            // album, a re-recording of other length are other recordings).
-            if (keyOf(s.title, s.artist) != key || !same(song, s)) return@mapNotNull null
+            // album, a re-recording of other length are other recordings), in either script.
+            if (matcher.allKeys(s.title).none { it in wanted } || !matcher.sameArtist(song.artist, s.artist) || !same(song, s)) return@mapNotNull null
             albumOf(s, "YouTube Music")
+        }.also { searched.put(memo, it) }
+    }
+
+    /**
+     * Every album [song] is on: [known], with the newest mapping pCloud has, the series catalog's
+     * releases and what YouTube Music's song search adds. [soFar] gets the list as it grows.
+     */
+    suspend fun search(song: Song, soFar: (List<Album>) -> Unit = {}): List<Album> = withContext(Dispatchers.IO) {
+        val releases = com.music.bitchord.data.library.Releases
+        soFar(known(song))
+        val catalog = runCatching { com.music.bitchord.data.catalog.CatalogAlbums.of(song) }.getOrDefault(emptyList()).map { r ->
+            Album(r.title, r.browseId, "", r.cover, r.type, r.date)
         }
-        (known + found).distinctBy { norm(it.name) }
+        // The recording's other copies: by the links, the liked one, and your files of its name.
+        val liked = runCatching { likedCopy(song) }.getOrNull()
+        val files = runCatching {
+            com.music.bitchord.data.sources.OwnFileMatcher.matches(song.title, song.artist, seconds(song), song.albumName)
+        }.getOrDefault(emptyList()).filter { !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, it.videoId) }
+        val ids = LinkedHashSet(idsOf(song))
+        (listOfNotNull(liked) + files.take(12)).forEach { ids += idsOf(it) }
+        // The newest of what the Mac says about each (only what changed since is fetched).
+        withTimeoutOrNull(12_000) { ids.filter(LocalLikes::isYouTubeId).take(8).forEach { releases.of(it) } }
+        val own = LinkedHashSet(ids + idsOf(song))
+        releases.refreshFolders(own.mapNotNull(releases::folderOf).distinct().take(16))
+        releases.albumsById(own.filter(LocalLikes::isYouTubeId).flatMap { releases.releasesOf(it, song) }.map { it.id }.filter { it.startsWith("dir:") }.distinct())
+        val here = catalog + mapped(song, own) + ofFiles(own) + named(song) + files.mapNotNull { albumOf(it, "pCloud") }
+        soFar(AlbumMerge.merge(song.title, here))
+        val all = AlbumMerge.merge(song.title, here + onYouTube(song))
+        // An album known by name only: its page looked for, so that it opens.
+        val lost = all.filter { it.browseId == null }.take(3)
+        val pages = lost.associateWith { a ->
+            runCatching { com.music.bitchord.data.webdav.PcloudAlbums.resolveYouTubeAlbum(song.copy(albumName = a.name, albumId = null)) }.getOrNull() ?: ownPage(a.name)
+        }
+        AlbumMerge.merge(song.title, all.map { a -> pages[a]?.let { a.copy(browseId = it) } ?: a }).also { found ->
+            TrackLog.d("BitChord", "appears on: '${song.title}' — ${found.size} albums (${found.joinToString { it.name }}), ${found.count { it.browseId == null }} without a page")
+        }
     }
 }

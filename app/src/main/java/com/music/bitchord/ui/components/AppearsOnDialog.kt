@@ -56,7 +56,7 @@ fun AppearsOnHost(onOpenAlbum: (String, String, String?) -> Unit, onPlay: (Song)
     val close = { AppearsOn.song.value = null }
     val scope = rememberCoroutineScope()
     val albums by produceState(AlbumAppearances.known(song), song.videoId) {
-        value = runCatching { AlbumAppearances.search(song) }.getOrDefault(value)
+        value = runCatching { AlbumAppearances.search(song) { value = it } }.getOrDefault(value)
     }
     val performances by produceState(SongFamily.cachedPerformances(song), song.videoId) {
         value = runCatching { SongFamily.performances(song) }.getOrDefault(value ?: emptyList())
@@ -74,7 +74,7 @@ fun AppearsOnHost(onOpenAlbum: (String, String, String?) -> Unit, onPlay: (Song)
                 Heading(stringResource(R.string.appears_on_albums))
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     items(albums.filter { it.browseId != null }) { a ->
-                        Card(a.cover, a.name, a.source) {
+                        Card(a.cover, a.name, albumLine(a)) {
                             close()
                             onOpenAlbum(a.browseId!!, a.name, a.cover)
                         }
@@ -121,6 +121,20 @@ fun AppearsOnHost(onOpenAlbum: (String, String, String?) -> Unit, onPlay: (Song)
         confirmButton = {},
         dismissButton = { TextButton(onClick = close) { Text(stringResource(R.string.cancel)) } },
     )
+}
+
+/** Under an album's cover: what it is and its year ("Single · 2020"), else where it was found. */
+@Composable
+internal fun albumLine(a: AlbumAppearances.Album): String {
+    val kind = when (a.type) {
+        "single" -> R.string.appears_on_kind_single
+        "ep" -> R.string.appears_on_kind_ep
+        "album" -> R.string.appears_on_kind_album
+        "soundtrack" -> R.string.appears_on_kind_soundtrack
+        "compilation" -> R.string.appears_on_kind_compilation
+        else -> null
+    }?.let { stringResource(it) }
+    return listOfNotNull(kind, a.date?.take(4)).joinToString(" · ").ifBlank { a.source }
 }
 
 @Composable

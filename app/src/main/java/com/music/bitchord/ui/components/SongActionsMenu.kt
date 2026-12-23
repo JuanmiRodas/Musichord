@@ -605,7 +605,7 @@ fun SongActionsMenu(
             notSameVersion,
             appearancesVersion,
         ) {
-            value = runCatching { com.music.bitchord.data.AlbumAppearances.search(song) }.getOrDefault(value)
+            value = runCatching { com.music.bitchord.data.AlbumAppearances.search(song) { value = it } }.getOrDefault(value)
         }
         // BitChord Audio: "Open album" (this copy's own — YouTube Music's or your pCloud
         // album) and "Appears on…" (its other albums, performances, and other artists' versions).
