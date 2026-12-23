@@ -74,6 +74,7 @@ import com.music.bitchord.data.model.TopPickMood
 import com.music.bitchord.data.model.UiState
 import java.util.Locale
 import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.ui.components.CompactSongRowSkeleton
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
 import com.music.bitchord.ui.components.RowMoreButton
@@ -134,6 +135,11 @@ fun HomeScreen(
     onLoadMore: (() -> Unit)? = null,
     loadingMore: Boolean = false,
     recentlyPlayedLoading: Boolean = false,
+    /**
+     * BitChord Audio: the row that leads the feed whatever becomes of it — while it loads and when
+     * it fails. Once the feed is there, [state] has it, under the same title. Null for none.
+     */
+    favorites: HomeShelf? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
     /**
@@ -218,16 +224,21 @@ fun HomeScreen(
             extraCard?.let { card -> item(key = "bitchord-extra") { card() } }
             when (state) {
                 is UiState.Loading -> {
-                    if (recentlyPlayedLoading) {
+                    if (favorites != null) {
+                        favoritesRow(favorites, onItemClick, onItemLongPress, recentlyPlayedLoading)
+                    } else if (recentlyPlayedLoading) {
                         recentlyPlayedSkeleton()
                     }
                     feedSkeleton()
                 }
-                is UiState.Error -> item {
-                    MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
+                is UiState.Error -> {
+                    favorites?.let { favoritesRow(it, onItemClick, onItemLongPress, recentlyPlayedLoading) }
+                    item {
+                        MessageState(state.message, actionLabel = stringResource(Res.string.retry), onAction = onRetry)
+                    }
                 }
                 is UiState.Success -> {
-                    if (recentlyPlayedLoading) {
+                    if (recentlyPlayedLoading && favorites == null) {
                         recentlyPlayedSkeleton()
                     }
                     itemsIndexedShelves(
@@ -238,6 +249,7 @@ fun HomeScreen(
                         onItemLongPress = onItemLongPress,
                         currentSong = currentSong,
                         isPlaying = isPlaying,
+                        fillingTitle = favorites?.title.takeIf { recentlyPlayedLoading },
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
@@ -268,6 +280,23 @@ fun HomeScreen(
     }
 }
 
+/** [shelf] alone at the head of a feed that isn't there. */
+private fun androidx.compose.foundation.lazy.LazyListScope.favoritesRow(
+    shelf: HomeShelf,
+    onItemClick: (ShelfItem, String) -> Unit,
+    onItemLongPress: ((ShelfItem) -> Unit)?,
+    filling: Boolean,
+) = item(key = "favorites") {
+    RecentShelf(
+        shelf = shelf,
+        onItemClick = { onItemClick(it, shelf.title) },
+        onItemLongPress = onItemLongPress,
+        currentSong = null,
+        isPlaying = false,
+        filling = filling,
+    )
+}
+
 /** Recents mirrors the artist page's top-tracks pager; other shelves use square cards. */
 private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     shelves: List<HomeShelf>,
@@ -277,6 +306,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     isPlaying: Boolean,
     onMoodClick: ((TopPickMood, String) -> Unit)? = null,
     onMoodsShowAll: () -> Unit = {},
+    /** The title of the row whose recent plays are still being read, if any. */
+    fillingTitle: String? = null,
 ) {
     shelves.forEachIndexed { index, shelf ->
         // Find Your Mood follows the lead shelf, as on Apple Music's Home.
@@ -296,6 +327,7 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                     onItemLongPress = onItemLongPress,
                     currentSong = currentSong,
                     isPlaying = isPlaying,
+                    filling = shelf.title == fillingTitle,
                 )
             } else {
                 Shelf(
@@ -318,6 +350,8 @@ private fun RecentShelf(
     onItemLongPress: ((ShelfItem) -> Unit)?,
     currentSong: Song?,
     isPlaying: Boolean,
+    /** More rows are on their way: the first column keeps their place. */
+    filling: Boolean = false,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
         RecentSectionHeader(title = localizeShelfTitle(shelf.title), subtitle = localizeShelfSubtitle(shelf.subtitle))
@@ -338,6 +372,9 @@ private fun RecentShelf(
                                 isCurrent = isCurrentItem(item),
                                 isPlaying = isCurrentItem(item) && isPlaying,
                             )
+                        }
+                        if (filling && shelf.items.size < RECENT_TRACKS_PER_COLUMN) {
+                            for (i in column.size until RECENT_TRACKS_PER_COLUMN) CompactSongRowSkeleton(i)
                         }
                     }
                 }

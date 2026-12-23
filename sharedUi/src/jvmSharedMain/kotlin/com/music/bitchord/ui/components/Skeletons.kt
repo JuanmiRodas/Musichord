@@ -325,7 +325,7 @@ fun LazyListScope.detailSkeleton(isArtist: Boolean) {
 
 /** The tighter row used inside the artist page's top-songs pager. */
 @Composable
-private fun CompactSongRowSkeleton(index: Int) {
+internal fun CompactSongRowSkeleton(index: Int) {
     Row(
         modifier = Modifier.fillMaxWidth().padding(vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,

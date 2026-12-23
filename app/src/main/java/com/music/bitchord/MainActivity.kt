@@ -896,23 +896,24 @@ private fun BitChordApp(
     val homeMixCard by com.music.bitchord.data.HomeSections.mixCard.collectAsStateWithLifecycle()
     val homeRecentlyPlayedLoading by viewModel.homeRecentlyPlayedLoading.collectAsStateWithLifecycle()
     val favoritesTitle = stringResource(R.string.home_favorites_and_recents)
-    val visibleHomeState = remember(homeState, hideHomeVideos, hideRecents, homeOrder, homeHidden, signedIn, homeRecentlyPlayedLoading, favoritesTitle) {
+    val visibleHomeState = remember(homeState, hideHomeVideos, hideRecents, homeOrder, homeHidden, signedIn, favoritesTitle) {
         val loaded = homeState as? UiState.Success
         if (loaded != null) {
             var shelves = loaded.data
             if (hideRecents) shelves = shelves.filterNot { it.title == YtMusicRepository.RECENT_TITLE }
             if (hideHomeVideos) shelves = shelves.withoutVideos()
-            // BitChord Audio: Liked Music always leads the recent plays; while those are still
-            // being read, their placeholder has the row's place.
-            val waiting = homeRecentlyPlayedLoading && !hideRecents && loaded.data.none { it.title == YtMusicRepository.RECENT_TITLE }
+            // BitChord Audio: Liked Music always leads the recent plays, there yet or not.
             val chosen = com.music.bitchord.data.HomeSections.apply(shelves)
             UiState.Success(
-                if (!signedIn || waiting) chosen
+                if (!signedIn) chosen
                 else com.music.bitchord.data.HomeSections.withFavorites(chosen, viewModel.likedMusicCard, favoritesTitle),
             )
         } else {
             homeState
         }
+    }
+    val homeFavorites = remember(signedIn, favoritesTitle) {
+        if (signedIn) com.music.bitchord.data.HomeSections.withFavorites(emptyList(), viewModel.likedMusicCard, favoritesTitle).first() else null
     }
     val homeLoadingMore by viewModel.homeLoadingMore.collectAsStateWithLifecycle()
     val topPicks by viewModel.topPicks.collectAsStateWithLifecycle()
@@ -3889,6 +3890,7 @@ private fun BitChordApp(
                                 onLoadMore = viewModel::loadMoreHome,
                                 loadingMore = homeLoadingMore,
                                 recentlyPlayedLoading = homeRecentlyPlayedLoading && !hideRecents,
+                                favorites = homeFavorites,
                                 topPicks = topPicks,
                                 topPicksLoading = topPicksLoading,
                                 listenerName = account?.name,
