@@ -84,13 +84,19 @@ object InnerTubeXResolver {
      *   WebView one. Null where there is none, which leaves the clients that
      *   need a PoToken out of the catalog.
      */
-    fun init(filesDir: File, store: ConfigStore, poTokenProvider: TokenProvider?) {
+    fun init(
+        filesDir: File,
+        store: ConfigStore,
+        poTokenProvider: TokenProvider?,
+        /** BitChord Audio: what the first [warm] waits for; a song that needs YouTube before then prepares it itself. */
+        warmWhen: suspend () -> Unit = { delay(WARM_DELAY_MS) },
+    ) {
         prefs = store
         poTokens = poTokenProvider
         playerDir = File(filesDir, "innertubex_players").apply { mkdirs() }
         scope.launch {
             cipherService.setPreprocessedPlayerCache(::readPlayer, ::writePlayer)
-            warm(WARM_DELAY_MS)
+            warm(warmWhen)
         }
     }
 
@@ -100,10 +106,10 @@ object InnerTubeXResolver {
      * BotGuard WebView behind WEB_REMIX's PoToken. Measured cold, those put an
      * age-restricted track 15-20s from first audio when paid on the play path.
      */
-    private fun warm(delayMs: Long) {
+    private fun warm(wait: suspend () -> Unit = {}) {
         warmup?.cancel()
         warmup = scope.launch(WarmingUp) {
-            delay(delayMs)
+            wait()
             val start = MonotonicClock.nowMs()
             runCatching {
                 innerTube.cookie = Innertube.cookie
@@ -466,7 +472,7 @@ object InnerTubeXResolver {
         excluded.clear()
         minted.clear()
         // A new cookie or visitor means a new player config and PoToken binding.
-        if (prefs != null) warm(0)
+        if (prefs != null) warm()
         _sessionGeneration.update { it + 1 }
     }
 

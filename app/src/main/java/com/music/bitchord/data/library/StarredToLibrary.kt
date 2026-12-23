@@ -82,7 +82,9 @@ object StarredToLibrary {
     private const val MINUTE = 60_000L
     private const val HOUR = 60 * MINUTE
     private const val DAY = 24 * HOUR
-    private const val FOLDERS_FRESH_MS = 10 * MINUTE
+    private const val FOLDERS_SURE_MS = 10 * MINUTE
+    /** The list is some 11 requests: once a day, unless an artist isn't in it or a song couldn't be put where it says. */
+    private const val FOLDERS_FRESH_MS = 24 * HOUR
     /** A folder's listing takes some memory for a moment. */
     private const val MEMORY_MB = 430
 
@@ -254,6 +256,8 @@ object StarredToLibrary {
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Throwable) {
+                    // A folder renamed since they were listed, perhaps.
+                    if (System.currentTimeMillis() - foldersAt > FOLDERS_SURE_MS) foldersAt = 0L
                     Outcome.Later(Why.FAILED, e.message ?: e.javaClass.simpleName)
                 }
                 // Un-starred meanwhile: nothing more to do about it.
@@ -322,6 +326,8 @@ object StarredToLibrary {
             is Found.Several -> FilingAssistant.artistFolder(song, credits, f.paths)?.path
                 ?: return Outcome.Later(Why.ARTIST, "which folder of ${f.paths} isn't clear")
             Found.None -> {
+                // BitChord Audio: from a list of some hours ago: they may have a folder by now.
+                if (System.currentTimeMillis() - foldersAt > FOLDERS_SURE_MS) { foldersAt = 0L; return file(ctx, starred) }
                 val said = FilingAssistant.artistFolder(song, credits, names) ?: return Outcome.Later(Why.ARTIST, "no folder found for '${credits.first()}', and the assistant doesn't say")
                 said.path ?: newArtistFolder(drive, song, credits)?.also { fresh = it } ?: return Outcome.Later(Why.NO_FOLDER, "'${credits.first()}' has no folder in the library")
             }
@@ -461,7 +467,13 @@ object StarredToLibrary {
 
     /** Every artist's folder in the library as pCloud has them now, with its address. */
     private suspend fun folders(drive: Drive): Map<String, String> {
-        if (folders.isNotEmpty() && System.currentTimeMillis() - foldersAt < FOLDERS_FRESH_MS) return folders
+        fun known() = folders.isNotEmpty() && System.currentTimeMillis() - foldersAt in 0 until FOLDERS_FRESH_MS
+        if (known()) return folders
+        if (foldersAt == 0L && !foldersRead) {
+            foldersRead = true
+            readFolders(drive.base)
+            if (known()) return folders
+        }
         JapaneseReading.tokenizerNow() // The names in kanji are compared by their reading.
         val top = drive.inside(drive.base)
         val all = LinkedHashMap(top)
@@ -488,8 +500,33 @@ object StarredToLibrary {
         kinds = sorts
         folders = artists.mapNotNull { a -> all[a]?.let { a to it } }.toMap()
         foldersAt = System.currentTimeMillis()
+        saveFolders(drive.base)
         TrackLog.d(TAG, "starred to pCloud: ${folders.size} artists' folders in the library")
         return folders
+    }
+
+    @Volatile private var foldersRead = false
+    private fun foldersFile() = app?.let { File(it.filesDir, "library_folders.json") }
+
+    /** BitChord Audio: the folders as listed in an earlier run, for the same library. */
+    private fun readFolders(base: String) {
+        runCatching {
+            val o = org.json.JSONObject(foldersFile()?.takeIf { it.isFile }?.readText() ?: return)
+            if (o.optString("base") != base) return
+            fun map(k: String) = o.getJSONObject(k).let { m -> m.keys().asSequence().associateWith { m.getString(it) } }
+            kinds = map("kinds")
+            folders = map("folders")
+            foldersAt = o.getLong("at")
+        }
+    }
+
+    private fun saveFolders(base: String) {
+        runCatching {
+            foldersFile()?.writeText(
+                org.json.JSONObject().put("base", base).put("at", foldersAt)
+                    .put("kinds", org.json.JSONObject(kinds)).put("folders", org.json.JSONObject(folders)).toString(),
+            )
+        }
     }
 
     private fun filesIn(folder: String): Int = LibraryIndex.under(LibraryRoot.name + "/" + folder).size

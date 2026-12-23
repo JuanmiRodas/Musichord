@@ -90,6 +90,9 @@ object SeriesEdits {
     private var soon: Job? = null
 
     private val _changed = MutableSharedFlow<String>(extraBufferCapacity = 64)
+    /** How many changes [series] has had: a page kept as it was shown is only good with the same ones. */
+    fun countOf(series: String): Int = history().count { it.series == series }
+
     /** The page ("anime/pokemon") whose lists have just changed. */
     val changed: SharedFlow<String> = _changed
 

@@ -176,9 +176,24 @@ object TrackLog {
      * BitChord Audio: every line held, oldest first, as text — for the
      * background log and crash reports (see the app's CrashLog).
      */
-    fun recent(): String {
+    fun recent(): String = textOf(synchronized(lines) { lines.toList() })
+
+    /**
+     * BitChord Audio: the lines logged after the first [from] ones, as [recent] writes them, and
+     * how many have been logged by now: what to ask from the next time. Lines let go of before
+     * being asked for are told of, not skipped in silence.
+     */
+    fun since(from: Long): Pair<String, Long> {
+        val (copy, to) = synchronized(lines) {
+            val first = written - lines.size
+            lines.drop((from - first).coerceAtLeast(0L).toInt()) to written
+        }
+        val lost = to - copy.size - from
+        return ((if (lost > 0) "… $lost lines were let go of before they were sent\n" else "") + textOf(copy)) to to
+    }
+
+    private fun textOf(copy: List<Line>): String {
         val fmt = java.text.SimpleDateFormat("MM-dd HH:mm:ss.SSS", java.util.Locale.ROOT)
-        val copy = synchronized(lines) { lines.toList() }
         return buildString {
             for (l in copy) {
                 append(fmt.format(java.util.Date(l.at))).append(' ').append(l.level).append(' ')

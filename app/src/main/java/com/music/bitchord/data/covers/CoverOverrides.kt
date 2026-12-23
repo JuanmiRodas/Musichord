@@ -173,6 +173,9 @@ object CoverOverrides {
         push(text)
     }
 
+    /** What your picks are now, the same from one run to the next until one changes. */
+    fun stamp(): String = local?.let { "${it.length()}:${it.lastModified()}" }.orEmpty()
+
     private val doc = object : CloudDocs.Store {
         override fun snapshot(): Map<String, String> = HashMap(covers)
         override fun apply(changes: Map<String, String?>) {

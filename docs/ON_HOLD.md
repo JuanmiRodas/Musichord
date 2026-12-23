@@ -74,7 +74,7 @@ speaker 8 songs ahead).
 - In the app: Settings → **Send the log to GitHub** → repo
   `JuanmiRodas/bitchord-logs` + a fine-grained token (that repo only,
   Contents: read and write). Then "Send now" after anything goes wrong.
-- The session log is also saved to pCloud `.bitchord-audio/logs/` every 5 minutes.
+- The session log is also saved to pCloud `.bitchord-audio/logs/` every 5 minutes, only the new lines each time (`….log`, `….p002.log`, …).
 
 ---
 

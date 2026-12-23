@@ -131,10 +131,16 @@ object LibraryAlbums {
         )
     }
 
+    /** BitChord Audio: the last answer, and what it was worked out from. */
+    private class Made(val saved: List<ShelfItem>, val own: List<Own>, val likes: Set<Long>, val byAlbum: Map<String, Int>, val at: Long, val items: List<ShelfItem>)
+    @Volatile private var made: Made? = null
+    private const val MADE_KEPT_MS = 60 * 60_000L
+
     /**
      * YouTube Music's Albums shelf ([saved], null when it has none) as the Library shows it, or
      * null when there is nothing to show.
      */
+    @Synchronized
     fun shelf(saved: HomeShelf?, title: String): HomeShelf? {
         val own = OwnLibrary.ownAlbums()
         val mine = saved?.items.orEmpty()
@@ -144,12 +150,19 @@ object LibraryAlbums {
         } else {
             val likes = likedFiles()
             val byAlbum = likedByAlbum()
+            // The likes that arrive while the app opens mostly change none of this.
+            val counts = byAlbum.mapValues { it.value.size }
+            val now0 = System.currentTimeMillis()
+            made?.takeIf { it.own === own && it.saved == mine && it.byAlbum == counts && it.likes == likes && now0 - it.at in 0 until MADE_KEPT_MS }?.let {
+                return if (it.items.isEmpty()) null else (saved ?: HomeShelf(title = title, items = emptyList())).copy(items = it.items)
+            }
             val theirs = likedAlbums(byAlbum)
             val picked = pick(mine, own, theirs, likes, { c -> byAlbum[c.browseId]?.size ?: 0 })
             // How many more or fewer another share would show.
             val at = listOf(30, 50).joinToString { p -> "$p %: " + (own.count { !it.single && enough(it.liked(likes), it.official, it.songs, p) }) }
             val now = own.count { !it.single && enough(it.liked(likes), it.official, it.songs) }
             TrackLog.d("BitChord", "library albums: ${picked.size} shown, of ${own.size} in pCloud and ${mine.size} saved; $now of pCloud's by $LIKED_PERCENT % liked ($at); ${theirs.count { it.official == null }} on YouTube Music with no track list yet; ${likes.size} liked files")
+            made = Made(mine, own, likes, counts, now0, picked)
             picked
         }
         if (items.isEmpty()) return null

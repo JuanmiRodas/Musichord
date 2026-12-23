@@ -18,7 +18,7 @@ import java.security.MessageDigest
  *
  * Each file is checked with pCloud when it is used — a page opened, a song played — not all
  * of them when the app opens: the folder holding it is listed (one request, at most every
- * couple of minutes per folder) and the copy kept here is brought again only when pCloud's
+ * couple of minutes per folder; a page's whole folder, with those in it, in one) and the copy kept here is brought again only when pCloud's
  * size or date for it changed. So what the Mac rewrites shows the next time it is opened.
  * `manifest.json` (every file's path) is read once a day, or sooner when a page it doesn't
  * list is asked for. Without a connection the last copy is used.
@@ -149,8 +149,10 @@ object CatalogStore {
     private suspend fun ensureFresh(path: String) {
         val d = dir ?: return
         val local = File(d, path)
+        val page = pageFolderOf(path)
+        if (page != null) lockOf("$page/").withLock { listPage(page) }
         val folder = path.substringBeforeLast('/', "")
-        lockOf("$folder/").withLock { listFolder(folder) }
+        if (page == null || folderListedAt[page] !in fresh()) lockOf("$folder/").withLock { listFolder(folder) }
         // BitChord Audio: one at a time per file. A page asked for twice at once brought each of
         // its files twice, and the two writes of a new file could leave it with none.
         lockOf(path).withLock { bring(path, local) }
@@ -169,6 +171,43 @@ object CatalogStore {
     private val locks = java.util.concurrent.ConcurrentHashMap<String, Mutex>()
 
     private fun lockOf(key: String): Mutex = locks.getOrPut(key) { Mutex() }
+
+    /** The folder of the page [path] is part of ("anime/pokemon" for "anime/pokemon/openings/x.json"); null for the catalog's other files. */
+    internal fun pageFolderOf(path: String): String? =
+        path.split('/').takeIf { it.size >= 3 && (it[0] == "anime" || it[0] == "games") }?.let { "${it[0]}/${it[1]}" }
+
+    private fun fresh(): LongRange = System.currentTimeMillis().let { it - FOLDER_FRESH_MS + 1..it }
+
+    /** Pages whose folder pCloud didn't list whole: folder by folder, for the rest of this run. */
+    private val notWhole = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /**
+     * BitChord Audio: the page's folder and those in it (openings, endings, albums…), in one
+     * request: opening a page listed each one on its own, seven for a series.
+     */
+    private suspend fun listPage(page: String) {
+        if (page in notWhole || folderListedAt[page] in fresh()) return
+        val root = SeriesCatalog.rootUrl() ?: return
+        val all = WebDavClient.tree(root + SeriesCatalog.encodePath(page) + "/", AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
+        val listing = all.getOrNull() ?: run {
+            // Not answered: the copies here serve until the next time. Answered otherwise: folder by folder.
+            if (all.exceptionOrNull() is java.io.IOException) folderListedAt[page] = System.currentTimeMillis() else notWhole += page
+            return
+        }
+        val now = HashMap<String, String>()
+        for (e in listing) {
+            if (e.isCollection) continue
+            val path = SeriesCatalog.pathOfUrl(e.url)?.takeIf { it.startsWith("$page/") } ?: continue
+            now[path] = "${e.size ?: ""}|${e.modified ?: ""}"
+        }
+        if (now.isEmpty()) { notWhole += page; return }
+        remoteStamps.keys.removeAll { it.startsWith("$page/") && it !in now }
+        remoteStamps += now
+        folderListedAt[page] = System.currentTimeMillis()
+    }
+
+    /** What pCloud's files of the page [page] are now, as last listed: the same mark, the same page. */
+    fun markOf(page: String): Int = remoteStamps.entries.filter { it.key.startsWith("$page/") }.sumOf { it.key.hashCode() * 31 + it.value.hashCode() }
 
     private suspend fun listFolder(folder: String) {
         val now = System.currentTimeMillis()

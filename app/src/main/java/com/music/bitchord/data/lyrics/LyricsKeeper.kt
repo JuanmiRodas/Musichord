@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -440,6 +441,40 @@ object LyricsKeeper {
     private const val RECHECKED = "rechecked:"
     private fun tried(pass: String, s: Song) = prefs?.contains(pass + s.videoId) == true
     private fun markTried(pass: String, s: Song) { prefs?.edit()?.putBoolean(pass + s.videoId, true)?.apply() }
+
+    /** Songs whose lyrics were looked for before they played, this run. */
+    private val ahead = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    fun lookedAhead(videoId: String): Boolean = videoId in ahead
+
+    /**
+     * BitChord Audio: the lyrics of the song coming next, looked for while the one before it plays
+     * and kept, so they are there when it starts. Nothing is asked for one with word-by-word
+     * lyrics saved, or with ones you picked or timed; once a run for the rest.
+     */
+    suspend fun lookAhead(song: Song) = withContext(Dispatchers.IO) {
+        val ctx = app ?: return@withContext
+        val id = song.videoId
+        if (!AppSettings.syncedLyrics.value || AppSettings.meteredConnection.value == null || id in ahead) return@withContext
+        runCatching { adoptTwin(song) }
+        val kept = EditedLyrics.get(id)
+        if (kept != null && (kept.any { it.isWordSynced } || !mayUpgrade(id))) return@withContext
+        // Your own lyrics, beside the file or in it, come first when it plays: nothing to look for.
+        if (kept == null && BadLyrics.OWN !in BadLyrics.flagged(id)) {
+            if (AppSettings.ownLyricsFirst.value &&
+                SidecarLyrics.forSong(ctx, id, song.localUri, song.localPath, listOf(song.title), listOf(song.artist)) != null
+            ) return@withContext
+            if (song.localUri?.let { EmbeddedLyrics.forUri(ctx, it) }?.let(EmbeddedLyrics::isSynced) == true) return@withContext
+        }
+        val found = withTimeoutOrNull(60_000) { lookUp(song, wordsOnly = kept?.any { it.timeMs > 0 } == true) }
+        ahead += id
+        TrackLog.d(TAG, "lyrics: '${song.title}' looked for before it plays: " + if (found == null) "nothing better" else if (found.any { it.isWordSynced }) "word by word" else "by lines")
+        if (found == null) return@withContext
+        if (kept == null) return@withContext keep(song, found)
+        val japanese = LyricsSearchAll.namesJapanese(song) || LyricsQuality.looksJapanese(found) || LyricsQuality.looksJapanese(kept)
+        val length = song.durationMillis()
+        if (LyricsSearchAll.score(found, length, japanese) > LyricsSearchAll.score(kept, length, japanese)) keep(song, found, upgrade = true)
+    }
 
     /** The best lyrics for [s]; [wordsOnly]: it has timed ones already, so only word by word will do. */
     private suspend fun lookUp(s: Song, wordsOnly: Boolean = false): List<LyricLine>? {

@@ -82,12 +82,8 @@ object CrashLog {
                 delay(60_000)
                 runCatching { upload() }
                 runCatching { syncNotes() }
-                var sent = -1L
                 while (true) {
-                    if (TrackLog.written != sent) {
-                        sent = TrackLog.written
-                        runCatching { uploadSession() }
-                    }
+                    runCatching { uploadSession() }
                     delay(300_000)
                 }
             }
@@ -102,7 +98,7 @@ object CrashLog {
         }
     }
 
-    private fun header(): String = buildString {
+    internal fun header(): String = buildString {
         val pm = app?.packageManager
         val version = runCatching { pm?.getPackageInfo(app!!.packageName, 0)?.versionName }.getOrNull()
         append("BitChord Audio ").append(version ?: "?").append('\n')
@@ -235,7 +231,8 @@ object CrashLog {
         }
     }
 
-    private val sessionName = "session-${SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT).format(Date())}.log"
+    private val sessionName = "session-${SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT).format(Date())}"
+    private val sessionParts = LogParts(header = { header() })
 
     /**
      * BitChord Audio: the notes kept with the app's code (`docs/ON_HOLD.md` —
@@ -260,17 +257,21 @@ object CrashLog {
         if (ok) prefs.edit().putInt("notesHash", hash).apply()
     }
 
-    /** This run's log to pCloud (`.bitchord-audio/logs/`), the same file updated. */
+    /** This run's log to pCloud (`.bitchord-audio/logs/`): each time only its new lines, in a file of their own ([LogParts]). */
     private suspend fun uploadSession() {
         val base = AppSettings.webdavUrl.value
         if (!WebDavConfig.isConfigured(base)) return
+        val part = sessionParts.next() ?: return
         val remote = WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/logs/"
         val u = AppSettings.webdavUsername.value
         val p = AppSettings.webdavPassword.value
-        WebDavClient.ensureCollection(WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/", u, p)
-        WebDavClient.ensureCollection(remote, u, p)
-        val bytes = sessionText().toByteArray()
-        WebDavClient.putFile(remote + sessionName, bytes.inputStream(), bytes.size.toLong(), "text/plain", u, p, overwrite = true)
+        if (part.number == 1) {
+            WebDavClient.ensureCollection(WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/", u, p)
+            WebDavClient.ensureCollection(remote, u, p)
+        }
+        val bytes = part.text.toByteArray()
+        val sent = WebDavClient.putFile(remote + LogParts.nameOf(sessionName, part.number), bytes.inputStream(), bytes.size.toLong(), "text/plain", u, p, overwrite = true)
+        if (sent.isSuccess) sessionParts.arrived(part)
     }
 
     /** Shares the reports and the logs (this run's and the last). */

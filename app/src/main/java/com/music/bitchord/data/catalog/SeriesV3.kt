@@ -321,6 +321,10 @@ object SeriesV3 {
         }.groupingBy { it }.eachCount().values
     }
 
+    /** BitChord Audio: what the page [series] ("anime/pokemon") is made from, as last checked: its files, your changes and your library. */
+    fun markOf(series: String): String =
+        "${CatalogStore.markOf(series)}/${SeriesEdits.countOf(series)}/${WebDavRepository.version()}"
+
     /** What [section] lists: its files, in order; null when none can be read. */
     suspend fun section(page: Page, section: Section): List<Item>? = section(page, section, LibraryJoin(page.kind, page.id))
 

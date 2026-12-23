@@ -27,20 +27,22 @@ import java.util.Locale
  * by hand. Set up in Settings with the repository ("owner/name") and a token
  * that can only write to that repository.
  *
- * Every two minutes, when there is something new: this run's log goes to
- * `logs/<phone>/<day>/<time the app started>.log` (the same file, updated), and
- * each crash or exit report once to `logs/<phone>/reports/`. Also "Send now".
+ * Every five minutes, when there is something new, the new lines go to
+ * `logs/<phone>/<day>/<time the app started>.log`, then `….p002.log`, `….p003.log`… ([LogParts]),
+ * and each crash or exit report once to `logs/<phone>/reports/`. Also "Send now".
  */
 object LogUpload {
 
     private const val PREFS = "bitchord_log_upload"
+    private const val EVERY_MS = 5 * 60_000L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val lock = Mutex()
 
     private var app: Context? = null
     private val started = Date()
-    private var sessionSha: String? = null
-    private var lastWritten = -1L
+    @Volatile private var parts = newParts()
+
+    private fun newParts() = LogParts(header = { CrashLog.header() })
 
     private val _repo = MutableStateFlow("")
     val repo: StateFlow<String> = _repo.asStateFlow()
@@ -62,17 +64,11 @@ object LogUpload {
         scope.launch {
             delay(30_000)
             while (true) {
-                val sent = runCatching { send(force = false) }.getOrDefault(0)
-                delay(waitAfter(sent))
+                runCatching { send() }
+                delay(EVERY_MS)
             }
         }
     }
-
-    /**
-     * BitChord Audio: GitHub takes the file whole each time, so the longer it is the less often
-     * it goes: every 2 minutes at first, every 15 from some 300 KB on (a day sent 27 MB).
-     */
-    internal fun waitAfter(bytes: Int): Long = (bytes / 40_000L * 2 * 60_000L).coerceIn(2 * 60_000L, 15 * 60_000L)
 
     fun configure(repo: String, token: String?) {
         val clean = repo.trim().removePrefix("https://github.com/").trim('/')
@@ -81,8 +77,8 @@ object LogUpload {
             if (token != null) putString("token", token.trim())
         }?.apply()
         _repo.value = clean
-        sessionSha = null
-        lastWritten = -1L
+        // Another repository has none of this run's log.
+        parts = newParts()
         sendNow()
     }
 
@@ -100,25 +96,20 @@ object LogUpload {
     }
 
     fun sendNow() {
-        scope.launch { runCatching { send(force = true) }.onFailure { _status.value = it.message } }
+        scope.launch { runCatching { send() }.onFailure { _status.value = it.message } }
     }
 
     private val device: String get() = (Build.MANUFACTURER + "-" + Build.MODEL).replace(Regex("[^A-Za-z0-9_-]"), "_")
 
-    /** The size of the log sent; 0 when there was nothing to send. */
-    private suspend fun send(force: Boolean): Int = lock.withLock {
-        if (!configured) return@withLock 0
-        if (!force && TrackLog.written == lastWritten) return@withLock 0
-        val written = TrackLog.written
+    private suspend fun send(): Unit = lock.withLock {
+        if (!configured) return@withLock
+        val log = parts
+        val part = log.next()
         val day = SimpleDateFormat("yyyy-MM-dd", Locale.ROOT).format(started)
         val time = SimpleDateFormat("HH-mm-ss", Locale.ROOT).format(started)
-        val text = CrashLog.sessionText().toByteArray()
-        val path = "logs/$device/$day/$time.log"
-        val sha = put(path, text, "log $day $time", sessionSha ?: shaOf(path))
-        if (sha != null) {
-            sessionSha = sha
-            lastWritten = written
-        }
+        // One that arrived without our hearing so is written over, with the lines since: see [put].
+        val ok = part == null || put("logs/$device/$day/${LogParts.nameOf(time, part.number)}", part.text.toByteArray(), "log $day $time part ${part.number}", null) != null
+        if (ok && part != null) log.arrived(part)
         // Reports, once each.
         val p = prefs()
         for (f in CrashLog.reportFileList()) {
@@ -127,10 +118,9 @@ object LogUpload {
             val rPath = "logs/$device/reports/${f.name}"
             if (put(rPath, f.readBytes(), "report ${f.name}", shaOf(rPath)) != null) p?.edit()?.putBoolean(key, true)?.apply()
         }
-        if (sha != null) {
+        if (ok) {
             _status.value = "ok " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date())
         }
-        text.size
     }
 
     private fun connection(path: String, method: String): HttpURLConnection {

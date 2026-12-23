@@ -75,6 +75,7 @@ object OwnLibrary {
 
     fun init(context: Context) {
         file = File(context.filesDir, "uploads.json")
+        mineFile = File(context.filesDir, "own_shelves.bin")
         reading = scope.launch {
             val saved = file?.let { SongListStore.load(it) } ?: return@launch
             _uploads.value = saved.songs
@@ -82,6 +83,9 @@ object OwnLibrary {
             refreshedAt = saved.savedAt.coerceAtMost(System.currentTimeMillis())
         }
     }
+
+    /** Your uploads as kept on the phone are in: what is worked out before is worked out again. */
+    suspend fun awaitUploads() { reading?.join() }
 
     /** Your uploads, read again from YouTube Music (signed in) at most every 6 hours. */
     fun refreshUploads(force: Boolean = false) {
@@ -346,8 +350,26 @@ object OwnLibrary {
         val uploads = _uploads.value
         shelvesOf?.takeIf { it.first == version && it.second === uploads }?.let { return it.third }
         return synchronized(shelvesLock) {
-            shelvesOf?.takeIf { it.first == version && it.second === uploads }?.third ?: buildShelves(version, uploads)
+            shelvesOf?.takeIf { it.first == version && it.second === uploads }?.third ?: keptShelves(version, uploads) ?: buildShelves(version, uploads)
         }
+    }
+
+    // BitChord Audio: worked out from the whole library read into memory (some 50 MB) at every
+    // opening of the app; now once for each library, and once a day for what else goes into it
+    // (track lists learned at night, covers found).
+    @Volatile private var mineFile: File? = null
+    private const val MINE_KEPT_MS = 24 * 3_600_000L
+
+    /** What the shelves are made from; null when it can't be told from one run to the next. */
+    private fun shelvesKey(version: String, uploads: List<Song>): String? =
+        if (version.startsWith("held:")) null
+        else "$version|${uploads.size}:${uploads.sumOf { it.videoId.hashCode() }}|${com.music.bitchord.data.covers.CoverOverrides.stamp()}"
+
+    private fun keptShelves(version: String, uploads: List<Song>): Pair<List<LibraryAlbums.Own>, List<ShelfItem>>? {
+        val key = shelvesKey(version, uploads) ?: return null
+        val kept = mineFile?.let { ScreensStore.loadMine(it, key, MINE_KEPT_MS) } ?: return null
+        TrackLog.d(TAG, "own library: ${kept.albums.size} albums and ${kept.artists.size} artists as worked out before")
+        return (kept.albums to kept.artists).also { shelvesOf = Triple(version, uploads, it) }
     }
 
     /** Every album of yours, by artist. */
@@ -478,6 +500,10 @@ object OwnLibrary {
             ?: coverByCredit.entries.firstOrNull { OwnFileMatcher.sameArtist(a, it.key) }?.value
         val artists = artistNames.map { a ->
             ShelfItem(a, "$CLOUD pCloud", firstCover[a], null, LocalGroups.artistPageId(WebDavConfig.BROWSE_ID, a))
+        }
+        // Names in Japanese are only told apart once the dictionary is in.
+        if (com.music.bitchord.data.sources.JapaneseReading.ready) shelvesKey(version, uploads)?.let { key ->
+            runCatching { mineFile?.let { ScreensStore.saveMine(it, ScreensStore.Mine(key, albums, artists)) } }
         }
         return (albums to artists).also { shelvesOf = Triple(version, uploads, it) }
     }

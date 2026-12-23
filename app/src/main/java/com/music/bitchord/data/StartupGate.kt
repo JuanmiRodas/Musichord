@@ -17,7 +17,7 @@ object StartupGate {
         played.value = true
     }
 
-    suspend fun awaitMusic() {
-        withTimeoutOrNull(MAX_WAIT_MS) { played.first { it } }
+    suspend fun awaitMusic(atMostMs: Long = MAX_WAIT_MS) {
+        withTimeoutOrNull(atMostMs) { played.first { it } }
     }
 }

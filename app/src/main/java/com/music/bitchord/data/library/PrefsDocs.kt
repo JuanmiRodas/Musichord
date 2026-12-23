@@ -136,6 +136,7 @@ object PrefsDocs {
                 return
             }
         }
+        if (CloudDocs.sentToday(doc)) return
         if (name == Downloads.COPY) Downloads.writeCopy(context)
         if (file.isFile) CloudDocs.putFile(doc, file)
     }

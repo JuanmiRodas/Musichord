@@ -448,6 +448,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** BitChord Audio: Liked Music as shown — YouTube's list with your local likes placed in. */
     private fun withLocalLikes(list0: List<Song>): List<Song> {
+        // BitChord Audio: worked out once for the same likes: five places asked for it in the
+        // first minute, some 4000 songs each time.
+        val from = listOf<Any>(
+            com.music.bitchord.data.LikeState.overrides.value,
+            com.music.bitchord.data.LocalLikes.liked.value,
+            com.music.bitchord.data.library.LikeBook.version.value,
+        )
+        val now = android.os.SystemClock.elapsedRealtime()
+        likesPlaced?.takeIf { p -> now - p.at < LIKES_PLACED_MS && p.list == list0 && p.from.indices.all { p.from[it] === from[it] || it == 2 && p.from[it] == from[it] } }
+            ?.let { return it.shown }
+        return placeLocalLikes(list0).also { likesPlaced = LikesPlaced(list0, from, now, it) }
+    }
+
+    private class LikesPlaced(val list: List<Song>, val from: List<Any>, val at: Long, val shown: List<Song>)
+    @Volatile private var likesPlaced: LikesPlaced? = null
+
+    private fun placeLocalLikes(list0: List<Song>): List<Song> {
         val local = com.music.bitchord.data.LocalLikes
         val list = starredOnly(list0)
         val ids = list.mapTo(HashSet()) { it.videoId }
@@ -615,7 +632,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // BitChord Audio: already searched in full this run and what was kept is timed —
                 // saving it brought the song back here; no second search. Untimed lyrics are
                 // still searched again, in case timed ones turn up.
-                if (videoId in lyricsSearchedThisRun && mine.any { it.timeMs > 0 }) {
+                if ((videoId in lyricsSearchedThisRun || com.music.bitchord.data.lyrics.LyricsKeeper.lookedAhead(videoId)) && mine.any { it.timeMs > 0 }) {
                     com.music.bitchord.data.TrackLog.d("BitChord", "lyrics for '$title': kept ones stay (searched already, timed)")
                     return@launch
                 }
@@ -2503,6 +2520,60 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     private var screensLoadedAt = 0L
+    private val createdAt = android.os.SystemClock.elapsedRealtime()
+
+    private fun screensFile() = File(getApplication<Application>().filesDir, SCREENS_FILE)
+
+    /** BitChord Audio: Home and the Library as last shown, from an earlier run: on screen until they are read again. */
+    private val fromBefore = kotlinx.coroutines.CompletableDeferred<Boolean>()
+
+    private fun showFromBefore() = viewModelScope.launch {
+        var shown = false
+        try {
+            val identity = listenerKey()
+            val started = android.os.SystemClock.elapsedRealtime()
+            val (screens, picks) = withContext(Dispatchers.IO) {
+                com.music.bitchord.data.ScreensStore.load(screensFile()) to
+                    runCatching { File(getApplication<Application>().filesDir, TOP_PICKS_FILE).takeIf { it.exists() }?.readText() }.getOrNull()?.let(TopPicks::decode)
+            }
+            // Another account's, or something newer is there already.
+            if (screens == null || screens.identity != identity || identity != listenerKey() || homeLoadGeneration.get() != 0L) return@launch
+            if (screens.home.isEmpty() || (screens.library != null) != _signedIn.value || _library.value is UiState.Success) return@launch
+            picks?.takeIf { it.listener == identity && it.picks.isNotEmpty() && _topPicks.value == null }?.let {
+                AppleArtistPhotos.seed(it.photos)
+                _topPicks.value = it.picks
+                topPicksSlotShown = it.day
+            }
+            homeSeenTitles += screens.home.map { it.title.lowercase(Locale.ROOT) }
+            _home.value = UiState.Success(screens.home)
+            screens.library?.let { _library.value = UiState.Success(it) }
+            if (_playlists.value.isEmpty()) _playlists.value = screens.playlists
+            shown = true
+            com.music.bitchord.data.TrackLog.d(
+                "BitChord",
+                "home and library as last shown (${screens.home.size} and ${screens.library?.shelves?.size ?: 0} shelves, " +
+                    "${(System.currentTimeMillis() - screens.savedAt) / 60_000} min old), in ${android.os.SystemClock.elapsedRealtime() - started} ms; read again behind",
+            )
+        } finally {
+            fromBefore.complete(shown)
+        }
+    }
+
+    /** What is on screen now, for the next time the app is opened: a few seconds after it last changed. */
+    private suspend fun keepForNextTime() {
+        @OptIn(kotlinx.coroutines.FlowPreview::class)
+        combine(_home, _library, _playlists, _homePendingShelves) { home, library, playlists, pending ->
+            val page = (library as? UiState.Success)?.data
+            val shelves = (home as? UiState.Success)?.data
+            // Only whole, as in [keepScreens].
+            if (shelves.isNullOrEmpty() || pending > 0 || _signedIn.value && page == null) null
+            else com.music.bitchord.data.ScreensStore.Screens(listenerKey(), shelves, page?.takeIf { _signedIn.value }, playlists)
+        }.debounce(5_000).collect { screens ->
+            // Between two accounts: neither's.
+            if (screens == null || screens.identity != listenerKey()) return@collect
+            withContext(Dispatchers.IO) { runCatching { com.music.bitchord.data.ScreensStore.save(screensFile(), screens) } }
+        }
+    }
 
     private fun keepScreens() {
         val home = (_home.value as? UiState.Success)?.data ?: return
@@ -2528,6 +2599,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             screensLoadedAt = k.loadedAt
             com.music.bitchord.data.TrackLog.d("BitChord", "home and library as they were left${if (k.old) ", read again behind" else ""}")
         }
+        if (kept == null) showFromBefore() else fromBefore.complete(false)
+        viewModelScope.launch { keepForNextTime() }
         // BitChord Audio: an un-like is only hidden while YouTube catches up (see
         // LikedMusicCache.markUnliked) — never un-liked again behind your back: a song
         // you liked once more elsewhere stays liked.
@@ -2579,7 +2652,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 com.music.bitchord.data.settings.AppSettings.meteredConnection,
                 com.music.bitchord.data.settings.AppSettings.wifiOnlyDownloads,
             ) { songs, _, on, _, _ -> songs to on }
-                .debounce(5_000)
+                // BitChord Audio: while the app opens they arrive one after another: joined into one.
+                .debounce { if (android.os.SystemClock.elapsedRealtime() - createdAt < 60_000L) 15_000L else 5_000L }
                 .collect { (youtube, on) ->
                     val kept = com.music.bitchord.download.KeptPlaylists
                     kotlinx.coroutines.withContext(Dispatchers.IO) {
@@ -2692,9 +2766,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // not in the same seconds as everything the song needs to start.
         viewModelScope.launch {
             com.music.bitchord.data.StartupGate.awaitMusic()
-            if (kept == null) loadHome() else {
-                loadTopPicks(kept.identity, rebuild = false)
-                if (kept.old) refreshHome(kept.identity)
+            if (kept == null && !fromBefore.await()) loadHome() else {
+                loadTopPicks(listenerKey(), rebuild = false)
+                if (kept?.old != false) refreshHome(listenerKey())
             }
         }
         // Explore waits for its tab (see [onExploreShown]): its category list
@@ -2702,9 +2776,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // Home's own requests, to the same host, for a page not yet opened.
         if (_signedIn.value) {
             if (kept == null) {
-                loadLibrary()
                 loadAccount()
-                loadPlaylists()
+                viewModelScope.launch {
+                    if (!fromBefore.await()) loadLibrary() else {
+                        com.music.bitchord.data.StartupGate.awaitMusic()
+                        fetchLibrary(listenerKey(), keepOnError = true, likesIn = true)
+                    }
+                    loadPlaylists()
+                }
             } else if (kept.old) viewModelScope.launch {
                 com.music.bitchord.data.StartupGate.awaitMusic()
                 fetchLibrary(kept.identity, keepOnError = true)
@@ -3181,20 +3260,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** Refreshes the core feed without blanking the current Play page first. */
     private suspend fun refreshHome(identity: String?) = coroutineScope {
         val recent = if (_signedIn.value) async { YtMusicRepository.homeRecentlyPlayed() } else null
+        // BitChord Audio: the shelves of the other pages too: a refresh left Home without them.
+        val more = YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.map { id -> async { YtMusicRepository.homeSupplement(id) } }
         // Top Picks keeps to its hour; a pull refreshes the feed, not the
         // picks, unless the hour has already turned over.
         if (topPicksJob?.isActive != true) loadTopPicks(identity, rebuild = false)
         YtMusicRepository.home().onSuccess { feed ->
+            val others = more.flatMap { it.await().getOrNull().orEmpty() }
+            val played = recent?.await()?.getOrNull()
             if (identity != listenerKey()) return@onSuccess
+            // In one go: what is on screen stays until all of it is here.
+            val titles = HashSet<String>()
+            val shelves = (listOfNotNull(played) + feed.shelves.withoutRepeatsOf(emptyList()))
+                .filter { titles.add(it.title.lowercase(Locale.ROOT)) }
+                .let { core -> core + others.withoutRepeatsOf(core).filter { titles.add(it.title.lowercase(Locale.ROOT)) } }
+            if (shelves.isEmpty()) return@onSuccess
             homeContinuation = feed.continuation
             homeSeenTitles.clear()
+            homeSeenTitles += titles
             screensLoadedAt = android.os.SystemClock.elapsedRealtime()
-            val shelves = feed.shelves.withoutRepeatsOf(emptyList())
-                .filter { homeSeenTitles.add(it.title.lowercase(Locale.ROOT)) }
-            if (shelves.isNotEmpty()) _home.value = UiState.Success(shelves)
-        }
-        recent?.await()?.onSuccess { shelf ->
-            if (identity == listenerKey()) shelf?.let { publishHomeShelves(listOf(it), prepend = true) }
+            _home.value = UiState.Success(shelves)
         }
     }
 
@@ -3311,7 +3396,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _library.value = UiState.Success(page.copy(shelves = shelves))
     }
 
-    private suspend fun fetchLibrary(identity: String?, keepOnError: Boolean = false) {
+    /**
+     * BitChord Audio: your likes and the links to your files as they come in while the app opens,
+     * all of them: your albums worked out before were worked out again for each (three times).
+     */
+    private suspend fun awaitLikes() {
+        com.music.bitchord.data.OwnLibrary.awaitUploads()
+        withTimeoutOrNull(15_000L) {
+            @OptIn(kotlinx.coroutines.FlowPreview::class)
+            combine(LikedMusicCache.likedIds, com.music.bitchord.data.LocalLikes.liked, com.music.bitchord.data.LocalLikes.links) { a, b, c -> Triple(a.size, b.size, c.size) }
+                .debounce(3_000).first()
+        }
+    }
+
+    /** [likesIn]: a library is on screen already, so your albums wait for all your likes ([awaitLikes]). */
+    private suspend fun fetchLibrary(identity: String?, keepOnError: Boolean = false, likesIn: Boolean = false) {
         val next = YtMusicRepository.library().fold(
             onSuccess = { page ->
                 // Liked Music is published with just its first page on the tab;
@@ -3320,6 +3419,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // a liked track past the first page still reads as liked.
                 page.likedContinuation?.let { token -> syncLikedMusic(identity, token) }
                 // BitChord Audio: your own albums and artists among YouTube Music's.
+                if (likesIn) awaitLikes()
                 savedAlbumsShelf = identity to com.music.bitchord.data.OwnLibrary.savedAlbums(page.shelves)
                 val shelves = withContext(Dispatchers.Default) {
                     runCatching { com.music.bitchord.data.OwnLibrary.mergeLibrary(page.shelves, text(R.string.albums), text(R.string.artists)) }.getOrDefault(page.shelves)
@@ -4094,6 +4194,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** BitChord Audio: Home and the Library of the screen last closed, while the app lives on. */
         @Volatile private var lastScreens: Kept? = null
+        private const val SERIES_KEPT = 4
+        private const val LIKES_PLACED_MS = 60_000L
+        private const val SCREENS_FILE = "screens.bin"
         private const val KEPT_FRESH_MS = 10 * 60_000L
 
         /** YouTube Music's own Liked Music cover. */
@@ -4664,6 +4767,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             songs = UiState.Loading,
             type = BrowseType.ARTIST,
         )
+        // BitChord Audio: opened a while ago: as it was, at once, while its files are checked.
+        val kept = _seriesViews.value[browseId]?.takeIf { browseId in seriesMarks }
+        if (kept != null) showSeriesV3(browseId, kept.page, kept.content.filterValues { it is UiState.Success })
         viewModelScope.launch {
             val (kind, slug) = browseId.removePrefix(com.music.bitchord.data.catalog.SeriesCatalog.PREFIX).split('/', limit = 2)
                 .let { it.getOrElse(0) { "" } to it.getOrElse(1) { "" } }
@@ -4677,9 +4783,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 runCatching { com.music.bitchord.data.catalog.SeriesV3.page(kind, slug) }.getOrNull()
             } else null
             if (v3 != null) {
-                openSeriesV3(browseId, v3)
+                val mark = withContext(Dispatchers.IO) { com.music.bitchord.data.catalog.SeriesV3.markOf("$kind/$slug") }
+                val same = kept != null && seriesMarks[browseId] == mark
+                com.music.bitchord.data.TrackLog.d("BitChord", "series page '${v3.title}': " + if (same) "as it was, its files are the same" else if (kept != null) "read again, its files changed" else "read")
+                keepSeries(browseId, mark)
+                if (!same) showSeriesV3(browseId, v3, emptyMap(), _seriesViews.value[browseId]?.takeIf { kept != null })
+                seriesHeader(browseId, v3)
                 return@launch
             }
+            if (kept != null) return@launch
             val json = com.music.bitchord.data.catalog.SeriesCatalog.page(kind, slug)
             if (json == null) {
                 update { it.copy(songs = UiState.Error(text(R.string.series_page_missing))) }
@@ -4824,14 +4936,36 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _detailStack.value = _detailStack.value.map { if (it.browseId == browseId) it.copy(songs = UiState.Success(songs)) else it }
     }
 
-    private fun openSeriesV3(browseId: String, page: com.music.bitchord.data.catalog.SeriesV3.Page) {
+    /** BitChord Audio: what each page of [seriesViews] was made from ([com.music.bitchord.data.catalog.SeriesV3.markOf]), the last opened last. */
+    private val seriesMarks = LinkedHashMap<String, String>()
+
+    /** The last [SERIES_KEPT] pages stay as they were shown, for the next time they are opened; the ones before are let go of. */
+    private fun keepSeries(browseId: String, mark: String) {
+        seriesMarks.remove(browseId)
+        seriesMarks[browseId] = mark
+        val open = _detailStack.value.mapTo(HashSet()) { it.browseId }
+        val old = seriesMarks.keys.filter { it !in open && it != browseId }.dropLast(SERIES_KEPT - 1)
+        if (old.isEmpty()) return
+        seriesMarks -= old.toSet()
+        _seriesViews.value = _seriesViews.value - old.toSet()
+    }
+
+    /** The page [page] on screen with what is known of its tabs ([content]); [now]: the tab and season chosen stay as they are there. */
+    private fun showSeriesV3(
+        browseId: String,
+        page: com.music.bitchord.data.catalog.SeriesV3.Page,
+        content: Map<String, UiState<List<com.music.bitchord.data.catalog.SeriesV3.Item>>>,
+        now: SeriesView? = null,
+    ) {
         // Opened on a song (the player's series button): its tab and season, else the first tab.
         val (wanted, focus) = pendingSeriesFocus.remove(browseId) ?: (null to null)
         // An ending is in the openings' tab when the series lists both together.
         val first = (if (wanted == "endings" && page.sections.none { it.id == "endings" }) "openings" else wanted)
             ?.takeIf { w -> page.sections.any { it.id == w } } ?: page.sections.firstOrNull()?.id.orEmpty()
         val show = page.shows.firstOrNull { it.id == focus?.show }?.let { it.saga ?: it.id }
-        _seriesViews.value = _seriesViews.value + (browseId to SeriesView(page, first, show, emptyMap(), focus))
+        val view = now?.takeIf { v -> page.sections.any { it.id == v.tab } && focus == null }?.copy(page = page, content = content)
+            ?: SeriesView(page, first, show, content, focus)
+        _seriesViews.value = _seriesViews.value + (browseId to view)
         com.music.bitchord.data.canvas.AppleArtistArtRepository.put(browseId, page.art)
         _detailStack.value = _detailStack.value.map {
             if (it.browseId != browseId) it else it.copy(
@@ -4843,7 +4977,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             )
         }
         com.music.bitchord.data.TrackLog.d("BitChord", "series page '${page.title}' (v3): ${page.shows.size} seasons, tabs ${page.sections.joinToString { "${it.id} ${it.count}" }}")
-        if (first.isNotEmpty()) loadSeriesSection(browseId, first)
+        // What is known of it already, for the page's Play and Shuffle.
+        if (content.isNotEmpty()) updateSeriesView(browseId) { it }
+        if (view.tab.isEmpty()) return
+        if (view.content[view.tab] == null) loadSeriesSection(browseId, view.tab) else loadSeriesAlbums(browseId, view.tab)
+        if (view.tab == "discography") loadAllSeriesSections(browseId)
+    }
+
+    private fun seriesHeader(browseId: String, page: com.music.bitchord.data.catalog.SeriesV3.Page) {
         // Its new openings and endings, once a week at most: they show the next time it is opened.
         com.music.bitchord.data.catalog.SeriesNews.visited(getApplication(), page)
         // The header: one of your videos of the series, muted, from a random moment — on Wi-Fi only.

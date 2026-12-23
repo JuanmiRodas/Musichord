@@ -245,6 +245,12 @@ object CloudDocs {
     /** Whether [doc]'s file was sent from here, or taken, before. */
     fun knowsFile(doc: String): Boolean = sentFile(doc)?.isFile == true
 
+    /** BitChord Audio: whether [doc]'s file went less than a day ago: it goes whole, so once a day is enough. */
+    fun sentToday(doc: String): Boolean = sentToday(sentFile(doc)?.takeIf { it.isFile }?.readText().orEmpty(), System.currentTimeMillis())
+
+    internal fun sentToday(note: String, now: Long): Boolean =
+        note.split('|').getOrNull(2)?.toLongOrNull()?.let { now - it in 0 until 24 * 60 * 60_000L } == true
+
     /** [file] sent if it changed since the last time. */
     fun putFile(doc: String, file: File): Boolean {
         val note = sentFile(doc) ?: return false
@@ -271,7 +277,9 @@ object CloudDocs {
                 sendAll(doc, listOf(Entry("file", JSONObject().put("parts", n).put("sum", sum.value).toString(), System.currentTimeMillis())))
                 TrackLog.d(TAG, "$doc: ${file.length() / 1024} KB sent as ${packed.length() / 1024} KB")
             }
-            note.writeText("$stamp|${sum.value}")
+            // When it last went, not when it was last found to be the same.
+            val sentNow = last.getOrNull(1) != sum.value.toString()
+            note.writeText("$stamp|${sum.value}|${if (sentNow) System.currentTimeMillis() else last.getOrNull(2) ?: 0L}")
             return true
         } finally {
             packed.delete()

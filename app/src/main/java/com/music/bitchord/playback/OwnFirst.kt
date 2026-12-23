@@ -40,8 +40,22 @@ internal class OwnFirst(
     private val scope: CoroutineScope,
     private val currentPlayer: () -> Player?,
     private val swapCurrent: (MediaItem) -> Boolean,
+    /** An upcoming song has been decided: what to read ahead may be another thing now. */
+    private val onDecided: () -> Unit = {},
 ) {
     private val inFlight = HashSet<String>()
+
+    /** BitChord Audio: upcoming songs being decided for the first time → since when; and those decided → when. */
+    private val deciding = HashMap<String, Long>()
+    private val decided = HashMap<String, Long>()
+    /** What was allowed when they were decided (on Wi-Fi or not, for one). */
+    private var decidedUnder: Pair<Boolean, Boolean>? = null
+
+    /**
+     * Whether [mediaId] may yet be replaced by your file, so nothing should be read ahead for it
+     * from YouTube. Not for longer than [DECIDE_MS]: past that, reading ahead is worth more.
+     */
+    fun isDeciding(mediaId: String): Boolean = deciding[mediaId]?.let { System.currentTimeMillis() - it < DECIDE_MS } == true
 
     private val enabled: Boolean
         get() = AppSettings.ownFilesAllowedNow &&
@@ -203,25 +217,50 @@ internal class OwnFirst(
         val current = player.currentMediaItemIndex.coerceAtLeast(0)
         val end = minOf(count - 1, current + LOOK_AHEAD)
         if (end <= current) return
+        val rule = enabled to saavnEnabled
+        if (rule != decidedUnder) {
+            decided.clear()
+            decidedUnder = rule
+        }
         for (index in current + 1..end) {
             val item = player.getMediaItemAt(index)
             val song = item.toSong()
-            if (!wants(song) || !inFlight.add(item.mediaId)) continue
-            scope.launch {
-                val file = try {
-                    withContext(Dispatchers.Default) { bestFor(song) }
-                } finally {
-                    inFlight -= item.mediaId
+            if (!wants(song)) continue
+            val known = decided[item.mediaId]
+            if (known != null && System.currentTimeMillis() - known < DECIDED_MS) continue
+            if (!inFlight.add(item.mediaId)) continue
+            if (known == null) {
+                deciding[item.mediaId] = System.currentTimeMillis()
+                scope.launch {
+                    kotlinx.coroutines.delay(DECIDE_MS + 100)
+                    if (item.mediaId in deciding) onDecided()
                 }
-                file ?: return@launch
-                val live = currentPlayer() ?: return@launch
-                val at = (live.currentMediaItemIndex + 1 until live.mediaItemCount).firstOrNull {
-                    live.getMediaItemAt(it).mediaId == item.mediaId
-                } ?: return@launch
-                live.replaceInQueue(at, file.toMediaItem())
-                TrackLog.d(TAG, "own-first: queued '${song.title}' replaced by your file", about = song.videoId)
+            }
+            scope.launch {
+                try {
+                    replaceAhead(item, song)
+                } finally {
+                    if (decided.size > 500) decided.clear()
+                    decided[item.mediaId] = System.currentTimeMillis()
+                    if (deciding.remove(item.mediaId) != null) onDecided()
+                }
             }
         }
+    }
+
+    private suspend fun replaceAhead(item: MediaItem, song: Song) {
+        val file = try {
+            withContext(Dispatchers.Default) { bestFor(song) }
+        } finally {
+            inFlight -= item.mediaId
+        }
+        file ?: return
+        val live = currentPlayer() ?: return
+        val at = (live.currentMediaItemIndex + 1 until live.mediaItemCount).firstOrNull {
+            live.getMediaItemAt(it).mediaId == item.mediaId
+        } ?: return
+        live.replaceInQueue(at, file.toMediaItem())
+        TrackLog.d(TAG, "own-first: queued '${song.title}' replaced by your file", about = song.videoId)
     }
 
     /** A song that became current from YouTube anyway: cross-faded to your file. Main thread. */
@@ -272,6 +311,10 @@ internal class OwnFirst(
         fun claimedRecently(mediaId: String): Boolean =
             claimed[mediaId]?.let { System.currentTimeMillis() - it < 60_000L } == true
         private const val LOOK_AHEAD = 3
+        /** How long reading ahead waits for a song to be decided. */
+        private const val DECIDE_MS = 8_000L
+        /** How long "no file of yours for it" holds: every pause and play asked again, for each song ahead. */
+        private const val DECIDED_MS = 5 * 60_000L
         private const val START_WAIT_MS = 2_000L
     }
 }

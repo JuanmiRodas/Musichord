@@ -50,6 +50,9 @@ object AndroidStreamHooks {
         InnerTubeXResolver.debugLogging = BuildConfig.DEBUG
     }
 
+    /** With nothing playing it is prepared all the same by then, so the first YouTube song isn't slow to start. */
+    private const val WARM_WITHOUT_MUSIC_MS = 20_000L
+
     /** What `InnerTubeXResolver.init(context)` did when it lived in the app. */
     fun initInnerTubeX(context: Context) {
         val app = context.applicationContext
@@ -69,6 +72,8 @@ object AndroidStreamHooks {
                 override fun putLong(key: String, value: Long) = prefs.edit().putLong(key, value).apply()
             },
             poTokenProvider = poTokens.asTokenProvider(),
+            // BitChord Audio: some 3.6 s of work that opening the app doesn't need.
+            warmWhen = { com.music.bitchord.data.StartupGate.awaitMusic(WARM_WITHOUT_MUSIC_MS) },
         )
     }
 }

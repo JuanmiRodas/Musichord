@@ -299,6 +299,9 @@ private const val INITIAL_STATION_TRACKS = 24
  */
 private const val ALIGNMENT_HEAD_TIMEOUT_MS = 20_000L
 
+/** BitChord Audio: how long a song plays before the next one's lyrics are looked for. */
+private const val LYRICS_AHEAD_AFTER_MS = 25_000L
+
 /**
  * How long the cross-correlation itself may take once both heads are on disk.
  * It is pure computation over two forty-five second windows, so a run that
@@ -787,6 +790,7 @@ class PlaybackService : MediaLibraryService() {
     /** BitChord Audio: your own files in the queue in place of YouTube's copies. */
     private val ownFirst = OwnFirst(
         scope = scope,
+        onDecided = { player?.takeIf { it.isPlaying }?.let(::prefetchAround) },
         currentPlayer = { player },
         swapCurrent = { target ->
             if (crossfade?.isTransitioning() == true || player == null) {
@@ -7765,6 +7769,7 @@ class PlaybackService : MediaLibraryService() {
         // before they play — and before read-ahead spends bytes on them.
         audioFirst.lookAhead(player)
         ownFirst.lookAhead(player)
+        lyricsAhead(player)
         // Direct Source Stream reads ahead from its own window instead — see
         // [driveDirectWindow]. Anything the ordinary read-ahead had running
         // for the old queue is dropped with it.
@@ -7780,6 +7785,9 @@ class PlaybackService : MediaLibraryService() {
             // byte warmed for it now would be wasted.
             (nextIndex..end).map(player::getMediaItemAt)
                 .filterNot(MusicOnlyPlayback::wants)
+                // BitChord Audio: nor for one that may still become your own file; the ones after it
+                // wait too. Once it is decided this runs again ([OwnFirst.isDeciding]).
+                .takeWhile { !ownFirst.isDeciding(it.mediaId) }
                 .map { it.toSong() }
         } else {
             emptyList()
@@ -7806,6 +7814,25 @@ class PlaybackService : MediaLibraryService() {
         }
 
         warm(upcomingSongs)
+    }
+
+    private var lyricsAheadJob: Job? = null
+    private var lyricsAheadFor: String? = null
+
+    /** BitChord Audio: the next song's lyrics, once this one has been playing a while: see [com.music.bitchord.data.lyrics.LyricsKeeper.lookAhead]. */
+    private fun lyricsAhead(player: ExoPlayer) {
+        val next = player.nextMediaItemIndex.takeIf { it != C.INDEX_UNSET }?.let(player::getMediaItemAt)
+        // The song itself on repeat: its lyrics are on screen already.
+        if (next?.mediaId == lyricsAheadFor) return
+        lyricsAheadJob?.cancel()
+        lyricsAheadFor = next?.mediaId
+        if (next == null || next.mediaId == player.currentMediaItem?.mediaId) return
+        val song = next.toSong()
+        lyricsAheadJob = scope.launch {
+            delay(LYRICS_AHEAD_AFTER_MS)
+            runCatching { com.music.bitchord.data.lyrics.LyricsKeeper.lookAhead(song) }
+                .onFailure { if (it is CancellationException) throw it }
+        }
     }
 
     /** Audio-version lookups running for the music-only setting, by video id. */

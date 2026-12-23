@@ -182,7 +182,19 @@ object JioSaavnService {
         return selectBestSaavnStream(decryptedUrl, supports320)
     }
 
-    suspend fun searchSongs(query: String): List<RawSongItem> = runCatching {
+    /**
+     * BitChord Audio: what each search answered, for a few hours: the player, the covers and the
+     * better-copy look-up ask the same one (up to 11 times in a day's log). Two at once share one.
+     */
+    private val searches = com.music.bitchord.data.SharedAnswers<String, List<RawSongItem>>(SEARCHES_KEPT, SEARCHES_KEPT_MS)
+    private const val SEARCHES_KEPT = 200
+    private const val SEARCHES_KEPT_MS = 6 * 60 * 60_000L
+
+    suspend fun searchSongs(query: String): List<RawSongItem> =
+        searches.get(query.trim().lowercase()) { askSongs(query) }.orEmpty()
+
+    /** Null when it didn't answer: asked again the next time. */
+    private suspend fun askSongs(query: String): List<RawSongItem>? = runCatching {
         val response = client.get("") {
             parameter("__call", "search.getResults")
             parameter("_format", "json")
@@ -196,14 +208,15 @@ object JioSaavnService {
 
         if (response.status != HttpStatusCode.OK) {
             TrackLog.w(TAG, "Saavn search failed: HTTP ${response.status.value}")
-            return@runCatching emptyList()
+            return@runCatching null
         }
 
         val body = json.decodeFromString<RawSearchResponse>(response.bodyAsText())
         body.results
     }.getOrElse {
+        if (it is kotlinx.coroutines.CancellationException) throw it
         TrackLog.w(TAG, "Saavn search error: ${it.message}")
-        emptyList()
+        null
     }
 
     /** BitChord Audio: an album found by name — its id, title and artists. */
