@@ -27,23 +27,26 @@ object HeapCount {
 
     suspend fun nightly(context: Context) {
         val prefs = context.getSharedPreferences("memory_watch", Context.MODE_PRIVATE)
-        if (System.currentTimeMillis() - prefs.getLong("counted_at", 0L) < EVERY_MS) return
+        if (System.currentTimeMillis() - prefs.getLong("count_kept_at", 0L) < EVERY_MS) return
         val audio = context.getSystemService(AudioManager::class.java)
         NightShift.work("memory count", ready = { audio?.isMusicActive != true }) {
             // Noted first: a count that ends the app isn't tried again the next minute.
-            prefs.edit().putLong("counted_at", System.currentTimeMillis()).commit()
+            prefs.edit().putLong("count_kept_at", System.currentTimeMillis()).commit()
             val file = File(context.cacheDir, "memory.hprof")
             try {
                 if (context.cacheDir.usableSpace < ROOM_NEEDED) return@work
                 Debug.dumpHprofData(file.path)
                 val all = file.inputStream().buffered(256 * 1024).use(::read)
                 val total = all.sumOf { it.bytes }
-                TrackLog.d(TAG, "memory count: ${total / MB} MB in ${all.sumOf { it.count }} objects")
-                all.take(SHOWN).chunked(6).forEach { some ->
-                    TrackLog.d(TAG, "memory count: " + some.joinToString(" · ") { "${it.name} ${it.count} = ${"%.1f".format(java.util.Locale.ROOT, it.bytes / MB.toDouble())} MB" })
+                val lines = listOf("memory count: ${total / MB} MB in ${all.sumOf { it.count }} objects") +
+                    all.take(SHOWN).chunked(6).map { some ->
+                    "memory count: " + some.joinToString(" · ") { "${it.name} ${it.count} = ${"%.1f".format(java.util.Locale.ROOT, it.bytes / MB.toDouble())} MB" }
                 }
+                lines.forEach { TrackLog.d(TAG, it) }
+                prefs.edit().putString("last_count", lines.joinToString("\n")).apply()
             } catch (e: Exception) {
                 TrackLog.w(TAG, "memory count failed: ${e.message}")
+                prefs.edit().putString("last_count", "memory count failed: ${e.message}").apply()
             } finally {
                 file.delete()
             }
@@ -51,6 +54,12 @@ object HeapCount {
     }
 
     private const val MB = 1024L * 1024
+
+    /** The last count said again: the night writes so much that by morning the log had lost it. */
+    fun sayLast(context: Context) {
+        context.getSharedPreferences("memory_watch", Context.MODE_PRIVATE).getString("last_count", null)
+            ?.lines()?.forEach { TrackLog.d(TAG, "last $it") }
+    }
 
     /** The objects of an HPROF file by class, the biggest first. Android's own (shared) ones left out. */
     fun read(input: InputStream): List<Total> = Reader(input).run()

@@ -52,6 +52,32 @@ object OfficialNames {
     private const val RECHECK_MS = 30L * 24 * 3600 * 1000
 
     private val entries = ConcurrentHashMap<String, Entry>()
+
+    /**
+     * BitChord Audio: an official entry for each title and album, whoever the artist. Looked for
+     * one by one among all the entries, it was done for every row drawn and, when the index of
+     * your files was built, once for each of the 25,000 songs.
+     */
+    private val anyArtist = ConcurrentHashMap<String, String>()
+
+    private fun nameOf(key: String, e: Entry): String? = if (key.startsWith("a|")) null else key.substring(0, 2) + norm(e.original)
+
+    internal fun store(key: String, e: Entry) {
+        val had = entries.put(key, e)
+        val name = nameOf(key, e) ?: return
+        if (e.source.official) anyArtist.putIfAbsent(name, key)
+        else if (had?.source?.official == true) forgetOfficial(name, key)
+    }
+
+    internal fun drop(key: String) {
+        val had = entries.remove(key) ?: return
+        nameOf(key, had)?.let { forgetOfficial(it, key) }
+    }
+
+    private fun forgetOfficial(name: String, key: String) {
+        if (!anyArtist.remove(name, key)) return
+        entries.entries.firstOrNull { (k, e) -> e.source.official && nameOf(k, e) == name }?.let { anyArtist.putIfAbsent(name, it.key) }
+    }
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version.asStateFlow()
 
@@ -71,14 +97,14 @@ object OfficialNames {
             root.keys().forEach { key ->
                 val o = root.getJSONObject(key)
                 val source = runCatching { Source.valueOf(o.optString("s")) }.getOrDefault(Source.AUTO)
-                entries[key] = Entry(
+                store(key, Entry(
                     original = o.optString("o"),
                     // BitChord Audio: a romanization kept from before is worked out again (the
                     // readings improve: futari, not "ninin"); only official names are kept as stored.
                     latin = if (source == Source.AUTO) "" else o.optString("l"),
                     source = source,
                     checkedAt = o.optLong("t"),
-                )
+                ))
             }
         }
         DisplayNames.latin = { kind, original, artist ->
@@ -137,8 +163,7 @@ object OfficialNames {
         entries[key(kind, original, artist)]?.let { return it }
         // A title or album not yet seen with this artist: the same name under any artist.
         if (kind != Kind.ARTIST) {
-            val prefix = (if (kind == Kind.TITLE) "t|" else "l|") + norm(original) + "|"
-            return entries.entries.firstOrNull { it.key.startsWith(prefix) && it.value.source.official }?.value
+            return anyArtist[(if (kind == Kind.TITLE) "t|" else "l|") + norm(original)]?.let(entries::get)
         }
         return null
     }
@@ -156,14 +181,14 @@ object OfficialNames {
         val k = key(kind, original, artist)
         val had = entries[k]
         if (had?.source == Source.MANUAL && source != Source.MANUAL) return
-        entries[k] = Entry(original, latin.trim(), source, System.currentTimeMillis())
+        store(k, Entry(original, latin.trim(), source, System.currentTimeMillis()))
         if (had?.latin != latin.trim() || had.source != source) changed()
     }
 
     /** Your own name for it; blank removes it (and the search runs again). */
     fun setManual(kind: Kind, original: String, artist: String?, latin: String) {
         val k = key(kind, original, artist)
-        if (latin.isBlank()) entries.remove(k) else entries[k] = Entry(original, latin.trim(), Source.MANUAL, System.currentTimeMillis())
+        if (latin.isBlank()) drop(k) else store(k, Entry(original, latin.trim(), Source.MANUAL, System.currentTimeMillis()))
         changed()
     }
 
@@ -172,7 +197,7 @@ object OfficialNames {
         if (entries[k] == null) {
             // Nothing official: the romanization is kept, so this isn't asked again for a month.
             val auto = AutoLatin.of(original, artist)
-            entries[k] = Entry(original, auto.orEmpty(), Source.AUTO, System.currentTimeMillis())
+            store(k, Entry(original, auto.orEmpty(), Source.AUTO, System.currentTimeMillis()))
             changed()
         }
     }

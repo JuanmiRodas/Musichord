@@ -208,6 +208,7 @@ object MemoryWatch {
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
         runCatching { com.music.bitchord.data.sources.OwnFileMatcher.releaseIndex() }
         Runtime.getRuntime().gc()
+        HeapCount.sayLast(context)
         TrackLog.d("BitChord", "night over: caches emptied ($before → ${usedMb()} MB); ${line()}")
     }
 
