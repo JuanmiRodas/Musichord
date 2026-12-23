@@ -369,6 +369,22 @@ object AudioCache {
     }
 
     /**
+     * BitChord Audio: whatever is kept of the server file [id] ("webdav:<address>"), which was
+     * replaced there: half of the old file followed by the new one's rest is no song.
+     */
+    fun forgetFile(id: String) {
+        if (!::cache.isInitialized) return
+        val config = com.music.bitchord.data.webdav.WebDavConfig
+        val file = config.pathKey(id)
+        cache.keys.filter { key ->
+            val k = key.substringBefore('#')
+            (config.isWebDavId(k) || k.startsWith("http")) && config.pathKey(if (k.startsWith("http")) "webdav:$k" else k) == file
+        }.forEach { key ->
+            runCatching { cache.removeResource(key) }.onSuccess { TrackLog.d(TAG, "discarded $key: its file changed", about = id) }
+        }
+    }
+
+    /**
      * Throws away only the rendition [uri] names, leaving the track's other
      * entries where they are.
      *

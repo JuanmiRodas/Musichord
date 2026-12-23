@@ -93,7 +93,10 @@ object ArtistPages {
 
     class Artist(val key: String, val name: String, val channel: String?, val sections: List<Section>)
 
-    class Pages(val known: Set<String>, val youtube: Set<String>, val artists: Map<String, Artist>)
+    class Pages(val known: Set<String>, val youtube: Set<String>, val artists: Map<String, Artist>, /** When it was laid out, "YYYY-MM-DD". */ val date: String = "")
+
+    /** A release of yours the layout doesn't have yet: its card, on shelf [kind]. */
+    class New(val kind: String, val year: String, val item: ShelfItem)
 
     /** The names of the shelves, in the app's language. */
     class Labels(
@@ -212,7 +215,7 @@ object ArtistPages {
                 },
             )
         }
-        return Pages(o.optJSONArray("known").strings().toSet(), o.optJSONArray("youtube").strings().toSet(), artists)
+        return Pages(o.optJSONArray("known").strings().toSet(), o.optJSONArray("youtube").strings().toSet(), artists, o.optString("date"))
     }
 
     /** Whether [videoId] is played from YouTube Music though a lossless file of it exists: the page chose so. */
@@ -267,12 +270,18 @@ object ArtistPages {
         cover: (String?) -> String?,
         key: (String) -> String,
         isLive: (String) -> Boolean,
+        yours: List<New> = emptyList(),
+        portrait: (String) -> String? = { null },
     ): List<HomeShelf> {
         val releaseShelves = youtube.filter { it.layout == ShelfLayout.CARDS && RELEASE_SHELF.containsMatchIn(it.title) }
         val have = artist.sections.flatMap { s -> s.items + s.groups.flatMap { it.albums + it.singles } }
             .mapTo(HashSet()) { key(it.title) + "|" + it.year }
         val fresh = HashMap<String, MutableList<Pair<String, ShelfItem>>>() // section kind → (year, card)
         val seen = HashSet<String>()
+        for (n in yours) {
+            have += key(n.item.title) + "|" + n.year
+            fresh.getOrPut(if (n.kind == "lives" && artist.sections.none { it.kind == "lives" }) "albums" else n.kind) { ArrayList() } += n.year to n.item
+        }
         for (shelf in releaseShelves) for (item in shelf.items) {
             val id = item.browseId?.takeIf { it.startsWith("MPRE") } ?: continue
             val year = YEAR.findAll(item.subtitle).lastOrNull()?.value.orEmpty()
@@ -310,9 +319,10 @@ object ArtistPages {
                 ShelfItem(
                     title = a.name,
                     subtitle = labels.releases(own.size),
-                    thumbnailUrl = cover(own.firstNotNullOfOrNull { it.cover }),
+                    // What its page has behind it; a cover of theirs until that is known.
+                    thumbnailUrl = portrait(k) ?: cover(own.firstNotNullOfOrNull { it.cover }),
                     videoId = null,
-                    browseId = a.channel ?: (ARTIST + k),
+                    browseId = pageIdOf(a),
                 )
             })
             else -> out += HomeShelf(s.title ?: titleOf(s.kind, labels), cards(s.kind, s.items))
@@ -340,7 +350,170 @@ object ArtistPages {
 
     /** [picture], the artist's own, stands on a release no cover is known for (a bootleg, an unreleased recording). */
     fun shelvesOf(artist: Artist, pages: Pages, youtube: List<HomeShelf>, labels: Labels, picture: String? = null): List<HomeShelf> =
-        shelves(artist, pages, youtube, labels, { SeriesCatalog.anyUrl(it) ?: picture }, OwnFileMatcher::key, OwnFileMatcher::isLiveRelease)
+        shelves(
+            withoutGone(artist), pages, youtube, labels, { SeriesCatalog.anyUrl(it) ?: picture }, OwnFileMatcher::key, OwnFileMatcher::isLiveRelease,
+            yours = runCatching { newOf(artist, pages) }.onFailure { TrackLog.w(TAG, "artist pages: new folders of ${artist.name} not read (${it.message})") }.getOrDefault(emptyList()),
+            portrait = ArtistPortraits::of,
+        )
+
+    /**
+     * [artist] without the releases whose every file is gone, with none in their place; one whose
+     * preview was replaced by the song no longer says it is one.
+     */
+    private fun withoutGone(artist: Artist): Artist {
+        val moved = ArtistFolders.moved()
+        if (moved.isEmpty()) return artist
+        val only = laid().only.filterValues { moved.keys.containsAll(it) }
+        if (only.isEmpty()) return artist
+        val gone = only.filterValues { l -> l.all { moved[it].isNullOrEmpty() } }.keys
+        fun List<Card>.left() = filterNot { it.id in gone }.map { c ->
+            if (c.id !in only) c else Card(c.id, ArtistFolders.whole(c.title), c.date, c.source, c.singer, c.cover)
+        }
+        return Artist(artist.key, artist.name, artist.channel, artist.sections.map { s ->
+            Section(s.kind, s.title, s.items.left(), s.groups.map { Group(it.id, it.title, it.date, it.first, it.cover, it.albums.left(), it.singles.left()) }, s.artists)
+        })
+    }
+
+    /** The page an artist's card opens. */
+    internal fun pageIdOf(a: Artist): String = a.channel ?: (ARTIST + a.key)
+
+    /** The projects on the page of [artist]. */
+    fun projectsOf(artist: Artist): List<Artist> {
+        val all = pages()?.artists ?: return emptyList()
+        return artist.sections.filter { it.kind == "projects" }.flatMap { it.artists }.mapNotNull(all::get)
+    }
+
+    // ── Folders of yours the layout doesn't know ───────────────────────────
+
+    private const val DAY_MS = 24L * 60 * 60 * 1000
+    /** The Mac lists the library some time before it writes the layout. */
+    private const val MARGIN_DAYS = 3
+
+    /** What the layout's releases play from: their files' [folders], and [only], the releases with nothing but files. */
+    private class Laid(val files: Set<String>, val folders: Set<String>, val only: Map<String, List<String>>)
+
+    @Volatile private var laid: Pair<String, Laid>? = null
+
+    private fun laid(): Laid {
+        val file = File(dir ?: return NOTHING, RELEASES).takeIf { it.exists() } ?: return NOTHING
+        val stamp = "${file.length()}|${file.lastModified()}"
+        laid?.takeIf { it.first == stamp }?.let { return it.second }
+        val files = HashSet<String>()
+        val only = HashMap<String, List<String>>()
+        StreamJson.readRootEntries(file) { id, o ->
+            val tracks = o.optJSONArray("tr").objects()
+            val paths = tracks.mapNotNull { it.text("p")?.let(::nfc) }
+            files += paths
+            // OnlineOnly's alone: the only files known to be gone.
+            if (paths.isNotEmpty() && paths.size == tracks.size && tracks.none { it.text("v") != null } && paths.all { it.startsWith(ArtistFolders.ONLINE + "/") }) only[id] = paths
+        }
+        val folders = files.filter { '/' in it }.mapTo(HashSet()) { ArtistFolders.release(it.substringBeforeLast('/')) }
+        return Laid(files, folders, only).also { laid = stamp to it }
+    }
+
+    private val NOTHING = Laid(emptySet(), emptySet(), emptyMap())
+    private fun nfc(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
+
+    /** Every file the layout plays from. */
+    fun laidOutFiles(): Set<String> = laid().files
+
+    /** [name], and who shares their folder: the artist they are a project of, and its other projects. */
+    fun sharingFolder(name: String): Set<String> {
+        val artists = pages()?.artists.orEmpty()
+        val me = artists.values.firstOrNull { OwnFileMatcher.key(it.name) == OwnFileMatcher.key(name) } ?: return setOf(name)
+        return setOf(name) + artists.values.filter { a -> a.sections.any { s -> s.kind == "projects" && me.key in s.artists } }.map { it.name }
+    }
+
+    private val YEAR_FIRST = Regex("""^((?:19|20)\d{2})(?:[-.]\d{2}){0,2}\s+-\s+(.+)$""")
+
+    internal class NewFolder(val folder: String, val title: String, val year: String)
+
+    /**
+     * Which of the [recent] folders are new releases of [artist]: put in pCloud since the layout was
+     * made, in no release of it ([laidOut]) nor under a name it has, and theirs — the nearest folder
+     * above named after somebody laid out is [artist]'s.
+     */
+    internal fun newFolders(artist: Artist, pages: Pages, recent: List<ArtistFolders.Recent>, laidOut: Set<String>, key: (String) -> String): List<NewFolder> {
+        val made = runCatching { java.time.LocalDate.parse(pages.date).toEpochDay() * DAY_MS }.getOrNull() ?: return emptyList()
+        val since = recent.filter { it.created >= made - MARGIN_DAYS * DAY_MS && it.folder !in laidOut }
+        if (since.isEmpty()) return emptyList()
+        val people = pages.artists.values.mapTo(HashSet()) { key(it.name) }
+        val titles = pages.artists.values.flatMap { a -> a.sections.flatMap { s -> s.items + s.groups.flatMap { it.albums + it.singles } } }.mapTo(HashSet()) { key(it.title) }
+        return since.mapNotNull { r ->
+            if (ownerOf(r.folder, pages, key)?.key != artist.key) return@mapNotNull null
+            val (title, year) = titleOf(r.folder)
+            // Just a shelf's folder ("Lives") with a loose file in it is no release.
+            if (LibraryNames.isSorting(title) || key(title) in people || key(title) in titles || key(ArtistFolders.whole(title)) in titles) null
+            else NewFolder(r.folder, title, year)
+        }
+    }
+
+    private val YEAR_ONLY = Regex("""^(19|20)\d{2}$""")
+
+    /** What is on its own in [files]: a release's folder, or each file loose in a year's or an artist's. */
+    internal fun units(files: List<ArtistFolders.Recent>, loose: (String) -> Boolean): List<ArtistFolders.Recent> =
+        files.groupBy { it.folder.substringBeforeLast('/') }.flatMap { (folder, inside) ->
+            val leaf = folder.substringAfterLast('/')
+            if (YEAR_ONLY.matches(leaf) || loose(leaf)) inside
+            else listOf(ArtistFolders.Recent(ArtistFolders.release(folder), inside.minOf { it.created }))
+        }.distinctBy { it.folder }
+
+    private fun newOf(artist: Artist, pages: Pages): List<New> {
+        val names = pages.artists.values.mapTo(HashSet()) { OwnFileMatcher.key(it.name) }
+        val moved = ArtistFolders.moved().values
+        val online = units(ArtistFolders.online().filter { it.folder !in moved }) { OwnFileMatcher.key(it) in names || LibraryNames.isSorting(it) }
+        val recent = ArtistFolders.recent() + online
+        if (recent.isEmpty()) return emptyList()
+        val laid = laid()
+        return newFolders(artist, pages, recent, laid.folders + laid.files + moved.mapNotNull(::discOf), OwnFileMatcher::key).mapNotNull { n ->
+            val songs = newSongs(n.folder)
+            if (songs.isEmpty()) return@mapNotNull null
+            val kind = when {
+                n.folder.split('/').any { it.equals("Lives", true) } || OwnFileMatcher.isLiveRelease(n.title) -> "lives"
+                songs.size <= 3 || LibraryNames.inSingles(n.folder + "/x") -> "singles"
+                else -> "albums"
+            }
+            New(kind, n.year, shelfItem(Card(NEW + n.folder, n.title, n.year, "own", cover = songs.firstNotNullOfOrNull { it.thumbnailUrl }), { it }))
+        }.also { if (it.isNotEmpty()) TrackLog.d(TAG, "artist pages: '${artist.name}' — new in pCloud, not laid out yet: ${it.joinToString { n -> n.item.title }}") }
+    }
+
+    /** The release's folder the file [path] is in, or null for one loose in a year's. */
+    internal fun discOf(path: String): String? =
+        ArtistFolders.release(path.substringBeforeLast('/', "")).takeIf { it.isNotEmpty() && !YEAR_ONLY.matches(it.substringAfterLast('/')) }
+
+    /** The disc that came out of a preview: where the only file of [o] is now, when it is with others. */
+    private fun cameOut(o: JSONObject): String? {
+        val path = o.optJSONArray("tr").objects().singleOrNull()?.text("p") ?: return null
+        return ArtistFolders.moved()[nfc(path)]?.takeIf { it.isNotEmpty() }?.let(::discOf)
+    }
+
+    /** Before the path of a release that is only a folder, or a file, of pCloud: its id. */
+    private const val NEW = "new:"
+
+    /** The songs of the folder or file [path] the layout doesn't have. */
+    private fun newSongs(path: String): List<Song> {
+        if (!path.startsWith(ArtistFolders.ONLINE + "/")) return WebDavRepository.inFolder(path)
+        val who = pages()?.let { ownerOf(path, it, OwnFileMatcher::key) }?.name
+        return ArtistFolders.online().map { it.folder }.filter { it == path || it.startsWith("$path/") }.sorted().mapNotNull { p ->
+            val s = WebDavRepository.fileSong(SeriesCatalog.anyUrl(p) ?: return@mapNotNull null, titleOf(path).first.takeIf { p != path })
+            if (WebDavRepository.named(s.artist) || who == null) s else s.copy(artist = who)
+        }
+    }
+
+    /** What the last folder, or the file, of [path] is called, and its year. */
+    private fun titleOf(path: String): Pair<String, String> {
+        val parts = path.split('/')
+        val file = com.music.bitchord.data.webdav.WebDavConfig.isAudioFile(parts.last())
+        val name = if (file) parts.last().substringBeforeLast('.') else parts.last()
+        val dated = YEAR_FIRST.matchEntire(name)
+        return (dated?.groupValues?.get(2) ?: name) to (dated?.groupValues?.get(1) ?: parts.dropLast(1).lastOrNull()?.takeIf(YEAR_ONLY::matches).orEmpty())
+    }
+
+    /** Whose [path] is: the nearest folder above named after somebody laid out. */
+    private fun ownerOf(path: String, pages: Pages, key: (String) -> String): Artist? {
+        val people = pages.artists.values.associateBy { key(it.name) }
+        return path.split('/').dropLast(1).asReversed().firstNotNullOfOrNull { people[key(it)] }
+    }
 
     /** A series' page: its albums and its singles, each newest first, and all their songs. */
     fun group(browseId: String, labels: Labels): View? {
@@ -373,25 +546,30 @@ object ArtistPages {
     /** The songs of the releases [ids], in that order, each once. */
     fun songsOf(ids: List<String>): List<Song> {
         val records = records(ids)
-        return ids.flatMap { id -> records[id]?.let { songs(id, it) }.orEmpty() }.distinctBy { it.videoId }
+        return ids.flatMap { id -> if (id.startsWith(NEW)) newSongs(id.removePrefix(NEW)) else records[id]?.let { songs(id, it) }.orEmpty() }.distinctBy { it.videoId }
     }
 
     private fun songs(id: String, o: JSONObject): List<Song> {
         val album = o.optString("t")
         val by = o.optString("a")
         val cover = SeriesCatalog.anyUrl(o.text("c"))
+        cameOut(o)?.let { newSongs(it) }?.takeIf { it.isNotEmpty() }?.let { return it }
+        val moved = ArtistFolders.moved()
         val songs = o.optJSONArray("tr").objects().mapIndexedNotNull { i, t ->
             val title = t.text("t") ?: return@mapIndexedNotNull null
             val length = t.optInt("s", 0).takeIf { it > 0 }?.let { "%d:%02d".format(java.util.Locale.ROOT, it / 60, it % 60) }
             val number = t.optInt("n", 0).takeIf { it > 0 } ?: (i + 1)
-            val file = t.text("p")?.let { fileSong(it, album) }
+            // A file that was replaced under another name is played from the new one; one that is gone, from nothing.
+            val path = t.text("p")?.let { p -> moved[nfc(p)] ?: p }?.takeIf { it.isNotEmpty() }
+            val file = path?.let { fileSong(it, album) }
             val video = t.text("v")
             when {
                 file != null -> file.copy(
                     title = title,
                     artist = file.artist.takeIf { it.isNotBlank() && it != "Unknown Artist" } ?: by,
                     thumbnailUrl = cover ?: file.thumbnailUrl,
-                    durationText = length ?: file.durationText,
+                    // The file's own when it was read: it may have changed since the layout was made.
+                    durationText = file.durationText.takeIf { path.startsWith(ArtistFolders.ONLINE + "/") } ?: length ?: file.durationText,
                     albumName = album,
                     albumId = RELEASE + id,
                     trackNumber = number,
@@ -412,7 +590,7 @@ object ArtistPages {
         if (!path.startsWith("OnlineOnly/")) LibraryLinks.fileIdOf(path)?.let { id ->
             (WebDavRepository.song(id) ?: LibraryLinks.songFor(id))?.let { return it }
         }
-        return SeriesCatalog.anyUrl(path)?.let { WebDavConfig.songFor(it, album) }
+        return SeriesCatalog.anyUrl(path)?.let { WebDavRepository.fileSong(it, album) }
     }
 
     private fun videos(o: JSONObject, cover: String?): List<ShelfItem> = o.optJSONArray("vid").objects().mapNotNull { v ->
@@ -435,11 +613,16 @@ object ArtistPages {
     /** The release page [browseId]: its songs — your files, else YouTube Music's — and its films. */
     fun release(browseId: String, labels: Labels): View? {
         val id = browseId.removePrefix(RELEASE)
+        if (id.startsWith(NEW)) {
+            val songs = newSongs(id.removePrefix(NEW)).ifEmpty { return null }
+            val (title, year) = titleOf(id.removePrefix(NEW))
+            return View(title, listOf(songs.first().artist, year).filter { it.isNotEmpty() }.joinToString(" · "), songs.firstNotNullOfOrNull { it.thumbnailUrl }, songs, emptyList())
+        }
         val o = records(listOf(id))[id] ?: return null
         val cover = SeriesCatalog.anyUrl(o.text("c"))
         val films = videos(o, cover)
         return View(
-            title = o.optString("t"),
+            title = o.optString("t").let { if (o.optJSONArray("tr").objects().any { t -> t.text("p")?.let { p -> nfc(p) in ArtistFolders.moved() } == true }) ArtistFolders.whole(it) else it },
             subtitle = listOfNotNull(o.text("a"), o.text("d")?.take(4)).joinToString(" · "),
             cover = cover,
             songs = songs(id, o).distinctBy { it.videoId },

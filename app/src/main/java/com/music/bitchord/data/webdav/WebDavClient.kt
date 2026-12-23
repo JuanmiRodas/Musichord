@@ -39,6 +39,8 @@ object WebDavClient {
         /** BitChord Audio: size and last change, so a file's saved tags can be checked against it. */
         val size: Long? = null,
         val modified: String? = null,
+        /** BitChord Audio: when it was put there (the file's own date can be years older), in ms. */
+        val created: Long? = null,
     )
 
     private val PROPFIND_BODY = """<?xml version="1.0" encoding="utf-8"?>
@@ -49,6 +51,7 @@ object WebDavClient {
     <d:getcontenttype/>
     <d:getcontentlength/>
     <d:getlastmodified/>
+    <d:creationdate/>
   </d:prop>
 </d:propfind>
 """.trimIndent().toRequestBody("application/xml; charset=utf-8".toMediaType())
@@ -376,9 +379,29 @@ object WebDavClient {
             }
         }
 
-    private fun propfind(dirUrl: String, username: String, password: String): Result<List<Entry>> {
+    /**
+     * BitChord Audio: everything under [dirUrl], folders and files, in one request (pCloud lists a
+     * folder whole). A failure when the server only gave its first level.
+     */
+    suspend fun tree(dirUrl: String, username: String, password: String): Result<List<Entry>> = withContext(Dispatchers.IO) {
+        propfind(dirUrl, username, password, depth = "infinity").mapCatching { all ->
+            val base = dirUrl.trimEnd('/').count { it == '/' } + 1
+            fun level(e: Entry) = e.url.trimEnd('/').count { it == '/' }
+            if (all.any { it.isCollection } && all.none { level(it) > base }) throw WebDavException("Only the first level was listed")
+            all
+        }
+    }
+
+    /** "Wed, 25 Nov 2026 13:58:16 +0000" (pCloud) or "2026-11-25T13:58:16Z" (WebDAV). */
+    internal fun dateOf(text: String?): Long? {
+        val t = text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return runCatching { java.time.OffsetDateTime.parse(t, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }
+            .recoverCatching { java.time.OffsetDateTime.parse(t).toInstant().toEpochMilli() }.getOrNull()
+    }
+
+    private fun propfind(dirUrl: String, username: String, password: String, depth: String = "1"): Result<List<Entry>> {
         return runCatching {
-            val request = propfindRequest(dirUrl, depth = "1", username, password)
+            val request = propfindRequest(dirUrl, depth, username, password)
             Http.client.newCall(request).execute().use { response ->
                 if (response.code != 207 && response.code !in 200..299) {
                     throw WebDavException("Listing failed with ${response.code}" + bridgeNote(response), response.code)
@@ -429,6 +452,7 @@ object WebDavClient {
                     contentType = contentType,
                     size = size,
                     modified = modified,
+                    created = dateOf(node.getElementsByTagNameNS("*", "creationdate").item(0)?.textContent),
                 ),
             )
         }

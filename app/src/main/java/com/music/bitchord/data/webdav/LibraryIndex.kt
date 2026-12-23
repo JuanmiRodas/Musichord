@@ -118,27 +118,7 @@ object LibraryIndex {
             db.delete("songs_fts", null, null)
             val row = ContentValues()
             val fts = ContentValues()
-            songs.forEachIndexed { i, s ->
-                row.clear()
-                row.put("id", s.videoId)
-                row.put("pos", i)
-                row.put("title", s.title)
-                row.put("artist", s.artist)
-                row.put("album", s.albumName)
-                row.put("album_key", key(s.albumName))
-                row.put("artist_key", key(s.artist))
-                row.put("folder", folderOf(s.videoId))
-                row.put("path_key", WebDavConfig.pathKey(s.videoId))
-                row.put("json", SongListStore.json(s).toString())
-                row.put("words", wordsOf(s.title, s.artist, s.albumName))
-                db.insertWithOnConflict("songs", null, row, SQLiteDatabase.CONFLICT_REPLACE)
-                fts.clear()
-                fts.put("id", s.videoId)
-                fts.put("title", s.title)
-                fts.put("artist", s.artist)
-                fts.put("album", s.albumName.orEmpty())
-                db.insert("songs_fts", null, fts)
-            }
+            songs.forEachIndexed { i, s -> insert(db, i, s, row, fts) }
             db.setTransactionSuccessful()
         } catch (e: Exception) {
             TrackLog.w(TAG, "library index: writing failed: ${e.message}")
@@ -179,8 +159,79 @@ object LibraryIndex {
         cachedCount = -1
         if (!done) return 0
         prefs?.edit()?.putString("signature", "${kept.size}:without ${out.size}")?.apply()
-        TrackLog.d(TAG, "library index: ${out.size} files from outside the library folder taken out, ${kept.size} songs left")
+        TrackLog.d(TAG, "library index: ${out.size} files taken out, ${kept.size} songs left")
         return out.size
+    }
+
+    /** BitChord Audio: the files under the library's folder [folder] (path from the top of the drive): path key → id. */
+    fun under(folder: String): Map<String, String> {
+        val from = "w:" + java.text.Normalizer.normalize(folder.trim('/'), java.text.Normalizer.Form.NFC) + "/"
+        val out = LinkedHashMap<String, String>()
+        runCatching {
+            // '0' is the character after '/': everything that starts with the folder, by the index.
+            db()?.rawQuery("SELECT path_key, id FROM songs WHERE path_key >= ? AND path_key < ? ORDER BY path_key", arrayOf(from, from.dropLast(1) + "0"))
+                ?.use { c -> while (c.moveToNext()) out[c.getString(0)] = c.getString(1) }
+        }
+        return out
+    }
+
+    /** BitChord Audio: [songs] added after the ones there, without writing the rest again. */
+    fun add(songs: List<Song>): Boolean {
+        val db = db() ?: return false
+        if (songs.isEmpty()) return false
+        val from = count()
+        val done = runCatching {
+            db.beginTransaction()
+            try {
+                songs.forEachIndexed { i, s -> insert(db, from + i, s) }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }.onFailure { TrackLog.w(TAG, "library index: new songs not added: ${it.message}") }.isSuccess
+        cachedCount = -1
+        // Not what a whole listing would write: the next one replaces it all.
+        if (done) prefs?.edit()?.putString("signature", "${count()}:added ${songs.map { it.videoId }.hashCode()}")?.apply()
+        return done
+    }
+
+    /** BitChord Audio: [songs] already there written again where they are (their files changed). */
+    fun rewrite(songs: List<Song>): Boolean {
+        val db = db() ?: return false
+        if (songs.isEmpty()) return false
+        val done = runCatching {
+            db.beginTransaction()
+            try {
+                for (s in songs) {
+                    val pos = db.rawQuery("SELECT pos FROM songs WHERE id = ?", arrayOf(s.videoId)).use { c -> if (c.moveToFirst()) c.getInt(0) else null } ?: continue
+                    db.delete("songs_fts", "id = ?", arrayOf(s.videoId))
+                    insert(db, pos, s)
+                }
+                db.setTransactionSuccessful()
+            } finally { db.endTransaction() }
+        }.onFailure { TrackLog.w(TAG, "library index: changed songs not written: ${it.message}") }.isSuccess
+        if (done) prefs?.edit()?.putString("signature", "${count()}:changed ${signatureOf(songs)}")?.apply()
+        return done
+    }
+
+    private fun insert(db: SQLiteDatabase, pos: Int, s: Song, row: ContentValues = ContentValues(), fts: ContentValues = ContentValues()) {
+        row.clear()
+        row.put("id", s.videoId)
+        row.put("pos", pos)
+        row.put("title", s.title)
+        row.put("artist", s.artist)
+        row.put("album", s.albumName)
+        row.put("album_key", key(s.albumName))
+        row.put("artist_key", key(s.artist))
+        row.put("folder", folderOf(s.videoId))
+        row.put("path_key", WebDavConfig.pathKey(s.videoId))
+        row.put("json", SongListStore.json(s).toString())
+        row.put("words", wordsOf(s.title, s.artist, s.albumName))
+        db.insertWithOnConflict("songs", null, row, SQLiteDatabase.CONFLICT_REPLACE)
+        fts.clear()
+        fts.put("id", s.videoId)
+        fts.put("title", s.title)
+        fts.put("artist", s.artist)
+        fts.put("album", s.albumName.orEmpty())
+        db.insert("songs_fts", null, fts)
     }
 
     /**

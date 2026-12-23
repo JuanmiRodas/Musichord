@@ -4,6 +4,7 @@ import android.content.Context
 import com.music.bitchord.data.SongListStore
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.lyrics.SidecarLyrics
+import com.music.bitchord.data.library.ArtistFolders
 import com.music.bitchord.data.library.LibraryRoot
 import com.music.bitchord.data.library.LibraryNames
 import com.music.bitchord.data.model.Song
@@ -21,6 +22,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -151,6 +153,9 @@ object WebDavRepository {
         }
         com.music.bitchord.data.library.Releases.init(context)
         com.music.bitchord.data.library.ArtistPages.init(context)
+        com.music.bitchord.data.library.ArtistFolders.init(context)
+        com.music.bitchord.data.library.ArtistPortraits.init(context)
+        ChangedFiles.init(context)
         com.music.bitchord.data.library.LibraryCovers.init(context)
         com.music.bitchord.data.remote.RemoteArtworkStore.init(context)
         com.music.bitchord.data.library.LikesImport.init(context)
@@ -186,6 +191,7 @@ object WebDavRepository {
             // the memory to its limit and stalled playback when it ran during the day. With a
             // saved listing it waits for the night hours, with the app left alone; only a first
             // listing runs straight away.
+            launch { ChangedFiles.sync() }
             val last = startPrefs?.getLong("listed_at", 0L) ?: 0L
             // BitChord Audio: a database with nothing in it (lost, or never written) is listed again too.
             if (last == 0L || LibraryIndex.known() == 0 && saved() == null) runCatching { getSongs() }
@@ -197,6 +203,7 @@ object WebDavRepository {
                         runCatching { refreshAtNight() }
                         // The new files' tags are read in this same turn.
                         kotlinx.coroutines.withTimeoutOrNull(30 * 60_000L) { tagJob?.join() }
+                        runCatching { ChangedFiles.sync() }
                     }
                 }
                 kotlinx.coroutines.delay(60 * 60_000L)
@@ -878,21 +885,7 @@ object WebDavRepository {
             val jobs = missing.map { entry ->
                 launch {
                     gate.withPermit {
-                        val head = WebDavClient.readHead(entry.url, username, password, RemoteTags.HEAD_BYTES).getOrNull()
-                        // Failures are not stored: a network blip shouldn't
-                        // mark a file as having no tags for good.
-                        if (head != null) {
-                            var tags = RemoteTags.parse(head, entry.size) ?: RemoteTags.Tags()
-                            // A cover larger than the first read pushes the MP3
-                            // frames past it: a few KB from where they start.
-                            tags.audioOffset?.let { offset ->
-                                WebDavClient.readRange(entry.url, username, password, offset, MPEG_PROBE_BYTES).getOrNull()
-                                    ?.let { tags = RemoteTags.completeMpeg(tags, it, entry.size) }
-                            }
-                            // 0 = "looked, couldn't tell": not read again on every listing.
-                            val kbps = tags.kbps ?: if (!tags.lossless && tags.codec != null) 0 else null
-                            RemoteTagStore.put(entry.url, stamp(entry), tags.copy(audioOffset = null, kbps = kbps))
-                        }
+                        readTags(entry, username, password)
                         synchronized(this@WebDavRepository) {
                             done++
                             _tagProgress.value = done to missing.size
@@ -916,6 +909,188 @@ object WebDavRepository {
             lastListing = null
             _changes.value += 1
         }
+    }
+
+    /** Reads and keeps the tags of one file. */
+    private suspend fun readTags(entry: WebDavClient.Entry, username: String, password: String) {
+        // Failures are not stored: a network blip shouldn't mark a file as having no tags for good.
+        val head = WebDavClient.readHead(entry.url, username, password, RemoteTags.HEAD_BYTES).getOrNull() ?: return
+        var tags = RemoteTags.parse(head, entry.size) ?: RemoteTags.Tags()
+        // A cover larger than the first read pushes the MP3
+        // frames past it: a few KB from where they start.
+        tags.audioOffset?.let { offset ->
+            WebDavClient.readRange(entry.url, username, password, offset, MPEG_PROBE_BYTES).getOrNull()
+                ?.let { tags = RemoteTags.completeMpeg(tags, it, entry.size) }
+        }
+        // 0 = "looked, couldn't tell": not read again on every listing.
+        val kbps = tags.kbps ?: if (!tags.lossless && tags.codec != null) 0 else null
+        val before = RemoteTagStore.stampOf(entry.url)
+        val old = if (before != null && !sameFile(before, entry)) RemoteTagStore.lastOf(entry.url) else null
+        RemoteTagStore.put(entry.url, stamp(entry), tags.copy(audioOffset = null, kbps = kbps))
+        if (old != null) ChangedFiles.changed(entry.url, old, tags)
+    }
+
+    /** BitChord Audio: the songs of the library's folder [folder] (relative to it), its discs' too. */
+    fun inFolder(folder: String): List<Song> = LibraryIndex.under(LibraryRoot.name + "/" + folder).values.mapNotNull(::song)
+
+    /** Whether [entry] is still the file of [stamp]: the size, and the date however it is written. */
+    private fun sameFile(stamp: RemoteTagStore.Stamp, entry: WebDavClient.Entry): Boolean {
+        if (stamp.size != entry.size) return false
+        val a = WebDavClient.dateOf(stamp.modified); val b = WebDavClient.dateOf(entry.modified)
+        return a == null || b == null || a == b
+    }
+
+    /** BitChord Audio: the song of the file at [url], from the tags read of it, else its name. */
+    fun fileSong(url: String, album: String? = null): Song {
+        song(WebDavConfig.idFor(url))?.let { return it }
+        val named = WebDavConfig.songFor(url, album)
+        val song = RemoteTagStore.lastOf(url)?.let { named.withTags(it) } ?: named
+        return song.copy(thumbnailUrl = com.music.bitchord.data.remote.RemoteArtworkStore.embeddedUrlFor(song.videoId))
+    }
+
+    // ── BitChord Audio: an artist's folders, looked at when their page opens ──
+
+    private val looked = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lookLock = kotlinx.coroutines.sync.Mutex()
+    private const val LOOK_EVERY_MS = 2 * 60_000L
+    private const val LOOK_FILES = 200
+    /** A folder's listing takes some memory for a moment: with little left it waits for the night. */
+    private const val LOOK_UNDER_MB = 430
+
+    /**
+     * What is new in pCloud for [artist] since the library was last listed (at night): their
+     * folders are asked for whole, one request each, and only the files not known yet are read.
+     * Returns whether the library, or which folders are new ([ArtistFolders]), changed.
+     */
+    suspend fun lookFor(artist: String): Boolean = withContext(Dispatchers.IO) {
+        if (!isConfigured() || artist.isBlank() || LibraryIndex.count() == 0) return@withContext false
+        val base = com.music.bitchord.data.catalog.SeriesCatalog.libraryUrl() ?: return@withContext false
+        if (PcloudPreset.hostOf(base) == null) return@withContext false
+        val user = AppSettings.webdavUsername.value
+        val pass = AppSettings.webdavPassword.value
+        lookLock.withLock {
+            val folders = com.music.bitchord.data.OwnLibrary.songsBy(artist).mapNotNull { com.music.bitchord.data.library.Releases.folderOf(it.videoId) }
+            val same = com.music.bitchord.data.OwnLibrary::samePerson
+            var roots = ArtistFolders.rootsOf(artist, folders, same)
+            // None of their own yet: one just made for them, at the top or among the other artists.
+            if (roots.none { same(artist, it.substringAfterLast('/')) }) roots = roots + newFolderOf(artist, base, user, pass, same)
+            var changed = false
+            for (root in roots) {
+                val now = System.currentTimeMillis()
+                if (now - (looked[root] ?: 0L) < LOOK_EVERY_MS) continue
+                if (com.music.bitchord.data.MemoryWatch.usedMb() > LOOK_UNDER_MB) break
+                val tree = WebDavClient.tree(base + com.music.bitchord.data.catalog.SeriesCatalog.encodePath(root) + "/", user, pass)
+                    .onFailure { TrackLog.w(TAG, "artist folders: '$root' couldn't be looked at: ${it.message}") }.getOrNull() ?: continue
+                looked[root] = now
+                if (take(root, tree, user, pass)) changed = true
+            }
+            if (runCatching { lookOnline(artist, base, user, pass, same) }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(false)) changed = true
+            scope.launch { ChangedFiles.sync() }
+            changed
+        }
+    }
+
+    @Volatile private var onlineFolders: List<String> = emptyList()
+
+    /** The same for the folder of [artist] in OnlineOnly, which the library doesn't list. */
+    private suspend fun lookOnline(artist: String, base: String, user: String, pass: String, same: (String, String) -> Boolean): Boolean {
+        val catalog = com.music.bitchord.data.catalog.SeriesCatalog
+        val top = base.trimEnd('/').substringBeforeLast('/') + "/"
+        val now = System.currentTimeMillis()
+        if (now - (looked[ArtistFolders.ONLINE] ?: 0L) > 10 * 60_000L) {
+            onlineFolders = WebDavClient.listFolders(top + ArtistFolders.ONLINE + "/", user, pass).getOrNull()?.map { it.displayName } ?: return false
+            looked[ArtistFolders.ONLINE] = now
+        }
+        val people = com.music.bitchord.data.library.ArtistPages.sharingFolder(artist)
+        var changed = false
+        for (name in onlineFolders.filter { f -> people.any { same(it, f) } }) {
+            val root = ArtistFolders.ONLINE + "/" + java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFC)
+            if (now - (looked[root] ?: 0L) < LOOK_EVERY_MS) continue
+            if (com.music.bitchord.data.MemoryWatch.usedMb() > LOOK_UNDER_MB) break
+            val tree = WebDavClient.tree(top + catalog.encodePath(root) + "/", user, pass)
+                .onFailure { TrackLog.w(TAG, "artist folders: '$root' couldn't be looked at: ${it.message}") }.getOrNull() ?: continue
+            looked[root] = now
+            val audio = tree.filter { !it.isCollection && "/." !in it.url && WebDavConfig.isAudioFile(it.displayName) }
+                .associateBy { WebDavConfig.pathKey(WebDavConfig.idFor(it.url)).removePrefix("w:") }
+                // Written as the pages write it ("(Sample)", not "%28Sample%29"): the tags are kept by the address.
+                .mapValues { (path, e) -> e.copy(url = top + catalog.encodePath(path)) }
+            if (audio.isEmpty()) continue
+            val laidOut = com.music.bitchord.data.library.ArtistPages.laidOutFiles()
+            val saved = com.music.bitchord.download.Downloads.saved.value.keys.filter(WebDavConfig::isWebDavId)
+                .associateBy { WebDavConfig.pathKey(it).removePrefix("w:") }.filterKeys { it.startsWith("$root/") }
+            if (ArtistFolders.keepOnline(root, audio.mapValues { it.value.created ?: 0L }, laidOut + saved.keys, laidOut)) changed = true
+            val moved = ArtistFolders.moved()
+            val shown = ArtistFolders.online().mapTo(HashSet()) { it.folder } + moved.values + saved.keys
+            // Only what a page shows, or the phone has: not the folder's thousands.
+            val unread = audio.filterKeys { it in shown || RemoteTagStore.stampOf(audio.getValue(it).url) != null }.values
+                .filter { e -> RemoteTagStore.stampOf(e.url)?.let { !sameFile(it, e) } ?: true }
+            if (unread.isNotEmpty()) {
+                readAll(unread, user, pass)
+                changed = true
+            }
+            for ((path, id) in saved) moved[path]?.takeIf { it.isNotEmpty() }?.let { audio[it] }?.let { ChangedFiles.replaced(id, WebDavConfig.idFor(it.url)) }
+            TrackLog.d(TAG, "artist folders: '$root' — ${audio.size} songs, ${unread.size} new or changed, ${moved.count { it.key.startsWith("$root/") }} no longer there")
+        }
+        return changed
+    }
+
+    /** The tags of [files], a few at a time; what isn't read in time waits for the night, or the next look. */
+    private suspend fun readAll(files: List<WebDavClient.Entry>, user: String, pass: String) {
+        val gate = Semaphore(TAG_READ_PARALLELISM)
+        kotlinx.coroutines.withTimeoutOrNull(60_000) {
+            kotlinx.coroutines.coroutineScope {
+                files.take(LOOK_FILES).forEach { e -> launch { gate.withPermit { readTags(e, user, pass) } } }
+            }
+        }
+        RemoteTagStore.flush()
+    }
+
+    private suspend fun newFolderOf(artist: String, base: String, user: String, pass: String, same: (String, String) -> Boolean): List<String> {
+        val key = "?$artist"
+        val now = System.currentTimeMillis()
+        if (now - (looked[key] ?: 0L) < LOOK_EVERY_MS) return emptyList()
+        val top = WebDavClient.listFolders(base, user, pass).getOrNull()?.map { it.displayName } ?: return emptyList()
+        looked[key] = now
+        top.firstOrNull { same(artist, it) }?.let { return listOf(it) }
+        val others = top.firstOrNull(ArtistFolders::isOtherArtists) ?: return emptyList()
+        return WebDavClient.listFolders(base + com.music.bitchord.data.catalog.SeriesCatalog.encodePath(others) + "/", user, pass).getOrNull()
+            ?.firstOrNull { same(artist, it.displayName) }?.let { listOf("$others/${it.displayName}") }.orEmpty()
+    }
+
+    /** [tree], what pCloud has under [root] now, into the library. */
+    private suspend fun take(root: String, tree: List<WebDavClient.Entry>, user: String, pass: String): Boolean {
+        val shown = tree.filterNot { "/." in it.url }
+        val files = shown.filterNot { it.isCollection }
+        val audio = files.filter { WebDavConfig.isAudioFile(it.displayName) }
+        val newFolders = ArtistFolders.keep(root, shown)
+        val known = LibraryIndex.under(LibraryRoot.name + "/" + root)
+        val here = audio.associateBy { WebDavConfig.pathKey(WebDavConfig.idFor(it.url)) }
+        val added = here.filterKeys { it !in known }.values.filterNot { LibraryIndex.has(WebDavConfig.idFor(it.url)) }
+        // Moved, renamed or deleted. Never on an answer with no music at all.
+        val gone = if (audio.isEmpty()) emptySet() else known.filterKeys { it !in here }.values.toSet()
+        // The same file with something else in it: a preview replaced by the song, an MP3 by a FLAC.
+        val changed = here.filterKeys { it in known }.values.filter { e -> RemoteTagStore.stampOf(e.url)?.let { !sameFile(it, e) } == true }
+        if (added.isEmpty() && gone.isEmpty() && changed.isEmpty()) return newFolders
+        // What isn't read in time goes in by its file name.
+        readAll(added.filter { RemoteTagStore.get(it.url, stamp(it)) == null } + changed, user, pass)
+        if (added.any { RemoteTagStore.get(it.url, stamp(it)) == null }) startPrefs?.edit()?.putBoolean("tags_pending", true)?.apply()
+        if (gone.isNotEmpty()) LibraryIndex.removeAll { it in gone }
+        val again = changed.filter { RemoteTagStore.get(it.url, stamp(it)) != null }
+        val pictures = files.filter { WebDavClient.isImageFile(it.displayName) }
+        if (again.isNotEmpty()) LibraryIndex.rewrite(songsOf(WebDavClient.Listing(again, pictures)))
+        if (added.isNotEmpty()) {
+            val listing = WebDavClient.Listing(
+                audio = added,
+                images = pictures,
+                lyrics = files.filter { it.displayName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in SidecarLyrics.EXTENSIONS },
+            )
+            LibraryIndex.add(songsOf(listing))
+            registerLyrics(listing)
+        }
+        heldList = null
+        TrackLog.d(TAG, "artist folders: '$root' — ${added.size} new files, ${changed.size} changed, ${gone.size} no longer there: ${added.mapNotNull { com.music.bitchord.data.library.Releases.folderOf(WebDavConfig.idFor(it.url)) }.distinct().take(6)}")
+        _changes.value += 1
+        return true
     }
 
     /** Pairs each `.lrc` with the track of the same name in the same folder. */

@@ -30,7 +30,7 @@ import java.util.Base64
  * The rest of the app keeps speaking WebDAV to `ewebdav.`/`webdav.pcloud.com`
  * — addresses, file ids, links to files all stay as they were. Under that,
  * a refused request is answered here instead:
- *  - PROPFIND (depth 0 or 1) from `listfolder`, written back as the
+ *  - PROPFIND (depth 0, 1 or infinity) from `listfolder`, written back as the
  *    multistatus XML a WebDAV server would have sent;
  *  - GET/HEAD from `getfilelink`: the file's own download address on
  *    pCloud's storage servers, fetched with the caller's Range header.
@@ -320,7 +320,8 @@ object PcloudApiBridge {
         val depth = request.header("Depth") ?: "1"
         var listed: JsonObject? = null
         for (p in forms(path)) {
-            val result = call(chain, "https://$api/listfolder?" + authParam(auth, bearer) + "&path=" + enc(p)) ?: continue
+            val whole = if (depth == "infinity") "&recursive=1" else ""
+            val result = call(chain, "https://$api/listfolder?" + authParam(auth, bearer) + whole + "&path=" + enc(p)) ?: continue
             checkToken(result)
             if (result["result"]?.jsonPrimitive?.intOrNull == 0) {
                 listed = result["metadata"]?.jsonObject
@@ -334,16 +335,17 @@ object PcloudApiBridge {
         val xml = StringBuilder()
         xml.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n")
         entry(xml, selfHref, folder)
-        if (depth != "0") {
-            val contents = folder["contents"] as? JsonArray ?: JsonArray(emptyList())
-            for (child in contents) {
+        fun inside(at: String, of: JsonObject) {
+            for (child in of["contents"] as? JsonArray ?: return) {
                 val o = child.jsonObject
                 val name = o["name"]?.jsonPrimitive?.content ?: continue
                 val isFolder = o["isfolder"]?.jsonPrimitive?.booleanOrNull == true
-                val href = selfHref + enc(name) + if (isFolder) "/" else ""
+                val href = at + enc(name) + if (isFolder) "/" else ""
                 entry(xml, href, o)
+                if (isFolder && depth == "infinity") inside(href, o)
             }
         }
+        if (depth != "0") inside(selfHref, folder)
         xml.append("</D:multistatus>\n")
         com.music.bitchord.data.DebugLog.d("BitChord", "pCloud: $path listed through its API")
         return synthetic(request, 207, "Multi-Status", xml.toString(), "application/xml; charset=utf-8", base)
@@ -362,6 +364,7 @@ object PcloudApiBridge {
             o["contenttype"]?.jsonPrimitive?.content?.let { xml.append("<D:getcontenttype>").append(esc(it)).append("</D:getcontenttype>") }
         }
         o["modified"]?.jsonPrimitive?.content?.let { xml.append("<D:getlastmodified>").append(esc(it)).append("</D:getlastmodified>") }
+        o["created"]?.jsonPrimitive?.content?.let { xml.append("<D:creationdate>").append(esc(it)).append("</D:creationdate>") }
         xml.append("</D:prop><D:status>HTTP/1.1 200 OK</D:status></D:propstat></D:response>\n")
     }
 

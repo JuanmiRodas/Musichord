@@ -110,6 +110,9 @@ object AppleArtistArtRepository {
         _changes.value++
     }
 
+    /** BitChord Audio: whether [browseId]'s art was looked for and answered, even with none. */
+    fun settled(browseId: String): Boolean = synchronized(cache) { browseId in cache }
+
     fun cached(browseId: String): AppleArtistArt? =
         synchronized(cache) { cache[browseId] }?.art
 
@@ -123,13 +126,16 @@ object AppleArtistArtRepository {
     suspend fun artFor(
         browseId: String,
         artistName: String,
+        /** BitChord Audio: asked again though known; what is known stays if there is no answer. */
+        again: Boolean = false,
         catalogue: suspend () -> Collection<String>,
     ): AppleArtistArt? {
         val key = artistName.normalized()
         if (key.isEmpty()) return null
-        synchronized(cache) { cache[browseId] }?.let { return it.art }
+        val known = synchronized(cache) { cache[browseId] }
+        if (!again) known?.let { return it.art }
         val titles = AppleCatalogue.keys(runCatching { catalogue() }.getOrDefault(emptyList()))
-        if (titles.isEmpty()) return null
+        if (titles.isEmpty()) return known?.art
 
         // Null here is a network hiccup, not an answer — only a settled result
         // (including a genuine "no logo") is worth remembering.
@@ -137,7 +143,7 @@ object AppleArtistArtRepository {
             runCatching { lookup(artistName, key, titles) }
                 .onFailure { Log.d(TAG, "lookup failed for $artistName: $it") }
                 .getOrNull()
-        } ?: return null
+        } ?: return known?.art
         // BitChord Audio: what Apple lacks (all of it, or the logo), from fanart.tv with your key.
         val entry = if (apple.art?.logoUrl != null || AppSettings.fanartKey.value.isBlank()) apple else {
             val fan = runCatching { ArtistImages.fanart(artistName) }.getOrNull()
@@ -160,7 +166,7 @@ object AppleArtistArtRepository {
             }
         }
         synchronized(cache) { cache[browseId] = entry }
-        _updates.value++
+        if (known == null || known.art != entry.art) _updates.value++
         return entry.art
     }
 

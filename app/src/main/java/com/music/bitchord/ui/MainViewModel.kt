@@ -4316,31 +4316,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                             // BitChord Audio: your own music by them (pCloud, your uploads) blended in —
                             // after the page is up, so YouTube Music's part never waits on it.
                             if (_signedIn.value) com.music.bitchord.data.OwnLibrary.refreshUploads()
-                            viewModelScope.launch(Dispatchers.Default) {
-                                // An artist laid out by hand: pCloud's newest layout in place of the
-                                // shelves; only their songs are still blended in.
-                                com.music.bitchord.data.library.ArtistPages.refresh()
-                                val laidOut = laidOutShelves(browseId, page0)
-                                val merged = runCatching {
-                                    com.music.bitchord.data.OwnLibrary.mergeArtist(
-                                        page0.name.orEmpty(), page0.songs, page0.sections,
-                                        com.music.bitchord.data.OwnLibrary.Labels(
-                                            albums = text(R.string.albums),
-                                            singles = text(R.string.series_shelf_singles),
-                                            appears = text(R.string.artist_shelf_appears),
-                                            album = text(R.string.album).replaceFirstChar { it.uppercase() },
-                                        ),
-                                    )
-                                }.getOrNull()?.let { m -> if (laidOut != null) m.copy(sections = laidOut) else m }
-                                    ?: laidOut?.let { com.music.bitchord.data.OwnLibrary.Merged(page0.songs, it) }
-                                    ?: return@launch
-                                kotlinx.coroutines.delay(300)
-                                _detailStack.value = _detailStack.value.map { p ->
-                                    if (p.browseId == browseId && p.songs is UiState.Success) {
-                                        p.copy(songs = UiState.Success(merged.songs.withArtwork(thumbnailUrl ?: page0.thumbnailUrl)), sections = merged.sections)
-                                    } else p
-                                }
-                            }
+                            viewModelScope.launch(Dispatchers.Default) { fillArtistPage(browseId, page0, thumbnailUrl) }
                             val page = page0
                             // BitChord Audio: as this phone last had the layout, so the page doesn't
                             // open with YouTube Music's shelves and then change.
@@ -4920,6 +4896,58 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     }.onFailure { com.music.bitchord.data.TrackLog.w("BitChord", "artist pages: ${page.name} couldn't be laid out (${it.message})") }.getOrNull()
 
     /**
+     * BitChord Audio: the rest of an artist's page once YouTube Music's part, [page0], is up: the
+     * layout and your own music; then what is new in pCloud in their folders, and the pictures of
+     * their projects, each shown as it comes.
+     */
+    private suspend fun fillArtistPage(browseId: String, page0: com.music.bitchord.data.model.ArtistPage, thumbnailUrl: String?) = coroutineScope {
+        val pages = com.music.bitchord.data.library.ArtistPages
+        val portraits = com.music.bitchord.data.library.ArtistPortraits
+        val artist = page0.name.orEmpty()
+        fun open() = _detailStack.value.any { it.browseId == browseId }
+        suspend fun blend() {
+            // An artist laid out by hand: pCloud's newest layout in place of the
+            // shelves; only their songs are still blended in.
+            val laidOut = laidOutShelves(browseId, page0)
+            val merged = runCatching {
+                com.music.bitchord.data.OwnLibrary.mergeArtist(
+                    artist, page0.songs, page0.sections,
+                    com.music.bitchord.data.OwnLibrary.Labels(
+                        albums = text(R.string.albums),
+                        singles = text(R.string.series_shelf_singles),
+                        appears = text(R.string.artist_shelf_appears),
+                        album = text(R.string.album).replaceFirstChar { it.uppercase() },
+                    ),
+                )
+            }.getOrNull()?.let { m -> if (laidOut != null) m.copy(sections = laidOut) else m }
+                ?: laidOut?.let { com.music.bitchord.data.OwnLibrary.Merged(page0.songs, it) }
+                ?: return
+            delay(300)
+            _detailStack.update { stack ->
+                stack.map { p ->
+                    if (p.browseId == browseId && p.songs is UiState.Success) {
+                        p.copy(songs = UiState.Success(merged.songs.withArtwork(thumbnailUrl ?: page0.thumbnailUrl)), sections = merged.sections)
+                    } else p
+                }
+            }
+        }
+        pages.refresh()
+        val projects = pages.artistOf(browseId, artist)?.let(pages::projectsOf).orEmpty()
+        launch {
+            if (projects.isNotEmpty() && portraits.refresh(projects)) _detailStack.update { stack ->
+                stack.map { p -> if (p.browseId == browseId) p.copy(sections = portraits.on(p.sections, projects)) else p }
+            }
+        }
+        blend()
+        if (open() && lookInPcloud(artist) && open()) blend()
+    }
+
+    /** BitChord Audio: whether pCloud has something new, or something less, in [artist]'s folders. */
+    private suspend fun lookInPcloud(artist: String): Boolean =
+        runCatching { com.music.bitchord.data.webdav.WebDavRepository.lookFor(artist) }
+            .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrDefault(false)
+
+    /**
      * BitChord Audio: a page of a laid-out artist: a series with its albums and singles, a release
      * with its songs, or one of the artist's projects.
      */
@@ -4990,6 +5018,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 monthlyListenerCount = found?.monthlyListenerCount,
                 subscription = found?.subscription,
             )
+        }
+        // Then what is new in pCloud.
+        if (lookInPcloud(artist.name)) {
+            val fresh = withContext(Dispatchers.IO) {
+                pages.pages()?.let { pages.shelvesOf(artist, it, found?.sections.orEmpty(), laidOutLabels(), found?.thumbnailUrl) }
+            } ?: return
+            show { it.copy(sections = fresh) }
         }
     }
 

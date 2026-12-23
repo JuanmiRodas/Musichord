@@ -107,6 +107,12 @@ object RemoteTagStore {
         return entries.slimOf(url)?.stamp
     }
 
+    /** BitChord Audio: the tags last read from [url], whatever version of the file they are of. */
+    fun lastOf(url: String): RemoteTags.Tags? {
+        ensureLoaded()
+        return entries[url]?.tags
+    }
+
     fun put(url: String, stamp: Stamp, tags: RemoteTags.Tags) {
         ensureLoaded()
         entries[url] = Entry(stamp, tags)
