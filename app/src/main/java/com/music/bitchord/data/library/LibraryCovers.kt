@@ -81,9 +81,15 @@ object LibraryCovers {
 
     @Volatile private var lastStamp: String? = null
 
-    suspend fun sync(force: Boolean = false) {
+    /** The mapping has just changed, so its covers may have: asked now (on Wi-Fi), read only if they did. */
+    fun mappingChanged() {
+        if (dir == null || AppSettings.meteredConnection.value != false) return
+        scope.launch { runCatching { sync(now = true) }.onFailure { TrackLog.w(TAG, "library covers: ${it.message}") } }
+    }
+
+    suspend fun sync(force: Boolean = false, now: Boolean = false) {
         val every = if (AppSettings.meteredConnection.value == false) WIFI_EVERY_MS else METERED_EVERY_MS
-        if (!force && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return
+        if (!force && !now && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return
         lock.withLock {
             val base = SeriesCatalog.libraryUrl() ?: return
             val folderUrl = base + SeriesCatalog.encodePath(DIR.trimEnd('/')) + "/"

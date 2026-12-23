@@ -4346,8 +4346,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // art is often another release's, or a single's.
                 // BitChord Audio: the album the Mac linked the folder to: its cover first.
                 val linked = runCatching { com.music.bitchord.data.library.Releases.cachedAlbumFor(local.data) }.getOrNull()
-                linked?.thumbnail?.let { artwork = it }
-                if (linked?.thumbnail == null) (com.music.bitchord.data.OwnLibrary.albumNameOf(browseId) ?: LocalGroups.albumNameOf(browseId))?.let { album ->
+                // Else the one the library chose for its folder (covers.json), as its card has.
+                val chosen = linked?.thumbnail ?: if (resolved != BrowseType.ALBUM) null else local.data
+                    .firstOrNull { com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(it.videoId) }
+                    ?.takeIf { com.music.bitchord.data.covers.CoverOverrides.get(it) == null }
+                    ?.let { com.music.bitchord.data.library.LibraryCovers.coverFor(it.videoId) }
+                chosen?.let { artwork = it }
+                if (chosen == null) (com.music.bitchord.data.OwnLibrary.albumNameOf(browseId) ?: LocalGroups.albumNameOf(browseId))?.let { album ->
                     val first = (group?.songs ?: local.data).firstOrNull { !com.music.bitchord.data.AlbumReference.isMissing(it) }
                     if (first == null || com.music.bitchord.data.covers.CoverOverrides.get(first) == null) {
                         com.music.bitchord.data.AlbumReference.coverOf(album, group?.songs ?: local.data)?.let { artwork = it }

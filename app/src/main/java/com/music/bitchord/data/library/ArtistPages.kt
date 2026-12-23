@@ -173,6 +173,7 @@ object ArtistPages {
                 if (!tmp.renameTo(file)) return@withLock
                 prefs?.edit()?.putString(name, stamp)?.apply()
                 TrackLog.d(TAG, "artist pages: $name updated ($size bytes)")
+                if (name == PAGES) LibraryCovers.mappingChanged()
             } finally {
                 tmp.delete()
             }
