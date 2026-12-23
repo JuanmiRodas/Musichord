@@ -39,6 +39,7 @@ import com.music.bitchord.data.webdav.WebDavRepository
 import com.music.bitchord.data.webdav.WebDavUploads
 import com.music.bitchord.download.DownloadLayout
 import com.music.bitchord.download.Downloads
+import com.music.bitchord.download.Mp4Tagger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -584,8 +585,13 @@ object StarredToLibrary {
             if (!ok || length <= 0 || kotlin.math.abs(lengthOf(made) - length) > 2_000) { made.delete(); return null }
             f = made
         }
-        val cover = if (hasPicture(f)) null else (Downloads.savedArtwork(song.videoId) ?: song.thumbnailUrl)
-            ?.let { CoverWriter.fetch(it.replace(Regex("=w\\d+-h\\d+.*$"), "=w1200-h1200")) }
+        // Downloads made before tags were kept in one place: the cover was in the one the library doesn't read.
+        if (f.extension == "m4a") {
+            val bytes = f.readBytes()
+            Mp4Tagger.together(bytes).let { if (it !== bytes) f.writeBytes(it) }
+        }
+        val cover = if (hasPicture(f)) null else listOfNotNull(Downloads.savedArtwork(song.videoId), song.thumbnailUrl)
+            .firstNotNullOfOrNull { CoverWriter.fetch(it.replace(Regex("=w\\d+-h\\d+.*$"), "=w1200-h1200")) }
         TagWriter.intoLocalFile(
             f,
             TagWriter.Change(
@@ -597,6 +603,7 @@ object StarredToLibrary {
                 cover = cover,
             ),
         )
+        if (!hasPicture(f)) TrackLog.w(TAG, "starred to pCloud: '${song.title}' has no cover")
         return f.takeIf { it.length() > 0 }
     }
 }

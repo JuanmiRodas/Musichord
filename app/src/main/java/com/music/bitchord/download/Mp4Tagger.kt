@@ -13,6 +13,10 @@ import com.music.bitchord.data.lyrics.WORD_LYRICS_FIELD
  * several other music apps hit shipping the unmodified desktop jaudiotagger).
  * So this reads and rewrites the handful of boxes involved directly.
  *
+ * BitChord Audio: a file that has tags already (JioSaavn's do) ends with one `udta`, not two:
+ * what it had is carried into the new one and the old atom is left as `free` space of the same
+ * size. With two, each reader took a different one — TagLib and the Mac the first, with no cover.
+ *
  * The whole thing is a single insertion: a fresh `udta/meta/ilst` atom is
  * appended as the last child of `moov`. Growing `moov` shifts every byte
  * after it, which is only a problem because `stco`/`co64` (the sample tables
@@ -75,9 +79,38 @@ object Mp4Tagger {
             parseBoxes(bytes, 0, bytes.size).firstOrNull { it.type == "moov" }
         }.getOrNull() ?: return bytes
 
-        return runCatching {
-            insert(bytes, moov, udtaAtom(metaAtom(ilstAtom(items))))
-        }.getOrDefault(bytes)
+        return runCatching { rewrite(bytes, moov, items) }.getOrDefault(bytes)
+    }
+
+    /** BitChord Audio: [bytes] with its tags in one place when they are in several (a later one wins), else as they are. */
+    fun together(bytes: ByteArray): ByteArray = runCatching {
+        val moov = parseBoxes(bytes, 0, bytes.size).firstOrNull { it.type == "moov" } ?: return bytes
+        if (parseBoxes(bytes, moov.contentOffset, moov.end).count { it.type == "udta" } < 2) bytes else rewrite(bytes, moov, emptyList())
+    }.getOrDefault(bytes)
+
+    /** One `udta` with [items] and what the file's own had besides them. */
+    private fun rewrite(bytes: ByteArray, moov: BoxRef, items: List<ByteArray>): ByteArray {
+        val old = parseBoxes(bytes, moov.contentOffset, moov.end).filter { it.type == "udta" }
+        val kept = LinkedHashMap<String, ByteArray>()
+        val others = ArrayList<ByteArray>()
+        for (udta in old) for (child in parseBoxes(bytes, udta.contentOffset, udta.end)) {
+            // An iTunes `meta` is a FullBox: its children come after four bytes of version and flags.
+            val ilst = if (child.type == "meta") parseBoxes(bytes, child.contentOffset + 4, child.end).firstOrNull { it.type == "ilst" } else null
+            if (ilst == null) others += bytes.copyOfRange(child.offset, child.end)
+            else for (item in parseBoxes(bytes, ilst.contentOffset, ilst.end)) bytes.copyOfRange(item.offset, item.end).let { kept[itemKey(it)] = it }
+        }
+        items.forEach { kept[itemKey(it)] = it }
+        val source = if (old.isEmpty()) bytes else bytes.copyOf().also { b -> old.forEach { "free".toByteArray(Charsets.ISO_8859_1).copyInto(b, it.offset + 4) } }
+        val payload = others.fold(metaAtom(ilstAtom(kept.values.toList()))) { all, o -> all + o }
+        return insert(source, moov, udtaAtom(payload))
+    }
+
+    /** What tells an `ilst` item from another: its type, and for a freeform one whose field it is. */
+    private fun itemKey(item: ByteArray): String {
+        val type = String(item, 4, 4, Charsets.ISO_8859_1)
+        if (type != "----") return type
+        return type + parseBoxes(item, 8, item.size).filter { it.type == "mean" || it.type == "name" }
+            .joinToString("|") { String(item, it.contentOffset + 4, it.end - it.contentOffset - 4, Charsets.UTF_8) }
     }
 
     private fun insert(bytes: ByteArray, moov: BoxRef, udta: ByteArray): ByteArray {

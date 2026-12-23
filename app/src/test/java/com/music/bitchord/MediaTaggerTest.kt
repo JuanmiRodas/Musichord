@@ -107,6 +107,32 @@ class MediaTaggerTest {
     }
 
     @Test
+    fun `a file tagged before ends with one place for its tags, not two`() {
+        val mdatPayload = ByteArray(24) { (it + 1).toByte() }
+        val (original, _, _) = buildFakeMp4(mdatPayload)
+        val first = Mp4Tagger.tag(original, "Old Title", "My Artist", "Old Album", null, null, false)
+        val cover = byteArrayOf(9, 8, 7, 6, 5)
+
+        val tagged = Mp4Tagger.tag(first, "New Title", "", null, null, cover, false)
+
+        fun count(what: String) = (0..tagged.size - 4).count { i -> String(tagged, i, 4, Charsets.ISO_8859_1) == what }
+        assertEquals(1, count("udta"))
+        assertEquals(1, count("free"))
+        // What was there and wasn't written again is still there, in the one that counts.
+        val udta = tagged.indexOfBytes("udta".toByteArray())
+        val tags = tagged.copyOfRange(udta, tagged.size)
+        assertTrue(tags.indexOfBytes("My Artist".toByteArray()) >= 0)
+        assertTrue(tags.indexOfBytes("Old Album".toByteArray()) >= 0)
+        assertTrue(tags.indexOfBytes("New Title".toByteArray()) >= 0)
+        assertTrue(tags.indexOfBytes("Old Title".toByteArray()) < 0)
+        assertTrue(tags.indexOfBytes(cover) >= 0)
+        // The sound is where the table says.
+        val at = readU32(tagged, tagged.indexOfBytes("stco".toByteArray()) + 12).toInt()
+        assertArrayEquals(mdatPayload, tagged.copyOfRange(at, at + mdatPayload.size))
+        assertSame(tagged, Mp4Tagger.together(tagged))
+    }
+
+    @Test
     fun `mp4 tagging is a no-op without a moov box`() {
         val bytes = box("ftyp", ByteArray(8)) + box("mdat", ByteArray(16))
         val tagged = Mp4Tagger.tag(bytes, "Title", "Artist", null, null, null, false)
