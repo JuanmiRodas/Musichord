@@ -708,7 +708,8 @@ fun DetailScreen(
 
             val description = page.description
 
-            if ((songs.isNotEmpty() || series != null) && isArtist) {
+            // BitChord Audio: nothing to play, shuffle or search on a series page with no songs yet.
+            if ((songs.isNotEmpty() || series?.view?.page?.sections?.isNotEmpty() == true) && isArtist) {
                 item(key = "actions") {
                     ActionRow(
                         onPlay = { if (songs.isNotEmpty()) onPlay(songs) else series?.onShuffle?.invoke() },

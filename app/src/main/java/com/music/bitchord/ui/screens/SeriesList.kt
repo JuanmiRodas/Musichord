@@ -137,6 +137,11 @@ internal fun LazyListScope.seriesItems(
     val page = view.page
     val searching = query.isNotBlank()
     if (!searching) header(body, palette)
+    // BitChord Audio: a page with no tab to show (its series has no songs yet): said so, instead of loading for ever.
+    if (page.sections.isEmpty()) {
+        item(key = "series-empty") { MessageState(stringResource(R.string.series_page_empty)) }
+        return
+    }
     val rows: List<SRow> = if (searching) searchRows(view, query) else {
         val state = view.content[view.tab]
         if (view.tab != DISCOGRAPHY && state !is UiState.Success) {
@@ -272,6 +277,8 @@ private fun LazyListScope.header(body: SeriesBody, palette: ArtworkPalette) {
         }
     }
     val tabs = page.sections.filter { view.content[it.id] !is UiState.Error || it.id == view.tab }
+    // BitChord Audio: a tab row with no tabs crashes: its indicator is placed on the selected one.
+    if (tabs.isEmpty()) return
     item(key = "series-tabs") {
         val selected = tabs.indexOfFirst { it.id == view.tab }.coerceAtLeast(0)
         ScrollableTabRow(
