@@ -109,6 +109,7 @@ object InnerTubeXResolver {
                 innerTube.cookie = Innertube.cookie
                 innerTube.visitorData = Innertube.ensureVisitorData()
                 innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+                roomForSolver()
                 extractor.prewarm()
             }.onFailure { if (it is CancellationException) throw it }
                 .onFailure { TrackLog.w(TAG, "InnerTubeX warm-up failed: ${it.message}") }
@@ -211,6 +212,40 @@ object InnerTubeXResolver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /** The solver's engine [roomForSolver] already gave its room to. */
+    @Volatile private var roomy: Any? = null
+
+    /**
+     * BitChord Audio: more memory for the engine that works out YouTube's links.
+     *
+     * InnerTubeX gives it 192 MB. Reading a whole YouTube player takes 150 to 170 on a computer
+     * and seems to take more on the phone. When it runs out, QuickJS either gives an error, so
+     * the player is read again for the next song (seconds of work each time, never kept), or
+     * uses an object it had no memory for and takes the app down with it.
+     * The memory is only taken while a player is read, once for each player YouTube puts out.
+     *
+     * The library has no setting for it, hence by name; without it, all goes on as before.
+     */
+    internal suspend fun roomForSolver(): Any? {
+        try {
+            val engine = cipherService.javaClass.getDeclaredField("engine").apply { isAccessible = true }.get(cipherService)
+            val field = engine.javaClass.getDeclaredField("quickJs").apply { isAccessible = true }
+            field.get(engine)?.let { if (it === roomy) return it }
+            if (field.get(engine) == null) cipherService.prewarmEjs()
+            val js = field.get(engine) ?: return null
+            js.javaClass.getMethod("setMemoryLimit", Long::class.javaPrimitiveType).invoke(js, SOLVER_MEMORY)
+            roomy = js
+            return js
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TrackLog.w(TAG, "YouTube solver left with its own memory limit: $e")
+            return null
+        }
+    }
+
+    private const val SOLVER_MEMORY = 448L * 1024 * 1024
+
     /** What each minted URL was, so its fetch can be dressed and its refusal attributed. */
     private val minted = ConcurrentHashMap<String, Extracted>()
 
@@ -250,6 +285,7 @@ object InnerTubeXResolver {
         innerTube.cookie = Innertube.cookie
         innerTube.visitorData = Innertube.ensureVisitorData()
         innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+        roomForSolver()
         // Premium's rung is ~256kbps; a ceiling under that couldn't keep it.
         val premiumOpus = premium && !requireM4a && maxKbps >= PREMIUM_OPUS_KBPS
         val stream = extractor.extract(
@@ -328,6 +364,7 @@ object InnerTubeXResolver {
         innerTube.cookie = Innertube.cookie
         innerTube.visitorData = Innertube.ensureVisitorData()
         innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
+        roomForSolver()
         suspend fun ask(extra: Set<String>) = extractor.extract(
             videoId = videoId,
             hints = ContentHints(
