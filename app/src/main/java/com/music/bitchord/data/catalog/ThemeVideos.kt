@@ -5,8 +5,8 @@ import com.music.bitchord.data.video.VideoRef
 
 /**
  * BitChord Audio: the library's openings and endings linked to their videos on AnimeThemes,
- * `catalog/theme-videos.json`: `{ "videos": { "<BITCHORD_ID>": "Pokemon-OP1.webm" } }`. Made
- * on the Mac from the catalog, by series and title, so the phone has nothing to search for
+ * `catalog/theme-videos.json`: `{ "videos": { "<BITCHORD_ID>": "Pokemon-OP1.webm" } }`, a song
+ * the library has no file of under "ytm:<YouTube id>". Made on the Mac from the catalog, by series and title, so the phone has nothing to search for
  * them. Read once a session, the first time a video of an anime song is wanted.
  */
 object ThemeVideos {
@@ -16,11 +16,15 @@ object ThemeVideos {
     @Volatile private var videos: Map<String, String>? = null
     @Volatile private var triedAt = 0L
 
-    /** The video of the catalog song [rec] ("bc:…"), when it is linked. */
+    /** The video of the catalog song [rec] ("bc:…", "ytm:…"), when it is linked. */
     suspend fun of(rec: String): VideoRef? {
         val all = videos ?: read() ?: return null
-        return all[rec.removePrefix("bc:").trim().lowercase()]?.let(::refOf)
+        return all[keyOf(rec)]?.let(::refOf)
     }
+
+    /** A YouTube id as it is written: its capitals tell it apart from another. */
+    internal fun keyOf(rec: String): String =
+        rec.trim().let { if (it.startsWith("ytm:")) it else it.removePrefix("bc:").trim().lowercase() }
 
     private suspend fun read(): Map<String, String>? {
         if (System.currentTimeMillis() - triedAt < RETRY_MS) return null

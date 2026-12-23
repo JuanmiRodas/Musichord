@@ -15,4 +15,10 @@ class ThemeVideosTest {
         assertEquals("at:Pokemon-OP1.webm", ref.key)
         assertEquals(ref, VideoRef.decode(ref.encode()))
     }
+
+    @Test
+    fun aSongWithoutAFileGoesByItsYouTubeId() {
+        assertEquals("abc-1", ThemeVideos.keyOf("bc:ABC-1"))
+        assertEquals("ytm:aB3_dE6-hI9", ThemeVideos.keyOf("ytm:aB3_dE6-hI9"))
+    }
 }
