@@ -377,6 +377,51 @@ object LibraryIndex {
         return read("SELECT json FROM songs WHERE path_key = ? LIMIT 1", arrayOf(WebDavConfig.pathKey(id))).firstOrNull()?.copy(videoId = id)
     }
 
+    /** BitChord Audio: the song whose id is written exactly [id]. */
+    fun exact(id: String): Song? = read("SELECT json FROM songs WHERE id = ?", arrayOf(id)).firstOrNull()
+
+    /** BitChord Audio: the songs [ids], in their order, some hundreds in each question. */
+    fun songs(ids: List<String>): List<Song> = ids.chunked(400).flatMap { some ->
+        val found = read("SELECT json FROM songs WHERE id IN (${some.joinToString(",") { "?" }})", some.toTypedArray()).associateBy { it.videoId }
+        some.mapNotNull(found::get)
+    }
+
+    /** BitChord Audio: every file's place in the library and its path key, without the songs. */
+    fun forEachPath(block: (pos: Int, pathKey: String) -> Unit) {
+        runCatching {
+            db()?.rawQuery("SELECT pos, path_key FROM songs ORDER BY pos", null)?.use { c -> while (c.moveToNext()) block(c.getInt(0), c.getString(1).orEmpty()) }
+        }
+    }
+
+    /** BitChord Audio: every song's place and its length as kept ("3:45"), without reading the rest of it. */
+    fun forEachLength(block: (pos: Int, length: String) -> Unit) {
+        runCatching {
+            db()?.rawQuery("SELECT pos, json FROM songs ORDER BY pos", null)?.use { c ->
+                while (c.moveToNext()) lengthIn(c.getString(1))?.let { block(c.getInt(0), it) }
+            }
+        }
+    }
+
+    /** BitChord Audio: the songs at the places [pos], whole. */
+    fun at(pos: List<Int>): List<Song> = pos.chunked(400).flatMap { read("SELECT json FROM songs WHERE pos IN (${it.joinToString(",")}) ORDER BY pos", emptyArray()) }
+
+    /** BitChord Audio: the songs at the places [pos] by their names only, as in [scan]. */
+    fun namesAt(pos: List<Int>, block: (pos: Int, song: Song) -> Unit) {
+        for (some in pos.chunked(400)) runCatching {
+            db()?.rawQuery("SELECT pos, id, title, artist, album FROM songs WHERE pos IN (${some.joinToString(",")}) ORDER BY pos", null)?.use { c ->
+                while (c.moveToNext()) block(c.getInt(0), Song(c.getString(1), c.getString(2).orEmpty(), c.getString(3).orEmpty(), null, albumName = c.getString(4)))
+            }
+        }
+    }
+
+    private const val LENGTH = "\"durationText\":\""
+
+    /** The length in a song's kept text; a quote inside a name is written \", so it can't be taken for it. */
+    internal fun lengthIn(json: String): String? {
+        val at = json.indexOf(LENGTH).takeIf { it >= 0 } ?: return null
+        return json.substring(at + LENGTH.length, json.indexOf('"', at + LENGTH.length).takeIf { it >= 0 } ?: return null)
+    }
+
     /** The songs of the album named [album] (compared by [key]), in library order. */
     fun album(album: String?): List<Song> {
         val k = key(album).takeIf { it.isNotEmpty() } ?: return emptyList()

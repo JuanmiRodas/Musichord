@@ -101,7 +101,7 @@ object AlbumSources {
             WebDavConfig.isWebDavId(picked.videoId) -> {
                 // Your files of that album: the same album tag, or the same folder.
                 val folder = picked.videoId.substringBeforeLast('/')
-                WebDavRepository.library().filter { f ->
+                WebDavRepository.findAll { f ->
                     f.videoId.substringBeforeLast('/') == folder || OwnFileMatcher.sameAlbum(picked.albumName, f.albumName)
                 }
             }

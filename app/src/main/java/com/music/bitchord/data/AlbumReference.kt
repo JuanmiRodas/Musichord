@@ -228,7 +228,12 @@ object AlbumReference {
             if (live) emptyList() else {
                 val saved = runCatching { com.music.bitchord.download.Downloads.savedMetadataSongs() }.getOrDefault(emptyList())
                 val ids = songs.mapTo(HashSet()) { it.videoId }
-                (saved + com.music.bitchord.data.webdav.WebDavRepository.library() + LikedMusicCache.likedSongs.value).filter { it.videoId !in ids && !OwnFileMatcher.isLiveRelease(it.albumName.orEmpty()) }
+                // Only those as long as a listed track, and that could be it by name or by artist.
+                val lengths = ref.tracks.mapNotNull { it.seconds }.flatMapTo(HashSet()) { (it - 6)..(it + 6) }
+                val library = com.music.bitchord.data.webdav.WebDavRepository.ofLength(lengths) { s ->
+                    ref.tracks.any { t -> surely(t, s) || byContext(t, s, artist) }
+                }
+                (saved + library + LikedMusicCache.likedSongs.value).filter { it.videoId !in ids && !OwnFileMatcher.isLiveRelease(it.albumName.orEmpty()) }
             }
         }
         val used = HashSet<String>()
@@ -242,8 +247,7 @@ object AlbumReference {
             for (s in left) fit(t, s)?.let { pairs += Triple(t, s, it + 5) }
             val sec = t.seconds ?: continue
             for (x in (sec - 6)..(sec + 6)) for (s in byLength[x].orEmpty()) {
-                val f = fit(t, s) ?: continue
-                if (f >= 140 || (f >= 90 && kotlin.math.abs(sec - x) <= 3)) pairs += Triple(t, s, f)
+                if (surely(t, s)) fit(t, s)?.let { pairs += Triple(t, s, it) }
             }
         }
         val taken = HashSet<String>()
@@ -258,12 +262,7 @@ object AlbumReference {
         // for your "TYPE:WILD"). Never on a live album.
         if (!live) {
             val open = ref.tracks.filter { it !in linked && it.seconds != null }
-            fun near(t: Track, s: Song): Boolean {
-                val a = t.seconds ?: return false
-                val b = secondsOf(s) ?: return false
-                val by = t.artists.ifEmpty { listOfNotNull(artist) }
-                return kotlin.math.abs(a - b) <= 3 && by.any { strictArtist(it, s.artist) }
-            }
+            fun near(t: Track, s: Song) = byContext(t, s, artist)
             for (t in open) {
                 val cands = (left + elsewhere.filter { it.videoId !in taken }).filter { near(t, it) }.distinctBy { it.videoId }
                 val one = cands.singleOrNull() ?: continue
@@ -433,6 +432,22 @@ object AlbumReference {
      * same within 3 s — and which picks between two takes of one song ("Mezase Pokémon
      * Master" by Rica Matsumoto and by Whiteberry); then its length.
      */
+    /** Whether [s], kept elsewhere, is surely the listed track [t]: its artist, or its very name within 3 s. */
+    private fun surely(t: Track, s: Song): Boolean {
+        val d = kotlin.math.abs((t.seconds ?: return false) - (secondsOf(s) ?: return false))
+        if (d > 6) return false
+        val f = fit(t, s) ?: return false
+        return f >= 140 || f >= 90 && d <= 3
+    }
+
+    /** Whether [s] is by the very artist of [t] ([artist] when the list names none) and as long, whatever it is called. */
+    private fun byContext(t: Track, s: Song, artist: String?): Boolean {
+        val a = t.seconds ?: return false
+        val b = secondsOf(s) ?: return false
+        val by = t.artists.ifEmpty { listOfNotNull(artist) }
+        return kotlin.math.abs(a - b) <= 3 && by.any { strictArtist(it, s.artist) }
+    }
+
     private fun fit(t: Track, s: Song): Int? {
         val a = t.seconds
         val b = secondsOf(s)

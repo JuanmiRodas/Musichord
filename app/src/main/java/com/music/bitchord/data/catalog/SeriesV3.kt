@@ -790,8 +790,6 @@ object SeriesV3 {
         var byTag = 0
         var byPath = 0
         var byAddress = 0
-        private val library: List<Song> by lazy { runCatching { WebDavRepository.library() }.getOrDefault(emptyList()) }
-        private val byId: Map<String, Song> by lazy { library.associateBy { it.videoId } }
         private val rootPath: String? by lazy {
             SeriesCatalog.libraryUrl()?.let { root -> runCatching { decode(java.net.URI(root.replace(" ", "%20")).rawPath) }.getOrNull() }
         }
@@ -807,7 +805,12 @@ object SeriesV3 {
             }
             return out
         }
-        private val byKey: Map<String, Song> by lazy { keyed(library) }
+        // BitChord Audio: each song looked for on its own: a page read the whole library for its few songs.
+        private val inLibrary = java.util.concurrent.ConcurrentHashMap<String, java.util.Optional<Song>>()
+        private fun atPath(path: String): Song? = inLibrary.getOrPut(pathKey(path)) {
+            java.util.Optional.ofNullable(rootPath?.let { WebDavRepository.atPath(it.trim('/') + "/" + path.trim().trimStart('/')) })
+        }.orElse(null)
+        private fun byId(id: String): Song? = WebDavRepository.exact(id)
         /** Liked files by their path: a file the library list hasn't got keeps the id it was liked under. */
         private val likedByKey: Map<String, Song> by lazy { keyed(com.music.bitchord.data.LocalLikes.liked.value.values) }
 
@@ -815,15 +818,15 @@ object SeriesV3 {
             val path = lib.optString("path").takeIf { it.isNotBlank() } ?: return null
             lib.optString("bitchordId").takeIf { it.isNotBlank() }?.let { id ->
                 RemoteTagStore.urlOfBitchordId(id)?.let { url ->
-                    val s = byId[WebDavConfig.idFor(url)]
+                    val s = byId(WebDavConfig.idFor(url))
                     if (s != null) { byTag++; return s }
                 }
             }
-            byKey[pathKey(path)]?.let { byPath++; return it }
+            atPath(path)?.let { byPath++; return it }
             likedByKey[pathKey(path)]?.let { byPath++; return it }
             val url = SeriesCatalog.songUrl(path) ?: return null
             byAddress++
-            return byId[WebDavConfig.idFor(url)] ?: WebDavConfig.songFor(url, null)
+            return byId(WebDavConfig.idFor(url)) ?: WebDavConfig.songFor(url, null)
         }
 
         private fun decode(s: String) = android.net.Uri.decode(s)

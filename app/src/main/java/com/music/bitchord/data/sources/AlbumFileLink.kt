@@ -132,9 +132,8 @@ object AlbumFileLink {
      * most of its songs, then by name (the album's or the artist's).
      */
     fun folders(songs: List<Song>, albumTitle: String?, artist: String?): List<Folder> {
-        val library = WebDavRepository.library()
-        if (library.isEmpty()) return emptyList()
-        val byFolder = library.groupBy { folderOf(it) }.filterKeys { it != null }.mapKeys { it.key!! }
+        val byFolder = byFolder()
+        if (byFolder.isEmpty()) return emptyList()
         val wanted = songs.flatMap { keysOfSong(it).names }.toSet()
         val wantedSounds = songs.flatMap { keysOfSong(it).sounds }.toSet()
         val albumKeys = listOfNotNull(albumTitle).flatMap { OwnFileMatcher.allKeys(it) }.filter { it.length >= 3 }
@@ -144,21 +143,37 @@ object AlbumFileLink {
             files.any { f -> keysOfFile(f).let { k -> k.names.any { it in wanted } || k.sounds.any { it in wantedSounds } } } ||
                 albumKeys.any { it in name } || artistKeys.any { it.removePrefix("~") in name }
         }
-        return likely.map { (url, files) ->
+        return whole(likely).map { (url, files) ->
             val pairs = pair(songs, files)
             Folder(url, nameOf(url), files.sortedWith(compareBy({ it.trackNumber ?: Int.MAX_VALUE }, { it.title })), pairs.count { it.file != null && it.score >= 100 })
         }.sortedWith(compareByDescending<Folder> { it.matching }.thenBy { it.name }).take(30)
+    }
+
+    /** Your files by folder, by their names only (see [WebDavRepository.forEachLight]). */
+    private fun byFolder(): Map<String, List<Song>> {
+        val out = LinkedHashMap<String, MutableList<Song>>()
+        WebDavRepository.forEachLight { s -> folderOf(s)?.let { out.getOrPut(it) { ArrayList(4) } += s } }
+        return out
+    }
+
+    /** The files of [folders] read whole. */
+    private fun whole(folders: Map<String, List<Song>>): Map<String, List<Song>> {
+        val ids = folders.values.flatMapTo(HashSet()) { l -> l.map { it.videoId } }
+        if (ids.isEmpty()) return emptyMap()
+        val songs = WebDavRepository.findAll { it.videoId in ids }.associateBy { it.videoId }
+        return folders.mapValues { (_, l) -> l.mapNotNull { songs[it.videoId] } }
     }
 
     /** All your folders whose name holds [query] — for one the guess missed. */
     fun search(query: String, songs: List<Song>): List<Folder> {
         val q = OwnFileMatcher.key(query)
         if (q.length < 2) return emptyList()
-        return WebDavRepository.library().groupBy { folderOf(it) }.filterKeys { it != null }.mapKeys { it.key!! }
+        val named = byFolder()
             .filter { (url, files) ->
                 OwnFileMatcher.key(url.substringAfterLast('/').let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) } +
                     " " + files.firstOrNull()?.albumName.orEmpty() + " " + files.firstOrNull()?.artist.orEmpty()).contains(q)
             }
+        return whole(named)
             .map { (url, files) ->
                 Folder(url, nameOf(url), files.sortedWith(compareBy({ it.trackNumber ?: Int.MAX_VALUE }, { it.title })),
                     pair(songs, files).count { it.file != null && it.score >= 100 })

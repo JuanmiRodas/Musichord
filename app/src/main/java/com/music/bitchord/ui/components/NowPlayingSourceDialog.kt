@@ -524,7 +524,7 @@ internal fun ownFilesNamed(q: String, extra: List<String> = emptyList()): List<S
     val sound = com.music.bitchord.data.sources.JapaneseReading.romaji(q)
         ?.let(com.music.bitchord.data.sources.JapaneseReading::soundKey)?.takeIf { it.length >= 4 }
     val extraWords = extra.map { e -> norm(e).split(' ').filter { it.isNotBlank() } }.filter { it.isNotEmpty() }
-    return com.music.bitchord.data.webdav.WebDavRepository.library().filter { f ->
+    return com.music.bitchord.data.webdav.WebDavRepository.findAll { f ->
         val hay = norm("${f.title} ${f.artist} ${f.albumName.orEmpty()} ${fileLabel(f)}")
         words.all { it in hay } ||
             extraWords.any { ew -> ew.all { it in hay } } ||

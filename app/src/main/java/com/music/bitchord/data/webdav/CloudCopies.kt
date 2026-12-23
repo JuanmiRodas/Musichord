@@ -118,12 +118,11 @@ object CloudCopies {
      */
     internal suspend fun send(app: Context, songs: List<Song>, artist: String, title: String, playlist: Boolean, auto: Boolean = false): Set<String> {
         return run {
-            val library = WebDavRepository.library()
             val todo = songs.filter { s ->
                 !WebDavConfig.isWebDavId(s.videoId) &&
                     // Already yours on pCloud: the same recording, by the same artist.
                     OwnFileMatcher.matches(s.title, s.artist, seconds(s), s.albumName).isEmpty() &&
-                    library.none { f -> f.videoId == s.videoId }
+                    WebDavRepository.exact(s.videoId) == null
             }
             TrackLog.d(TAG, "cloud copy: '$title' — ${todo.size} of ${songs.size} songs to send (the rest are in your pCloud)")
             val already = songs.map { it.videoId }.toSet() - todo.map { it.videoId }.toSet()

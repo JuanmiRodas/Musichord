@@ -10,7 +10,6 @@ import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.Normalizer
 
 /**
  * BitChord Audio: a series, game or artist page of the catalog ([SeriesCatalog]) turned into
@@ -68,7 +67,7 @@ object SeriesPages {
 
         val shelvesRoot = o.optJSONObject("shelves") ?: o
         val keys = (ORDER + shelvesRoot.keys().asSequence().toList()).distinct()
-        val library = libraryIndex()
+        val root = SeriesCatalog.libraryUrl()?.let { runCatching { java.net.URI(it.replace(" ", "%20")).path }.getOrNull() }?.trim('/')
         val sections = ArrayList<HomeShelf>()
         val songs = LinkedHashMap<String, Song>()
         var missing = 0
@@ -80,7 +79,7 @@ object SeriesPages {
             val shelfBrowse = ArrayList<ShelfItem>()
             for (it in items) {
                 val browseId = it.optString("ytmBrowseId").ifBlank { it.optString("browseId") }.takeIf { b -> b.isNotBlank() }
-                val song = songOf(it, title, library)
+                val song = songOf(it, title, root)
                 when {
                     song != null -> {
                         songs.putIfAbsent(song.videoId, song)
@@ -148,14 +147,15 @@ object SeriesPages {
 
     private fun looksLikeSong(o: JSONObject) = o.has("title") || o.has("path") || o.has("ytmVideoId") || o.has("videoId") || o.has("name")
 
-    private fun songOf(o: JSONObject, series: String, library: Map<String, Song>): Song? {
+    private fun songOf(o: JSONObject, series: String, root: String?): Song? {
         val title = o.optString("title").ifBlank { o.optString("titleRomaji") }.ifBlank { o.optString("name") }.takeIf { it.isNotBlank() } ?: return null
         val artist = o.optString("artist").ifBlank { o.optString("artistRomaji") }.ifBlank { o.optString("seiyuu") }
         val cover = SeriesCatalog.assetUrl(o.optString("coverFile").ifBlank { o.optString("cover") }.ifBlank { o.optString("coverPoster") })
         val path = o.optString("path").ifBlank { o.optString("file") }.takeIf { it.isNotBlank() }
         val album = o.optString("album").takeIf { it.isNotBlank() } ?: series
         if (path != null) {
-            library[pathKey(path)]?.let { return it.copy(title = title, artist = artist.ifBlank { it.artist }, albumName = it.albumName ?: album) }
+            // BitChord Audio: looked for on its own, by its path in the library.
+            root?.let { r -> WebDavRepository.atPath(r + "/" + path.trim().trimStart('/')) }?.let { return it.copy(title = title, artist = artist.ifBlank { it.artist }, albumName = it.albumName ?: album) }
         }
         val yt = o.optString("ytmVideoId").ifBlank { o.optString("ytm_video_id") }.ifBlank { o.optString("videoId") }.takeIf { it.length == 11 }
         if (yt != null) {
@@ -168,22 +168,6 @@ object SeriesPages {
         }
         return null
     }
-
-    /** Your pCloud files by their path inside the library ("Pokémon/Openings/…"), names compared in NFC. */
-    private fun libraryIndex(): Map<String, Song> {
-        val root = SeriesCatalog.libraryUrl() ?: return emptyMap()
-        val rootPath = runCatching { java.net.URI(root.replace(" ", "%20")).path }.getOrNull() ?: return emptyMap()
-        val out = HashMap<String, Song>()
-        for (s in runCatching { WebDavRepository.library() }.getOrDefault(emptyList())) {
-            val url = WebDavConfig.fileUrlOf(s.videoId) ?: continue
-            val path = runCatching { android.net.Uri.decode(java.net.URI(url.replace(" ", "%20")).rawPath) }.getOrNull() ?: continue
-            if (!path.startsWith(android.net.Uri.decode(rootPath))) continue
-            out[pathKey(path.removePrefix(android.net.Uri.decode(rootPath)))] = s
-        }
-        return out
-    }
-
-    private fun pathKey(p: String) = Normalizer.normalize(p.trim().trimStart('/'), Normalizer.Form.NFC).lowercase()
 
     private fun JSONArray?.objects(): List<JSONObject> = if (this == null) emptyList() else (0 until length()).mapNotNull { optJSONObject(it) }
 }

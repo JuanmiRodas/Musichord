@@ -115,6 +115,21 @@ object LocalGroups {
         }
     }
 
+    /** BitChord Audio: [songsOf] your pCloud library, reading only the songs that can be in it. */
+    fun songsInLibrary(browseId: String): List<Song> {
+        val group = parse(browseId) ?: return emptyList()
+        val key = com.music.bitchord.data.sources.OwnFileMatcher.key(group.name)
+        val some = com.music.bitchord.data.webdav.WebDavRepository.findAll { s ->
+            when (group.kind) {
+                ALBUM -> s.albumName == group.name || key.isNotEmpty() && s.albumName?.let { com.music.bitchord.data.sources.OwnFileMatcher.key(it) == key } == true
+                // Files in pCloud have no folder on the phone.
+                FOLDER -> false
+                else -> s.artist == group.name
+            }
+        }
+        return songsOf(browseId, some)
+    }
+
     /**
      * BitChord Audio: the rows of the release [group] names. In your library, files of one album
      * name are as many releases as [OwnLibrary.releasesNamed] tells apart: the one its artist is

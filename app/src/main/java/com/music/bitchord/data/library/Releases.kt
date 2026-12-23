@@ -541,7 +541,7 @@ object Releases {
             ?.let { l -> return l.sortedWith(compareBy({ it.videoId.substringBeforeLast('/') }, { it.trackNumber ?: Int.MAX_VALUE }, { it.videoId })) }
         TrackLog.d(TAG, "album '$folder' isn't in the mapping nor in the library's list; looked for by name")
         val page = com.music.bitchord.data.OwnLibrary.pcloudAlbumPage(name, by) ?: return emptyList()
-        return com.music.bitchord.data.LocalGroups.songsOf(page, com.music.bitchord.data.webdav.WebDavRepository.library())
+        return com.music.bitchord.data.LocalGroups.songsInLibrary(page)
     }
 
     /**

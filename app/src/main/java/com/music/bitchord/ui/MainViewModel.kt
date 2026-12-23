@@ -1570,11 +1570,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             }
             // 2. Your pCloud file (or upload) of it.
             val file = withContext(Dispatchers.Default) {
-                val pool = com.music.bitchord.data.webdav.WebDavRepository.library() + com.music.bitchord.data.OwnLibrary.uploads.value
-                pool.firstOrNull { f ->
-                    com.music.bitchord.data.sources.OwnFileMatcher.allKeys(f.title).any { it in com.music.bitchord.data.sources.OwnFileMatcher.allKeys(shown.title) } &&
-                        shown.artist.split(",", "&", "·").any { a -> com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(a.trim(), f.artist) }
-                }
+                val wanted = com.music.bitchord.data.sources.OwnFileMatcher.allKeys(shown.title)
+                fun same(f: Song) = com.music.bitchord.data.sources.OwnFileMatcher.allKeys(f.title).any { it in wanted } &&
+                    shown.artist.split(",", "&", "·").any { a -> com.music.bitchord.data.sources.OwnFileMatcher.sameArtist(a.trim(), f.artist) }
+                com.music.bitchord.data.webdav.WebDavRepository.findFirst(::same)
+                    ?: com.music.bitchord.data.OwnLibrary.uploads.value.firstOrNull(::same)
             }
             if (file != null) {
                 com.music.bitchord.data.sources.PreferredSource.chooseFile(video, file, shown)
@@ -5568,10 +5568,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // library already listed, not a fresh listing of the whole server
             // (which takes minutes on a big one).
             if (folderId == com.music.bitchord.data.webdav.WebDavConfig.BROWSE_ID) {
-                val library = com.music.bitchord.data.webdav.WebDavRepository.library()
-                    .ifEmpty { com.music.bitchord.data.webdav.WebDavRepository.saved().orEmpty() }
-                if (library.isNotEmpty()) {
-                    val songs = LocalGroups.songsOf(browseId, library)
+                if (com.music.bitchord.data.webdav.WebDavRepository.count() > 0 || com.music.bitchord.data.webdav.WebDavRepository.library().isNotEmpty()) {
+                    val songs = LocalGroups.songsInLibrary(browseId)
                     linkedAlbumSongs(songs)?.let { return nonEmpty(it) { text(R.string.no_tracks_here) } }
                     val name = LocalGroups.albumNameOf(browseId)
                     val full = if (name != null) runCatching { com.music.bitchord.data.AlbumReference.complete(name, songs) }.getOrDefault(songs) else songs

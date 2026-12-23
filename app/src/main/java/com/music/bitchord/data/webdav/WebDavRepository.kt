@@ -482,7 +482,81 @@ object WebDavRepository {
         if (LibraryIndex.count() == 0) return library().asSequence().filter(pred).take(limit).mapNotNull(::withLength).toList()
         val ids = ArrayList<String>()
         LibraryIndex.scan { s -> if (pred(s)) ids += s.videoId; ids.size < limit }
-        return ids.mapNotNull { withLength(LibraryIndex.song(it)) }
+        return LibraryIndex.songs(ids).mapNotNull(::withLength)
+    }
+
+    /** BitChord Audio: the song whose id is written exactly [id] (its path written another way is another id). */
+    fun exact(id: String): Song? =
+        if (!isConfigured()) null else if (LibraryIndex.count() > 0) LibraryIndex.exact(id) else library().firstOrNull { it.videoId == id }
+
+    /** A number for each file, beside its place in the library: its path's, or its length. */
+    private class Column<T>(val version: String, val places: IntArray, val values: T)
+    @Volatile private var paths: Column<LongArray>? = null
+    @Volatile private var lengths: Column<IntArray>? = null
+    private val columnLock = Any()
+
+    /**
+     * BitChord Audio: the file at [path], from the top of the drive ("Biblioteca/Pokémon/…"),
+     * capitals aside: what the catalog's pages name their songs by. Only a number for each path
+     * is kept (some 200 KB); the whole library was read into memory for it.
+     */
+    fun atPath(path: String): Song? {
+        if (!isConfigured()) return null
+        val key = "w:" + java.text.Normalizer.normalize(path.trim('/'), java.text.Normalizer.Form.NFC).lowercase(java.util.Locale.ROOT)
+        if (LibraryIndex.count() == 0) return library().lastOrNull { WebDavConfig.pathKey(it.videoId).lowercase(java.util.Locale.ROOT) == key }
+        val known = paths()
+        val wanted = hashOf(key)
+        // The last one listed, as it was: two files can differ in their capitals alone.
+        for (i in known.values.indices.reversed()) if (known.values[i] == wanted) {
+            LibraryIndex.at(listOf(known.places[i])).firstOrNull { WebDavConfig.pathKey(it.videoId).lowercase(java.util.Locale.ROOT) == key }?.let { return it }
+        }
+        return null
+    }
+
+    private fun paths(): Column<LongArray> {
+        val now = version()
+        paths?.takeIf { it.version == now }?.let { return it }
+        return synchronized(columnLock) {
+            paths?.takeIf { it.version == now } ?: run {
+                val at = ArrayList<Int>(LibraryIndex.count())
+                val hashes = ArrayList<Long>(LibraryIndex.count())
+                LibraryIndex.forEachPath { pos, key -> at += pos; hashes += hashOf(key.lowercase(java.util.Locale.ROOT)) }
+                Column(now, at.toIntArray(), hashes.toLongArray()).also { paths = it }
+            }
+        }
+    }
+
+    private fun lengths(): Column<IntArray> {
+        val now = version()
+        lengths?.takeIf { it.version == now }?.let { return it }
+        return synchronized(columnLock) {
+            lengths?.takeIf { it.version == now } ?: run {
+                val at = ArrayList<Int>(LibraryIndex.count())
+                val seconds = ArrayList<Int>(LibraryIndex.count())
+                LibraryIndex.forEachLength { pos, length -> at += pos; seconds += secondsOf(length) }
+                Column(now, at.toIntArray(), seconds.toIntArray()).also { lengths = it }
+            }
+        }
+    }
+
+    private fun secondsOf(t: String) = t.split(':').mapNotNull { it.trim().toIntOrNull() }.fold(0) { a, p -> a * 60 + p }
+
+    /**
+     * BitChord Audio: the songs as long as one of [seconds] that [pred] picks, as listed. [pred]
+     * sees the names and the length; the songs returned are whole.
+     */
+    fun ofLength(seconds: Set<Int>, pred: (Song) -> Boolean): List<Song> {
+        if (!isConfigured() || seconds.isEmpty()) return emptyList()
+        if (heldList != null || LibraryIndex.count() == 0) return library().filter { s -> s.durationText?.let(::secondsOf) in seconds && pred(s) }
+        val all = lengths()
+        val long = HashMap<Int, Int>()
+        for (i in all.places.indices) if (all.values[i] in seconds) long[all.places[i]] = all.values[i]
+        val picked = ArrayList<Int>()
+        LibraryIndex.namesAt(long.keys.sorted()) { pos, s ->
+            val t = long.getValue(pos)
+            if (pred(s.copy(durationText = "%d:%02d".format(java.util.Locale.ROOT, t / 60, t % 60)))) picked += pos
+        }
+        return LibraryIndex.at(picked)
     }
 
     fun findFirst(pred: (Song) -> Boolean): Song? = findAll(1, pred).firstOrNull()

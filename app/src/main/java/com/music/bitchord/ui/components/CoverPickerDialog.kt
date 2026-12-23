@@ -409,8 +409,9 @@ private fun albumOf(song: Song): List<Song> {
     val album = song.albumName?.takeIf { it.isNotBlank() } ?: return emptyList()
     val ownKey = PreferredSource.keyOf(song.title, song.artist)
     val mates = runCatching { AlbumSources.albumMates(song) }.getOrDefault(emptyList())
-    val files = WebDavRepository.library().filter { f ->
-        !f.albumName.isNullOrBlank() && OwnFileMatcher.sameAlbum(album, f.albumName) &&
+    val names = WebDavRepository.albumCredits().keys.filterTo(HashSet()) { it.isNotBlank() && OwnFileMatcher.sameAlbum(album, it) }
+    val files = WebDavRepository.findAll { f ->
+        (f.albumName in names) &&
             (OwnFileMatcher.sameArtist(song.artist, f.artist) || ArtistLinks.linked(song.artist, f.artist))
     }
     return (mates + files)

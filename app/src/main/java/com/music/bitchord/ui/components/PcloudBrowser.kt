@@ -212,8 +212,7 @@ fun PcloudBrowserDialog(request: PcloudBrowser.Request, controller: MediaControl
                                 }
                                 TextButton(onClick = {
                                     // Every file under this folder, from the library as last listed.
-                                    val under = WebDavRepository.library()
-                                        .filter { WebDavConfig.fileUrlOf(it.videoId)?.startsWith(dir) == true }
+                                    val under = WebDavRepository.findAll { WebDavConfig.fileUrlOf(it.videoId)?.startsWith(dir) == true }
                                         .sortedBy { WebDavConfig.fileUrlOf(it.videoId) }
                                     play(under, 0)
                                 }) { Text(stringResource(R.string.play_folder_deep)) }
@@ -248,19 +247,19 @@ private fun searchLibrary(query: String): List<Song> {
         .replace(NameText.MARKS, "").lowercase()
     val words = norm(query).split(NameText.SPACES).filter { it.isNotBlank() }
     if (words.isEmpty()) return emptyList()
-    return WebDavRepository.library().asSequence().filter { s ->
+    return WebDavRepository.findAll(150) { s ->
         val url = WebDavConfig.fileUrlOf(s.videoId)
         val base = norm(listOfNotNull(s.title, s.artist, s.albumName, url?.let(::decodedName), url?.substringBeforeLast('/')?.let(::decodedName)).joinToString(" "))
-        if (words.all { it in base }) return@filter true
+        if (words.all { it in base }) return@findAll true
         // "kimi no na wa" finds 君の名は: the romaji of Japanese names.
-        if (!com.music.bitchord.data.sources.JapaneseReading.isJapanese(s.title + s.artist)) return@filter false
+        if (!com.music.bitchord.data.sources.JapaneseReading.isJapanese(s.title + s.artist)) return@findAll false
         val romaji = norm(listOfNotNull(
             com.music.bitchord.data.sources.JapaneseReading.romaji(s.title),
             com.music.bitchord.data.sources.JapaneseReading.romaji(s.artist),
         ).joinToString(" "))
         val joined = (base + " " + romaji).replace(" ", "")
         words.all { it in base || it in romaji || it.replace(" ", "") in joined }
-    }.take(150).toList()
+    }
 }
 
 @Composable

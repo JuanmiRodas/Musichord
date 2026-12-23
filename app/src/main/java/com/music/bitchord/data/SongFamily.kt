@@ -98,7 +98,10 @@ object SongFamily {
         ensureLoaded()
         runCatching { relatedTo(song.artist) }
         val pool = ArrayList<Song>()
-        pool += ownPool()
+        pool += LikedMusicCache.likedSongs.value
+        // Only those of its title: the rest of the library is never its other performance.
+        runCatching { pool += com.music.bitchord.data.webdav.WebDavRepository.findAll { sameTitle(song.title, it.title) } }
+        pool += OwnLibrary.uploads.value
         // Asked with the artist, and by the title alone (other artists' versions).
         val bare = song.title.replace(Regex("""\s*[(\[（【].*?[)\]）】]\s*"""), " ").trim()
         val found = (withTimeoutOrNull(8_000) {
