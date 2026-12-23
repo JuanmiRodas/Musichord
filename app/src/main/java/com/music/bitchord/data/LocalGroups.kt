@@ -51,7 +51,14 @@ object LocalGroups {
     private const val ARTIST = "artist"
     private const val FOLDER = "folder"
 
-    fun albumPageId(folderId: String, name: String): String = pageId(ALBUM, folderId, name)
+    /**
+     * [by]: an artist on it. An album's name alone is not an album ("Four Seasons" is a record by
+     * several people): with it, the page is the release of that name that artist is on.
+     */
+    fun albumPageId(folderId: String, name: String, by: String? = null): String =
+        pageId(ALBUM, folderId, if (by.isNullOrBlank()) name else name + BY + by)
+
+    private const val BY = "\u0001"
 
     fun artistPageId(folderId: String, name: String): String = pageId(ARTIST, folderId, name)
 
@@ -66,13 +73,14 @@ object LocalGroups {
 
     private val KINDS = setOf(ALBUM, ARTIST, FOLDER)
 
-    private class Parsed(val kind: String, val folderId: String, val name: String)
+    private class Parsed(val kind: String, val folderId: String, val name: String, val by: String? = null)
 
     private fun parse(browseId: String?): Parsed? {
         if (browseId == null || !browseId.startsWith(PREFIX)) return null
         val parts = browseId.removePrefix(PREFIX).split(':', limit = 3)
         if (parts.size != 3 || parts[0] !in KINDS || parts[1].isEmpty()) return null
-        return Parsed(parts[0], "local:" + parts[1], parts[2])
+        if (parts[0] != ALBUM) return Parsed(parts[0], "local:" + parts[1], parts[2])
+        return Parsed(parts[0], "local:" + parts[1], parts[2].substringBefore(BY), parts[2].substringAfter(BY, "").ifBlank { null })
     }
 
     /** The device folder [browseId] groups part of, or null if it isn't a grouping. */
@@ -101,10 +109,23 @@ object LocalGroups {
     fun songsOf(browseId: String, folderSongs: List<Song>): List<Song> {
         val group = parse(browseId) ?: return emptyList()
         return when (group.kind) {
-            ALBUM -> folderSongs.filter { it.albumName == group.name }.oneOfEach().sortedForAlbum()
+            ALBUM -> release(group, folderSongs).oneOfEach().sortedForAlbum()
             FOLDER -> folderSongs.filter { it.directory() == group.name }.sortedByTitle()
             else -> folderSongs.filter { it.artist == group.name }.sortedByTitle()
         }
+    }
+
+    /**
+     * BitChord Audio: the rows of the release [group] names. In your library, files of one album
+     * name are as many releases as [OwnLibrary.releasesNamed] tells apart: the one its artist is
+     * on, or (an id from before, without one) the one with the most songs.
+     */
+    private fun release(group: Parsed, songs: List<Song>): List<Song> {
+        val exact = songs.filter { it.albumName == group.name }
+        if (group.folderId != com.music.bitchord.data.webdav.WebDavConfig.BROWSE_ID) return exact
+        val key = com.music.bitchord.data.sources.OwnFileMatcher.key(group.name)
+        val named = if (key.isEmpty()) exact else songs.filter { s -> s.albumName?.let { com.music.bitchord.data.sources.OwnFileMatcher.key(it) == key } == true }
+        return OwnLibrary.releaseBy(OwnLibrary.releasesNamed(group.name, named), group.by)
     }
 
     /**
@@ -198,7 +219,7 @@ object LocalGroups {
     fun groupOf(browseId: String, songs: List<Song>): LocalGroup? {
         val group = parse(browseId) ?: return null
         return when (group.kind) {
-            ALBUM -> album(group.folderId, group.name, songs)
+            ALBUM -> album(group.folderId, group.name, songs, group.by)
             FOLDER -> folder(group.folderId, group.name, songs)
             else -> artist(group.folderId, group.name, songs)
         }
@@ -209,10 +230,10 @@ object LocalGroups {
         songs.firstOrNull()?.takeIf { com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(it.videoId) }
             ?.let { com.music.bitchord.data.library.LibraryCovers.coverFor(it.videoId) }
 
-    private fun album(folderId: String, name: String, songs: List<Song>) = LocalGroup(
-        browseId = albumPageId(folderId, name),
+    private fun album(folderId: String, name: String, songs: List<Song>, by: String? = null) = LocalGroup(
+        browseId = albumPageId(folderId, name, by),
         title = name,
-        subtitle = songs.firstOrNull()?.artist.orEmpty(),
+        subtitle = by ?: songs.firstOrNull()?.artist.orEmpty(),
         thumbnailUrl = releaseCover(songs) ?: songs.firstNotNullOfOrNull { it.thumbnailUrl },
         type = BrowseType.ALBUM,
         songs = songs.sortedForAlbum(),

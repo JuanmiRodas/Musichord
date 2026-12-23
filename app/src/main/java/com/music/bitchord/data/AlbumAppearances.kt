@@ -44,9 +44,9 @@ object AlbumAppearances {
         com.music.bitchord.data.webdav.PcloudAlbums.pageIdOf(song)
             ?: song.albumId
             ?: song.albumName?.takeIf { it.isNotBlank() }?.let { name ->
-                (com.music.bitchord.data.webdav.LibraryIndex.album(name).firstOrNull()
-                    ?.albumName ?: WebDavRepository.albumCredits().keys.firstOrNull { OwnLibrary.sameAlbum(name, it) })
-                    ?.let { LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, it) }
+                OwnLibrary.pcloudAlbumPage(name, song.artist)
+                    ?: WebDavRepository.albumCredits().keys.asSequence().filter { OwnLibrary.sameAlbum(name, it) }
+                        .firstNotNullOfOrNull { OwnLibrary.pcloudAlbumPage(it, song.artist) }
             }
     }.getOrNull() ?: song.albumId
 
@@ -219,7 +219,7 @@ object AlbumAppearances {
     private fun albumOf(s: Song, source: String): Album? {
         val name = s.albumName?.takeIf { it.isNotBlank() } ?: return null
         val id = when {
-            WebDavConfig.isWebDavId(s.videoId) -> LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, name)
+            WebDavConfig.isWebDavId(s.videoId) -> OwnLibrary.pcloudAlbumPage(name, s.artist)
             else -> s.albumId
         }
         return Album(name, id, source, s.thumbnailUrl)
@@ -237,40 +237,38 @@ object AlbumAppearances {
         return out.filterTo(LinkedHashSet()) { it == song.videoId || !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, it) }
     }
 
-    /** The page of your pCloud album [name], when you have files on it. */
-    private fun ownPage(name: String?): String? = name?.takeIf { it.isNotBlank() }
-        ?.let { n -> com.music.bitchord.data.webdav.LibraryIndex.album(n).firstOrNull()?.albumName }
-        ?.let { LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, it) }
+    /** The page of your pCloud album [name], when you have files on it by [by]: by name alone it was anybody's. */
+    private fun ownPage(name: String?, by: String): String? = OwnLibrary.pcloudAlbumPage(name, by)
 
     /** The page of an album the Mac mapped: YouTube Music's, else (a folder of yours) your own album's. */
-    private fun pageOfRelease(id: String, title: String): String? {
+    private fun pageOfRelease(id: String, title: String, by: String): String? {
         if (!id.startsWith("dir:")) return id
         val file = com.music.bitchord.data.library.Releases.cachedAlbum(id)?.tracks.orEmpty()
-            .firstNotNullOfOrNull { t -> t.file?.let(com.music.bitchord.data.library.LibraryLinks::fileIdOf)?.let(WebDavRepository::song)?.albumName }
-        return ownPage(file) ?: ownPage(title)
+            .firstNotNullOfOrNull { t -> t.file?.let(com.music.bitchord.data.library.LibraryLinks::fileIdOf)?.let(WebDavRepository::song)?.takeIf { s -> !s.albumName.isNullOrBlank() } }
+        return file?.let { ownPage(it.albumName, it.artist) } ?: ownPage(title, by)
     }
 
     /** The releases the Mac mapped the recording to, by any of its [ids]. */
     private fun mapped(song: Song, ids: Collection<String>): List<Album> = ids.filter(LocalLikes::isYouTubeId).flatMap { id ->
         com.music.bitchord.data.library.Releases.releasesOf(id, song).filter { it.title.isNotBlank() }.map { r ->
-            Album(r.title, pageOfRelease(r.id, r.title), "YouTube Music", r.thumbnail, r.type.ifBlank { null }, r.year?.toString())
+            Album(r.title, pageOfRelease(r.id, r.title, song.artist), "YouTube Music", r.thumbnail, r.type.ifBlank { null }, r.year?.toString())
         }
     }
 
     /** The albums of yours the recording's files are on: the one the Mac linked the folder to, else the file's own. */
-    private fun ofFiles(ids: Collection<String>): List<Album> = ids.filter(WebDavConfig::isWebDavId).mapNotNull { id ->
+    private fun ofFiles(song: Song, ids: Collection<String>): List<Album> = ids.filter(WebDavConfig::isWebDavId).mapNotNull { id ->
         val releases = com.music.bitchord.data.library.Releases
         val names = com.music.bitchord.data.library.LibraryNames
         val file = WebDavRepository.song(id)
         releases.folderOf(id)?.let(releases::cachedAlbumOfFolder)?.let { a ->
-            val page = if (a.onYouTube) a.id else ownPage(file?.albumName) ?: pageOfRelease(a.id, a.title)
+            val page = if (a.onYouTube) a.id else file?.let { ownPage(it.albumName, it.artist) } ?: pageOfRelease(a.id, a.title, song.artist)
             return@mapNotNull Album(a.title, page, "pCloud", a.thumbnail ?: file?.thumbnailUrl, a.type.ifBlank { null }, a.sortKey.ifBlank { null })
         }
         // An alias in another album's folder is no file of the listing: its folder says the album.
         val path = names.pathOf(id) ?: return@mapNotNull null
         val name = (if (file != null) file.albumName else names.releaseOf(path))
             ?.takeIf { it.isNotBlank() && !names.isRoleAlbum(it, path) } ?: return@mapNotNull null
-        ownPage(name)?.let { Album(name, it, "pCloud", file?.thumbnailUrl) }
+        ownPage(name, file?.artist ?: song.artist)?.let { Album(name, it, "pCloud", file?.thumbnailUrl) }
     }
 
     private fun named(song: Song): List<Album> {
@@ -284,7 +282,7 @@ object AlbumAppearances {
     /** The albums [song] is known to be on, from what is on the phone already. */
     fun known(song: Song): List<Album> {
         val ids = idsOf(song)
-        return AlbumMerge.merge(song.title, mapped(song, ids) + ofFiles(ids) + named(song))
+        return AlbumMerge.merge(song.title, mapped(song, ids) + ofFiles(song, ids) + named(song))
     }
 
     /** On more than one album (as far as is known here). */
@@ -337,13 +335,13 @@ object AlbumAppearances {
         val own = LinkedHashSet(ids + idsOf(song))
         releases.refreshFolders(own.mapNotNull(releases::folderOf).distinct().take(16))
         releases.albumsById(own.filter(LocalLikes::isYouTubeId).flatMap { releases.releasesOf(it, song) }.map { it.id }.filter { it.startsWith("dir:") }.distinct())
-        val here = catalog + mapped(song, own) + ofFiles(own) + named(song) + files.mapNotNull { albumOf(it, "pCloud") }
+        val here = catalog + mapped(song, own) + ofFiles(song, own) + named(song) + files.mapNotNull { albumOf(it, "pCloud") }
         soFar(AlbumMerge.merge(song.title, here))
         val all = AlbumMerge.merge(song.title, here + onYouTube(song))
         // An album known by name only: its page looked for, so that it opens.
         val lost = all.filter { it.browseId == null }.take(3)
         val pages = lost.associateWith { a ->
-            runCatching { com.music.bitchord.data.webdav.PcloudAlbums.resolveYouTubeAlbum(song.copy(albumName = a.name, albumId = null)) }.getOrNull() ?: ownPage(a.name)
+            runCatching { com.music.bitchord.data.webdav.PcloudAlbums.resolveYouTubeAlbum(song.copy(albumName = a.name, albumId = null)) }.getOrNull() ?: ownPage(a.name, song.artist)
         }
         AlbumMerge.merge(song.title, all.map { a -> pages[a]?.let { a.copy(browseId = it) } ?: a }).also { found ->
             TrackLog.d("BitChord", "appears on: '${song.title}' — ${found.size} albums (${found.joinToString { it.name }}), ${found.count { it.browseId == null }} without a page")

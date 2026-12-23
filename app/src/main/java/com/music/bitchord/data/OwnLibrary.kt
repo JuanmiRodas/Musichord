@@ -259,7 +259,7 @@ object OwnLibrary {
      */
     private fun pageOf(name: String, songs: List<Song>): String? {
         val pcloudOnly = songs.all(::isPcloud)
-        if (pcloudOnly) return LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, songs.first().albumName ?: name)
+        if (pcloudOnly) return LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, songs.first().albumName ?: name, creditOf(songs))
         return OWN_ALBUM + songs.first().artist + SEP + name
     }
 
@@ -339,12 +339,14 @@ object OwnLibrary {
      * The files of one album name as the releases they are: those of one artist or one folder
      * together ("Greatest Hits" is as many albums as artists have one).
      */
-    private fun releasesOf(tracks: List<Song>): List<List<Song>> {
+    internal fun releasesOf(tracks: List<Song>, folder: (Song) -> String? = { releaseFolder(it.videoId) }): List<List<Song>> {
         class Group(val by: HashSet<String>, val songs: ArrayList<Song>)
         val groups = ArrayList<Group>()
         for (s in tracks) {
-            val marks = setOfNotNull("a:" + OwnFileMatcher.key(mainName(s.artist)), releaseFolder(s.videoId)?.let { "f:$it" })
-            val (same, rest) = groups.partition { g -> marks.any { it in g.by } }
+            val name = mainName(s.artist)
+            val marks = setOfNotNull("a:" + OwnFileMatcher.key(name), folder(s)?.let { "f:$it" })
+            // The same artist in another script or order too ("Shikao Suga", "スガシカオ (Suga Shikao)").
+            val (same, rest) = groups.partition { g -> marks.any { it in g.by } || g.songs.any { OwnFileMatcher.sameArtist(mainName(it.artist), name) } }
             val into = same.firstOrNull() ?: Group(HashSet(), ArrayList())
             same.drop(1).forEach { into.by += it.by; into.songs += it.songs }
             into.by += marks
@@ -355,6 +357,29 @@ object OwnLibrary {
         }
         return groups.map { it.songs }
     }
+
+    /** The releases among [tracks], files with the album name [name]: one when it is a compilation's. */
+    internal fun releasesNamed(name: String, tracks: List<Song>): List<List<Song>> =
+        if (tracks.size < 2 || isCompilationName(name)) listOf(tracks).filter { it.isNotEmpty() } else releasesOf(tracks)
+
+    /** The one of [releases] that [by] is on; without a name, the one with the most songs. None when [by] is on none. */
+    internal fun releaseBy(releases: List<List<Song>>, by: String?): List<Song> =
+        if (by.isNullOrBlank()) releases.maxByOrNull { it.size }.orEmpty()
+        else releases.firstOrNull { r -> r.any { it.artist == by } }
+            ?: releases.firstOrNull { r -> r.any { OwnFileMatcher.sameArtist(mainName(it.artist), by) || OwnFileMatcher.sameArtist(it.artist, by) } }.orEmpty()
+
+    /**
+     * BitChord Audio: the page of your pCloud album [name] that [by] is on, or null when they have
+     * no song on an album of that name: another artist's album of the same name is not it.
+     */
+    fun pcloudAlbumPage(name: String?, by: String): String? {
+        if (name.isNullOrBlank()) return null
+        val release = releaseBy(releasesNamed(name, com.music.bitchord.data.webdav.LibraryIndex.album(name)), by).ifEmpty { return null }
+        return LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, release.first().albumName ?: name, creditOf(release))
+    }
+
+    /** Who a release's page is told apart by: the artist with most songs on it. */
+    private fun creditOf(songs: List<Song>): String? = songs.groupingBy { mainName(it.artist) }.eachCount().maxByOrNull { it.value }?.key
 
     private fun ownAlbum(name: String, tracks: List<Song>, compilation: Boolean): LibraryAlbums.Own? {
         val id = (if (compilation) OWN_ALBUM + ALL_ARTISTS + SEP + name else pageOf(name, tracks)) ?: return null
