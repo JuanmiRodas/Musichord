@@ -57,6 +57,67 @@ object DownloadUpgrader {
                 }
             }
         }
+        // BitChord Audio: downloads whose file in Biblioteca changed since (a new cover, new tags).
+        scope.launch {
+            delay(10 * 60_000L)
+            while (isActive) {
+                com.music.bitchord.data.NightShift.work("downloads whose library file changed") {
+                    runCatching { refreshChanged(app) }.onFailure { TrackLog.w(TAG, "changed library files: ${it.message}") }
+                }
+                delay(6 * 60 * 60_000L)
+            }
+        }
+    }
+
+    private const val MADE = "made:"
+    private const val MOST_A_NIGHT = 150
+
+    private fun millisOf(http: String?): Long? = http?.let { t ->
+        runCatching { java.time.ZonedDateTime.parse(t.trim(), java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli() }.getOrNull()
+            ?: t.trim().toLongOrNull()?.let { if (it < 100_000_000_000L) it * 1000 else it }
+    }
+
+    /**
+     * BitChord Audio: a file of Biblioteca changed after its download was made (the Mac gave it
+     * a new cover or new tags; in an m4a the size may not even change, so its date is what
+     * tells): the download is made again from it, on Wi-Fi, at night, at most [MOST_A_NIGHT] a
+     * night; the old file goes only once the new one is saved ([fromLibrary]). The date of each
+     * library file comes from its last listing (the tags' stamp), nothing is asked for it.
+     */
+    private suspend fun refreshChanged(context: Context) {
+        val songs = runCatching { Downloads.getDownloadedSongs(context) }.getOrDefault(emptyList())
+            .filter { LocalLikes.isYouTubeId(it.videoId) }.distinctBy { it.localUri }
+        val metas = Downloads.savedMetadataSnapshot()
+        val due = ArrayList<Pair<com.music.bitchord.data.model.Song, String>>()
+        for (song in songs) {
+            val library = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(song.videoId, song) ?: continue
+            val url = com.music.bitchord.data.webdav.WebDavConfig.fileUrlOf(library) ?: continue
+            val changed = millisOf(com.music.bitchord.data.remote.RemoteTagStore.stampOf(url)?.modified) ?: continue
+            val made = maxOf(
+                prefs?.getLong(MADE + song.videoId, 0L) ?: 0L,
+                (metas[song.videoId]?.dateAddedSeconds ?: 0L) * 1000,
+            )
+            // Unknown when it was made: taken as up to date now (nothing downloaded on a guess).
+            if (made <= 0L) { prefs?.edit()?.putLong(MADE + song.videoId, System.currentTimeMillis())?.apply(); continue }
+            if (changed > made + 60 * 60_000L) due += song to library
+        }
+        if (due.isEmpty()) return
+        TrackLog.d(TAG, "changed library files: ${due.size} downloads older than their file in Biblioteca; up to $MOST_A_NIGHT made again tonight")
+        var done = 0
+        for ((song, library) in due.take(MOST_A_NIGHT)) {
+            if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) break
+            if (playing == song.videoId || !upgradingNow.add(song.videoId)) continue
+            try {
+                if (fromLibrary(context, song, library)) {
+                    prefs?.edit()?.putString(LIB + song.videoId, library)?.putLong(MADE + song.videoId, System.currentTimeMillis())?.apply()
+                    done++
+                }
+            } finally {
+                upgradingNow -= song.videoId
+            }
+            delay(PAUSE_MS)
+        }
+        TrackLog.d(TAG, "changed library files: $done downloads made again from Biblioteca")
     }
 
     private fun savedKbps(badge: String?): Int? {
@@ -272,7 +333,7 @@ object DownloadUpgrader {
 
     /** BitChord Audio: [videoId]'s download was just made from [library] — nothing to make again. */
     fun markFromLibrary(videoId: String, library: String) {
-        prefs?.edit()?.putString(LIB + videoId, library)?.apply()
+        prefs?.edit()?.putString(LIB + videoId, library)?.putLong(MADE + videoId, System.currentTimeMillis())?.apply()
     }
 
     /**
