@@ -82,4 +82,15 @@ class ArtistPagesTest {
         assertEquals("other", ArtistPages.artistKeyOf(other.browseId!!))
         assertEquals("covers/9.jpg", other.thumbnailUrl)
     }
+
+    @Test
+    fun `a release is found by the id it had before, unless another has it now`() {
+        fun ask(vararg ids: String) = HashMap<String, String>().also { out ->
+            listOf(Triple("MPREb_1", listOf("r1", "r2"), "Linked"), Triple("r2", emptyList(), "Its own"), Triple("r3", emptyList(), "Other"))
+                .forEach { (id, was, title) -> ArtistPages.take(id, was, title, ids.toSet(), out) }
+        }
+        assertEquals(mapOf("r1" to "Linked"), ask("r1"))
+        assertEquals(mapOf("r2" to "Its own"), ask("r2"))
+        assertEquals(mapOf("MPREb_1" to "Linked"), ask("MPREb_1"))
+    }
 }

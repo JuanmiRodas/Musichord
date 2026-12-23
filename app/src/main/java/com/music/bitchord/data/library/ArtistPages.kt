@@ -39,6 +39,9 @@ import java.io.File
  *     releases.json  { "<card id>": { t, d, a, c?, tr: [ {d? disc, n? number, t, s? seconds,
  *                      p? file, v? videoId, x? 1 = lossless} ], vid?: [ {t, p} ] } }
  *
+ * A card and its release may carry `was: [ids they had before]`: a cover picked for the old id
+ * stays theirs, and what the phone kept under it (a queue, a playlist, the statistics) opens them.
+ *
  * Files and covers are paths [SeriesCatalog.anyUrl] reads: `OnlineOnly/…` from the top of
  * pCloud, `covers/…`, or relative to Biblioteca. Cards come newest first, and each release
  * once whatever it is played from. An artist who isn't in pages.json keeps the page built from
@@ -69,6 +72,8 @@ object ArtistPages {
         /** Who sings it, when it isn't the page's artist. */
         val singer: String? = null,
         val cover: String? = null,
+        /** The ids it had before (one of the Mac's own, until its album at YouTube Music was found). */
+        val was: List<String> = emptyList(),
     ) {
         val year: String get() = date.take(4)
     }
@@ -186,7 +191,7 @@ object ArtistPages {
     private fun JSONObject.text(name: String): String? = optString(name).takeIf { it.isNotBlank() && it != "null" }
 
     private fun card(o: JSONObject): Card? {
-        return Card(o.text("id") ?: return null, o.text("t") ?: return null, o.text("d").orEmpty(), o.text("s") ?: "own", o.text("a"), o.text("c"))
+        return Card(o.text("id") ?: return null, o.text("t") ?: return null, o.text("d").orEmpty(), o.text("s") ?: "own", o.text("a"), o.text("c"), o.optJSONArray("was").strings())
     }
 
     private fun parse(o: JSONObject): Pages {
@@ -247,7 +252,7 @@ object ArtistPages {
     internal fun shelfItem(c: Card, cover: (String?) -> String?, fallback: String? = null) = ShelfItem(
         title = c.title,
         subtitle = (mark(c) + listOfNotNull(c.singer, c.year.takeIf { it.isNotEmpty() }).joinToString(" · ")).trim(),
-        thumbnailUrl = com.music.bitchord.data.covers.ReleaseCovers.urlOf(listOf(c.id, RELEASE + c.id)) ?: cover(c.cover ?: fallback),
+        thumbnailUrl = com.music.bitchord.data.covers.ReleaseCovers.urlOf((listOf(c.id) + c.was).flatMap { listOf(it, RELEASE + it) }) ?: cover(c.cover ?: fallback),
         videoId = null,
         // Only on YouTube Music: its own page there. Else the release with each song's best copy.
         browseId = if (c.source == "yt" && c.id.startsWith("MPREb")) c.id else RELEASE + c.id,
@@ -367,7 +372,7 @@ object ArtistPages {
         if (only.isEmpty()) return artist
         val gone = only.filterValues { l -> l.all { moved[it].isNullOrEmpty() } }.keys
         fun List<Card>.left() = filterNot { it.id in gone }.map { c ->
-            if (c.id !in only) c else Card(c.id, ArtistFolders.whole(c.title), c.date, c.source, c.singer, c.cover)
+            if (c.id !in only) c else Card(c.id, ArtistFolders.whole(c.title), c.date, c.source, c.singer, c.cover, c.was)
         }
         return Artist(artist.key, artist.name, artist.channel, artist.sections.map { s ->
             Section(s.kind, s.title, s.items.left(), s.groups.map { Group(it.id, it.title, it.date, it.first, it.cover, it.albums.left(), it.singles.left()) }, s.artists)
@@ -535,11 +540,18 @@ object ArtistPages {
 
     // ── The releases ───────────────────────────────────────────────────────
 
+    /** The release [o] into [out], when it is one of the [wanted], by its [id] or by one it had before ([was]). */
+    internal fun <T : Any> take(id: String, was: List<String>, o: T, wanted: Set<String>, out: MutableMap<String, T>) {
+        if (id in wanted) out[id] = o
+        // An id that is some release's own now is that one's.
+        was.forEach { if (it in wanted) out.putIfAbsent(it, o) }
+    }
+
     private fun records(ids: Collection<String>): Map<String, JSONObject> {
         val file = File(dir ?: return emptyMap(), RELEASES).takeIf { it.exists() } ?: return emptyMap()
         val wanted = ids.toHashSet()
         val out = HashMap<String, JSONObject>()
-        StreamJson.readRootEntries(file) { id, o -> if (id in wanted) out[id] = o }
+        StreamJson.readRootEntries(file) { id, o -> take(id, o.optJSONArray("was").strings(), o, wanted, out) }
         return out
     }
 
