@@ -199,6 +199,23 @@ object DownloadUpgrader {
         return true
     }
 
+    /** BitChord Audio: [song] downloaded anew; its old file, another recording, goes once the new one is saved. */
+    internal suspend fun again(context: Context, song: com.music.bitchord.data.model.Song): Boolean {
+        val oldUri = song.localUri ?: return false
+        Downloads.enqueue(context, song.copy(localUri = null, downloadFormat = null))
+        val newUri = withTimeoutOrNull(SAVE_TIMEOUT_MS) {
+            Downloads.saved.first { (it[song.videoId] ?: oldUri) != oldUri }[song.videoId]
+        }
+        if (newUri == null || newUri == oldUri) {
+            TrackLog.w(TAG, "download again: '${song.title}' wasn't saved again; the old download stays")
+            return false
+        }
+        if (playing == song.videoId) retired[song.videoId] = oldUri
+        else runCatching { DownloadStore.delete(context, oldUri.toUri()) }
+        TrackLog.d(TAG, "download again: '${song.title}' saved anew")
+        return true
+    }
+
     /** A better copy of [song] found, saved, and put in place. True when one was. */
     private suspend fun upgrade(context: Context, song: com.music.bitchord.data.model.Song): Boolean {
         val seconds = song.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }

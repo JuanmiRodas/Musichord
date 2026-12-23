@@ -126,7 +126,7 @@ object LibraryQuality {
     private suspend fun correct(ctx: Context, s: Song): Boolean {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val (current, _) = Downloads.savedEntry(s.videoId) ?: return false
-        val id = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s) ?: return false
+        val id = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s) ?: return downloadAgain(ctx, s, current)
         val url = WebDavConfig.fileUrlOf(id) ?: return false
         val user = AppSettings.webdavUsername.value
         val pass = AppSettings.webdavPassword.value
@@ -173,6 +173,29 @@ object LibraryQuality {
         } finally {
             work.deleteRecursively()
         }
+    }
+
+    /**
+     * BitChord Audio: a doubted download of a song the library has no file of (its file was another
+     * song, and is no longer linked): when it doesn't sound like the song on YouTube Music, the
+     * song is downloaded again, and the old file goes once the new one is saved. Heard once a file.
+     */
+    private suspend fun downloadAgain(ctx: Context, s: Song, current: String): Boolean {
+        if (!com.music.bitchord.data.LocalLikes.isYouTubeId(s.videoId) || com.music.bitchord.data.YouTubeLimit.active()) return false
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val done = "heard:" + s.videoId
+        if (prefs.getString(done, null) == current) return false
+        val youTube = java.io.File(ctx.cacheDir, "library-correct-${s.videoId}.audio")
+        val apart = try {
+            if (!AudioCheck.fetchYouTube(s.videoId, youTube)) return false
+            AudioCheck.berBetween(ctx, android.net.Uri.parse(current), youTube) ?: return false
+        } finally {
+            youTube.delete()
+        }
+        prefs.edit().putString(done, current).apply()
+        if (apart <= AudioCheck.OTHER_ABOVE) return false
+        TrackLog.d(TAG, "download check: '${s.title}' is another recording (bit error ${"%.2f".format(apart)}) and the library has none: downloaded again")
+        return com.music.bitchord.download.DownloadUpgrader.again(ctx, s)
     }
 
     /** ~75 s and more of a 320 kbps file, with its cover. */
