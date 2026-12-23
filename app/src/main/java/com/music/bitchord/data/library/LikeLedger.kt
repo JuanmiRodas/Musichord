@@ -92,6 +92,13 @@ class LikeLedger(
 
     @Synchronized fun all(): List<Entry> = entries.values.toList()
     @Synchronized fun entryOf(id: String): Entry? = index[id]?.let(entries::get)
+
+    /**
+     * Whether [id]'s like is new and was given on YouTube ([by]), after [since]. Not so for a like
+     * already here that YouTube lists again or under another id, nor for one the app itself gave there.
+     */
+    @Synchronized fun likedThere(id: String, since: Long, by: String): Boolean =
+        entryOf(id)?.let { it.liked && it.by == by && it.at >= since } ?: true
     @Synchronized fun isLiked(id: String): Boolean = entryOf(id)?.liked == true
 
     // ── Changes ────────────────────────────────────────────────────────────

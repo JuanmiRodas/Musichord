@@ -48,6 +48,19 @@ class LikeLedgerTest {
         assertTrue(many.unlikes.isEmpty()); assertTrue(l.isLiked("y1"))
     }
 
+    @Test fun `only a like given on YouTube is a new one from there`() {
+        val l = ledger()
+        l.change(true, 10 * min, "phone", listOf("f1"))
+        l.move("f1", "y1") // liked on YouTube by the app, at night
+        l.begin(listOf(Seed(listOf("y2"), 0L, Info("old"))), emptyList())
+        l.youtubeListed(listOf("y1" to Info("a"), "y2" to Info("old"), "y3" to Info("new")), whole = false, since = 100 * min)
+        assertFalse(l.likedThere("y1", 0L, "youtube"))
+        assertFalse(l.likedThere("y2", 0L, "youtube"))
+        assertTrue(l.likedThere("y3", 50 * min, "youtube"))
+        assertFalse("seen there long ago", l.likedThere("y3", 200 * min, "youtube"))
+        assertTrue("not in the list yet", l.likedThere("y4", 0L, "youtube"))
+    }
+
     @Test fun `a like just made or never listed isn't taken as un-liked when the page lacks it`() {
         val l = ledger()
         l.change(true, 100 * min, "phone", listOf("y1"))

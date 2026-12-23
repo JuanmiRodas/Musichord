@@ -90,6 +90,9 @@ object LikeBook {
     @Volatile var since: Long = 0L
         private set
 
+    /** Whether [id]'s like was given outside the app, on YouTube Music, after [since]; true while the list doesn't lead. */
+    fun likedOutside(id: String, since: Long): Boolean = !leads || book?.likedThere(id, since, YOUTUBE) != false
+
     /** Whether [id] itself holds a like here, whatever YouTube lists. */
     fun holds(id: String): Boolean = id in likedIds
 
