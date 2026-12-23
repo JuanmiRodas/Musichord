@@ -698,13 +698,24 @@ object LocalLikes {
     }
 
     /**
-     * The YouTube song [song] is, or null: by its name, then its Japanese names; the same artist,
-     * kind of version and length. The one search for it, whoever asks: a like made here, the
+     * The YouTube song [song] is, or null: the one the Mac's song links give it, else by its name,
+     * then its Japanese names; the same artist, kind of version and length. The one search for it, whoever asks: a like made here, the
      * weekly look for the likes YouTube lacked ([LikeLinker]), and the song of a music video.
      */
     suspend fun findOnYouTube(song: Song): Song? {
         // A video's length is its own (an intro, a longer end): it says nothing of the song's.
         val video = song.isVideo || SongVersions.looksLikeVideo(song)
+        // Linked already: nothing to search for. (A file liked only here is its own heart, so
+        // [youTubeOf] doesn't give the song it is linked to, and it was searched by name.)
+        if (!video) {
+            for (id in runCatching { com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(song.videoId) }.getOrDefault(emptyList())) {
+                if (id == song.videoId) continue
+                sameOnYouTube(song, id)?.let {
+                    TrackLog.d("BitChord", "likes: '${song.title}' · ${song.artist} is $id by the song links")
+                    return it
+                }
+            }
+        }
         val seconds = if (video) null else seconds(song)
         val title = if (video) SongVersions.songTitle(song.title) else song.title
         val artists = song.artist.split(',', '&', '·').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf(song.artist) }

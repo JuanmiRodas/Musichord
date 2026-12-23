@@ -12,14 +12,16 @@ import kotlinx.coroutines.delay
  * A song liked here that YouTube didn't seem to have when you liked it (your
  * pCloud file, a JioSaavn copy, a song whose name is spelt differently there)
  * is liked only on the phone. In the background, on Wi-Fi, each one is looked
- * for on YouTube Music again ([LocalLikes.findOnYouTube]), and once found it is
+ * for on YouTube Music again ([LocalLikes.findOnYouTube]: the Mac's song links
+ * first, a search only for those without one), and once found it is
  * liked there, so the YouTube Music app has it too, and the copy here is linked to it (its heart is that song's heart).
  * Each song is tried again once a week until found.
  */
 object LikeLinker {
 
     private const val TAG = "BitChord"
-    private const val PREFS = "bitchord_like_linker"
+    // "_2": those not found before the song links were asked are tried again at once.
+    private const val PREFS = "bitchord_like_linker_2"
     private const val RETRY_AFTER_MS = 7L * 24 * 60 * 60 * 1000
 
     private var prefs: SharedPreferences? = null
