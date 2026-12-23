@@ -4184,6 +4184,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         thumbnailUrl: String? = null,
         type: BrowseType = BrowseType.OTHER,
     ) {
+        // BitChord Audio: an album of yours the artist's page lays out: that page, whatever id it came by.
+        runCatching { com.music.bitchord.data.library.ArtistPages.pageOf(browseId) }.getOrNull()?.let { page ->
+            openDetail(page, title, subtitle, thumbnailUrl, type)
+            return
+        }
         // A fast double tap used to push two identical loading pages and launch
         // two identical browse requests. Besides wasting the connection, both
         // completions then raced to update every matching browse id in the
@@ -5310,6 +5315,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         // BitChord Audio: an album only your library has, as the Mac mapped it: never YouTube Music's to open.
         if (com.music.bitchord.data.library.Releases.isFolderAlbum(browseId)) {
+            withContext(Dispatchers.IO) { com.music.bitchord.data.library.ArtistPages.pageOf(browseId)?.let(com.music.bitchord.data.library.ArtistPages::releaseSongs) }
+                ?.takeIf { it.isNotEmpty() }?.let { return UiState.Success(it) }
             val songs = withContext(Dispatchers.IO) { runCatching { com.music.bitchord.data.library.Releases.folderAlbumSongs(browseId) }.getOrDefault(emptyList()) }
             return nonEmpty(songs) { text(R.string.no_tracks_here) }
         }

@@ -158,6 +158,12 @@ object LocalLikes {
             yield(next)
             at = next
         }
+        // Another file of yours of the same track (a concert's copy in another folder), when that one is liked.
+        for (copy in com.music.bitchord.data.library.ArtistPages.copiesOf(id)) {
+            if (com.music.bitchord.data.sources.NotSame.blocked(id, copy)) continue
+            val liked = copy.takeIf(::hasLike) ?: youTubeOf(copy)?.takeIf { hasLike(it) && !com.music.bitchord.data.sources.NotSame.blocked(id, it) } ?: continue
+            if (been.add(liked)) yield(liked)
+        }
     }
 
     /** Whether [id] itself is liked: tapped, in Liked Music, or only here. */

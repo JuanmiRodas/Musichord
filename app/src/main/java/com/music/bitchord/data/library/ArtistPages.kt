@@ -39,6 +39,10 @@ import java.io.File
  *     releases.json  { "<card id>": { t, d, a, c?, tr: [ {d? disc, n? number, t, s? seconds,
  *                      p? file, v? videoId, x? 1 = lossless} ], vid?: [ {t, p} ] } }
  *
+ * A release may say its folder in Biblioteca (`dir`: the album "dir:<folder>" of the release mapping
+ * is this one), and a track the other copies of it there (`same: [files]`) and the file of OnlineOnly
+ * it played from before (`po`): a like of any of them is the track's.
+ *
  * A card and its release may carry `was: [ids they had before]`: a cover picked for the old id
  * stays theirs, and what the phone kept under it (a queue, a playlist, the statistics) opens them.
  *
@@ -130,6 +134,7 @@ object ArtistPages {
         if (dir != null) return
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         dir = File(context.filesDir, "artist-pages").also { it.mkdirs() }
+        kotlin.concurrent.thread(name = "artist-pages", isDaemon = true) { Thread.sleep(3_000); warm() }
     }
 
     fun isPage(browseId: String) = browseId.startsWith(PREFIX)
@@ -173,6 +178,7 @@ object ArtistPages {
             }
         }
         listedAt = now
+        warm()
     }
 
     /** pages.json as this phone has it. Off the main thread. */
@@ -397,8 +403,12 @@ object ArtistPages {
     /**
      * What the layout's releases play from: their files' [folders], [only], the releases with nothing
      * but files, and [online], the release of each file of OnlineOnly (the library doesn't list those).
+     * [dirs]: the release of each folder of Biblioteca; [copies]: each file's others of the same track.
      */
-    private class Laid(val files: Set<String>, val folders: Set<String>, val only: Map<String, List<String>>, val online: Map<String, String>)
+    private class Laid(
+        val files: Set<String>, val folders: Set<String>, val only: Map<String, List<String>>,
+        val online: Map<String, String>, val dirs: Map<String, String>, val copies: Map<String, List<String>>,
+    )
 
     @Volatile private var laid: Pair<String, Laid>? = null
 
@@ -409,28 +419,70 @@ object ArtistPages {
         val files = HashSet<String>()
         val only = HashMap<String, List<String>>()
         val online = HashMap<String, String>()
+        val dirs = HashMap<String, String>()
+        val copies = HashMap<String, List<String>>()
         StreamJson.readRootEntries(file) { id, o ->
             val tracks = o.optJSONArray("tr").objects()
             val paths = tracks.mapNotNull { it.text("p")?.let(::nfc) }
             files += paths
-            paths.forEach { if (it.startsWith(ArtistFolders.ONLINE + "/")) online.putIfAbsent(it, id) }
+            o.text("dir")?.let { dirs.putIfAbsent(nfc(it).trim('/'), id) }
+            val before = tracks.mapNotNull { it.text("po")?.let(::nfc) }
+            files += before
+            (paths + before).forEach { if (it.startsWith(ArtistFolders.ONLINE + "/")) online.putIfAbsent(it, id) }
+            tracks.forEach { t -> together(listOfNotNull(t.text("p"), t.text("po")) + (t.optJSONArray("same").strings().ifEmpty { listOfNotNull(t.text("same")?.takeUnless { it.startsWith("[") }) }), copies) }
             // OnlineOnly's alone: the only files known to be gone.
             if (paths.isNotEmpty() && paths.size == tracks.size && tracks.none { it.text("v") != null } && paths.all { it.startsWith(ArtistFolders.ONLINE + "/") }) only[id] = paths
         }
         val folders = files.filter { '/' in it }.mapTo(HashSet()) { ArtistFolders.release(it.substringBeforeLast('/')) }
-        return Laid(files, folders, only, online).also { laid = stamp to it }
+        return Laid(files, folders + dirs.keys, only, online, dirs, copies).also { laid = stamp to it }
     }
 
-    private val NOTHING = Laid(emptySet(), emptySet(), emptyMap(), emptyMap())
+    private val NOTHING = Laid(emptySet(), emptySet(), emptyMap(), emptyMap(), emptyMap(), emptyMap())
+
+    /** The [paths] of one track into [copies], each with the others. */
+    internal fun together(paths: List<String>, copies: MutableMap<String, List<String>>) {
+        val all = paths.map(::nfc).distinct()
+        if (all.size > 1) all.forEach { p -> copies[p] = (copies[p].orEmpty() + (all - p)).distinct() }
+    }
     private fun nfc(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
 
     /** The page of the release that plays the file [songId] of OnlineOnly; null for any other song. */
     fun pageOfOnlineFile(songId: String): String? {
-        val url = WebDavConfig.fileUrlOf(songId) ?: return null
-        val path = nfc(android.net.Uri.decode(url).substringAfter("://").substringAfter('/'))
-        val at = path.indexOf(ArtistFolders.ONLINE + "/").takeIf { it >= 0 } ?: return null
-        return laid().online[path.substring(at)]?.let { RELEASE + it }
+        val path = pathIn(songId)?.takeIf { it.startsWith(ArtistFolders.ONLINE + "/") } ?: return null
+        return laid().online[path]?.let { RELEASE + it }
     }
+
+    /** The file [songId] as the layout writes it: from OnlineOnly, or in Biblioteca. */
+    private fun pathIn(songId: String): String? {
+        val path = nfc(android.net.Uri.decode(WebDavConfig.fileUrlOf(songId) ?: return null).substringAfter("://").substringAfter('/'))
+        val online = path.indexOf(ArtistFolders.ONLINE + "/")
+        return if (online == 0) path else LibraryRoot.relative("/$path") ?: path.takeIf { online > 0 }?.substring(online)
+    }
+
+    private val OWN_ID = Regex("r[0-9a-f]{12}")
+
+    /**
+     * The page [browseId] is the release of, when it is one of the layout said another way: its bare
+     * id, or the folder of Biblioteca ("dir:…") it is. Null for any other.
+     */
+    fun pageOf(browseId: String): String? = when {
+        OWN_ID.matches(browseId) -> RELEASE + browseId
+        Releases.isFolderAlbum(browseId) -> laid().dirs[nfc(Releases.folderParts(browseId).first)]?.let { RELEASE + it }
+        else -> null
+    }
+
+    /**
+     * The other files of the track the file [songId] is, by the layout. Asked for each row of a list:
+     * only what was read already ([warm]).
+     */
+    fun copiesOf(songId: String): List<String> {
+        val copies = laid?.second?.copies?.takeIf { it.isNotEmpty() } ?: return emptyList()
+        if (!WebDavConfig.isWebDavId(songId)) return emptyList()
+        return copies[pathIn(songId) ?: return emptyList()].orEmpty().mapNotNull { SeriesCatalog.anyUrl(it)?.let(WebDavConfig::idFor) }
+    }
+
+    /** Reads the releases' index, for [copiesOf]. Off the main thread. */
+    fun warm() { runCatching { laid() } }
 
     /** Every file the layout plays from. */
     fun laidOutFiles(): Set<String> = laid().files

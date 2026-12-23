@@ -93,4 +93,22 @@ class ArtistPagesTest {
         assertEquals(mapOf("r2" to "Its own"), ask("r2"))
         assertEquals(mapOf("MPREb_1" to "Linked"), ask("MPREb_1"))
     }
+
+    @Test
+    fun `every copy of a track knows the others, however its name is written`() {
+        val copies = HashMap<String, List<String>>()
+        ArtistPages.together(listOf("L/1/a.m4a", "OnlineOnly/1/a.mp3", "L/1/a (2).m4a"), copies)
+        ArtistPages.together(listOf("L/2/b.m4a"), copies)
+        ArtistPages.together(listOf("L/3/\u30ab\u3099.m4a", "L/3/\u30ac.m4a", "L/3/c.m4a"), copies)
+        assertEquals(listOf("L/1/a.m4a", "L/1/a (2).m4a"), copies["OnlineOnly/1/a.mp3"])
+        assertEquals(null, copies["L/2/b.m4a"])
+        assertEquals(listOf("L/3/c.m4a"), copies["L/3/\u30ac.m4a"])
+    }
+
+    @Test
+    fun `the Mac's own id of a release is its page, YouTube Music's is not`() {
+        assertEquals("artistpage:release/r7cc297c934cf", ArtistPages.pageOf("r7cc297c934cf"))
+        assertEquals(null, ArtistPages.pageOf("MPREb_1D129vWqXiy"))
+        assertEquals(null, ArtistPages.pageOf("artistpage:release/r7cc297c934cf"))
+    }
 }
