@@ -226,7 +226,15 @@ object DownloadUpgrader {
                 }.getOrNull() else null
                 val library = linked?.takeUnless(::flacPath) ?: matched
                 if (library == null) {
-                    if (linked != null) stillFlac++ else none += "${song.title} — ${song.artist}"
+                    // BitChord Audio: no file of it in Biblioteca: downloaded again from the usual
+                    // sources (never a FLAC now); the FLAC goes only once the new file is saved.
+                    if (!upgradingNow.add(song.videoId)) continue
+                    try {
+                        if (again(app, song)) done++ else if (linked != null) stillFlac++ else none += "${song.title} — ${song.artist}"
+                    } finally {
+                        upgradingNow -= song.videoId
+                    }
+                    delay(PAUSE_MS)
                     continue
                 }
                 if (!upgradingNow.add(song.videoId)) continue

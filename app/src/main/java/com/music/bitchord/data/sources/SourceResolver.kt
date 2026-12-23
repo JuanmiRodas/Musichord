@@ -905,7 +905,7 @@ object SourceResolver {
         keep: suspend (SourceStream) -> SourceStream? = { it },
         budgetMs: Long? = null,
         videoId: String? = null,
-    ): SourceStream? = coroutineScope {
+    ): SourceStream? = noLossless(keep).let { keep -> coroutineScope {
         // BitChord Audio: a liked song worked out before (see SourceMap) —
         // your file or JioSaavn's 320 kbps, whichever is better, with no search.
         videoId?.let { id -> runCatching { mappedForDownload(id, keep) }.getOrNull() }?.let { return@coroutineScope it }
@@ -925,6 +925,12 @@ object SourceResolver {
             isBetter(other.format, mine.format) -> other
             else -> mine.also { TrackLog.d(TAG, "download: '${target.title}' from your library at ${it.format.summary}") }
         }
+    } }
+
+    /** BitChord Audio: no FLAC (or other lossless file) is ever downloaded: Juanmi keeps none, on the phone or in Biblioteca. */
+    private fun noLossless(keep: suspend (SourceStream) -> SourceStream?): suspend (SourceStream) -> SourceStream? = { s ->
+        val c = s.format.codec?.lowercase().orEmpty()
+        if (s.format.isLossless == true || c in setOf("flac", "alac", "wav", "aiff")) null else keep(s)
     }
 
     /**

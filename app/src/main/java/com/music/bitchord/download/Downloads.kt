@@ -2022,6 +2022,8 @@ object Downloads {
      */
     private fun cachedRoute(copy: AudioCache.CompleteCopy): Route? {
         if (copy.extension == "webm" && AppSettings.exportDownloads.value) return null
+        // BitChord Audio: a FLAC heard from the cache is not kept as the download (no FLAC on the phone).
+        if (copy.extension == "flac" || copy.extension == "wav") return null
         return Route(
             extension = copy.extension,
             mimeType = copy.mimeType,
@@ -2265,7 +2267,8 @@ object Downloads {
      * separate them. Guessing wrong there would answer a request for lossless
      * with a transcode and never fetch the real thing.
      */
-    private val LOSSLESS_EXTENSIONS = listOf("flac", "wav")
+    // BitChord Audio: none — a FLAC or WAV already in Music is never taken as the download (no FLAC on the phone).
+    private val LOSSLESS_EXTENSIONS = emptyList<String>()
 
     /**
      * Why a download didn't start, when the reason is a setting rather than a
