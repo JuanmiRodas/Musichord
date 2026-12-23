@@ -199,6 +199,7 @@ private fun ChannelRow(channel: AccountChannel, selected: Boolean, onClick: () -
             AsyncImage(
                 model = channel.thumbnailUrl,
                 contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier
                     .size(30.dp)
                     .clip(CircleShape)

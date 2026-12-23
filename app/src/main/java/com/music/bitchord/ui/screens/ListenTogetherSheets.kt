@@ -157,6 +157,7 @@ internal fun GlowingAvatar(
             AsyncImage(
                 model = url,
                 contentDescription = null,
+                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                 modifier = Modifier
                     .size(size)
                     .clip(CircleShape)
@@ -400,6 +401,7 @@ private fun PartySheetAvatar(url: String?, size: Dp = 40.dp) {
         AsyncImage(
             model = url,
             contentDescription = null,
+            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
             modifier = Modifier.size(size).clip(CircleShape),
         )
     } else {
@@ -505,6 +507,7 @@ internal fun MemberAvatarStack(
                     AsyncImage(
                         model = avatar,
                         contentDescription = null,
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                         modifier = Modifier.size(faceSize).clip(CircleShape),
                     )
                 } else {

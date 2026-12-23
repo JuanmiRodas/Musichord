@@ -1037,6 +1037,7 @@ private fun MemberRow(member: PartyMember, isYou: Boolean, canKick: Boolean = fa
                 AsyncImage(
                     model = member.avatarUrl,
                     contentDescription = null,
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier.size(32.dp).clip(CircleShape),
                 )
             } else {

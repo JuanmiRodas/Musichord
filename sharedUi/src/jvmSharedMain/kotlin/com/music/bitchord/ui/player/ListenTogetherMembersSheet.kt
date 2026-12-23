@@ -100,6 +100,7 @@ private fun MemberDrawerRow(member: PartyMember, isYou: Boolean) {
                 AsyncImage(
                     model = member.avatarUrl,
                     contentDescription = null,
+                    contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                     modifier = Modifier.size(40.dp).clip(CircleShape),
                 )
             } else {
