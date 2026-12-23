@@ -156,7 +156,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * is added here, on the way out, so no part of the feed's own loading,
      * paging or de-duplication ever sees it.
      */
-    val home: StateFlow<UiState<List<HomeShelf>>> = combine(_home, _signedIn) { state, signedIn ->
+    val home: StateFlow<UiState<List<HomeShelf>>> = combine(_home, _signedIn, com.music.bitchord.data.catalog.ListedNames.version) { read, signedIn, _ ->
+        // An upload under its song's names, not its channel's.
+        val state = if (read is UiState.Success) UiState.Success(com.music.bitchord.data.catalog.ListedNames.shelves(read.data)) else read
         if (signedIn && state is UiState.Success) UiState.Success(listOf(pinnedLikedShelf()) + withoutYouTubeLikedCards(state.data)) else state
     }.stateIn(viewModelScope, SharingStarted.Eagerly, _home.value)
 
@@ -1023,7 +1025,26 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     val activeProfileId: StateFlow<String?> = _activeProfileId.asStateFlow()
 
     private val _history = MutableStateFlow<UiState<List<Song>>>(UiState.Loading)
-    val history: StateFlow<UiState<List<Song>>> = _history.asStateFlow()
+    val history: StateFlow<UiState<List<Song>>> = combine(_history, com.music.bitchord.data.catalog.ListedNames.version) { state, _ ->
+        if (state is UiState.Success) UiState.Success(com.music.bitchord.data.catalog.ListedNames.songs(state.data)) else state
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, _history.value)
+
+    /** BitChord Audio: the uploads on Home and in the history get their songs' names, looked up behind them. */
+    private fun nameUploads() {
+        viewModelScope.launch {
+            _home.collect { state ->
+                val shelves = (state as? UiState.Success)?.data ?: return@collect
+                com.music.bitchord.data.catalog.ListedNames.lookUp(
+                    shelves.flatMap { s -> s.items.filter { it.isVideo || s.title == YtMusicRepository.RECENT_TITLE }.mapNotNull { it.videoId } },
+                )
+            }
+        }
+        viewModelScope.launch {
+            _history.collect { state ->
+                (state as? UiState.Success)?.data?.take(100)?.map { it.videoId }?.let(com.music.bitchord.data.catalog.ListedNames::lookUp)
+            }
+        }
+    }
 
     private val _library = MutableStateFlow<UiState<LibraryPage>>(UiState.Loading)
     val library: StateFlow<UiState<LibraryPage>> = _library.asStateFlow()
@@ -2445,6 +2466,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         LikedMusicCache.onStillLiked = null
         // BitChord Audio: liked music videos become their songs, on their own and by hand.
         com.music.bitchord.data.SongVersions.manual = { useSongVersion(it) }
+        nameUploads()
         com.music.bitchord.data.SongVersions.convert = { convertToSongVersion(it) }
         com.music.bitchord.data.SongVersions.restore = { restoreVideoVersion(it) }
         com.music.bitchord.ui.components.LikeVersionPicker.onPick = { from, to -> linkLikeTo(from, to) }

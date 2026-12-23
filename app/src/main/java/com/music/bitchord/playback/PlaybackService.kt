@@ -363,7 +363,7 @@ class PlaybackService : MediaLibraryService() {
         }
         val songs = try {
             withTimeoutOrNull(4000L) {
-                YtMusicRepository.recents().getOrNull()
+                YtMusicRepository.recents().getOrNull()?.let(com.music.bitchord.data.catalog.ListedNames::songs)
             } ?: emptyList()
         } catch (_: Exception) {
             emptyList()

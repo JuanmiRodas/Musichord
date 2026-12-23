@@ -654,6 +654,34 @@ object SeriesV3 {
         return rec to song
     }
 
+    /**
+     * What the page [browseId] calls the song [rec], or the one YouTube Music has as [videoId]: its
+     * title, artist and cover. Read from the page's files alone, those of [section] first: your
+     * library isn't needed (nor loaded) for a name.
+     */
+    suspend fun namesOf(browseId: String, rec: String?, videoId: String, section: String?): Triple<String, String, String?>? {
+        val base = browseId.removePrefix(SeriesCatalog.PREFIX) + "/"
+        val files = CatalogStore.paths(base).map { it.removePrefix(base) }.filterNot { it == "page.json" || it.startsWith("videos") || it.startsWith("discography") }
+            // The section's own, the other tabs, and last the albums, a file each.
+            .sortedWith(compareBy({ section == null || !it.startsWith(section) }, { it.startsWith("albums/") }, { it }))
+        for (path in files.take(NAME_FILES)) {
+            val o = CatalogStore.json(base + path) ?: continue
+            songIn(o, rec, videoId)?.let { return Triple(titleOf(it), artistOf(it), coverOf(it)) }
+        }
+        return null
+    }
+
+    private const val NAME_FILES = 60
+
+    /** The song [rec] or [videoId] wherever it is in [node]. */
+    private fun songIn(node: Any?, rec: String?, videoId: String): JSONObject? = when (node) {
+        is JSONObject ->
+            if (node.has("artists") && ((rec != null && node.optString("rec") == rec) || node.optJSONObject("ytm")?.optString("videoId") == videoId)) node
+            else node.keys().asSequence().firstNotNullOfOrNull { songIn(node.opt(it), rec, videoId) }
+        is JSONArray -> (0 until node.length()).firstNotNullOfOrNull { songIn(node.opt(it), rec, videoId) }
+        else -> null
+    }
+
     private fun titleOf(o: JSONObject): String {
         val n = o.optJSONObject("names")
         return n?.optString("canonical")?.takeIf { it.isNotBlank() } ?: n?.optString("en")?.takeIf { it.isNotBlank() }
