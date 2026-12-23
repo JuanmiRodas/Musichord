@@ -4358,7 +4358,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 _detailStack.value = _detailStack.value.map {
                     if (it.browseId == browseId && (it.songs as? UiState.Success)?.data != shown) it.copy(songs = UiState.Success(shown)) else it
                 }
-                launch(Dispatchers.Default) { tellLikedDownloads(shown) }
+                launch(Dispatchers.Default) {
+                    tellLikedDownloads(shown)
+                    runCatching { com.music.bitchord.data.LocalLikes.tellLikesOfOthers() }
+                }
             }
             // BitChord Audio: any other playlist or album as last seen goes up at
             // once (and is what shows offline); the listing below replaces it.

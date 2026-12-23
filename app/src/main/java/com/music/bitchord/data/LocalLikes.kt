@@ -717,7 +717,10 @@ object LocalLikes {
         // "Artist - Title": the artist's name alone is no title.
         val keys = OwnFileMatcher.titleKeys(title).let { k -> if (video && k.size > 1) k - artists.map(OwnFileMatcher::key).toSet() else k }
         // A video becomes a song only by its very name and artist, never by likeness.
-        val found = (if (video) null else TrackMatcher.ranked(results, TrackMatcher.Target(title = title, artist = song.artist, album = song.albumName, durationSec = seconds)).firstOrNull())
+        val found = (if (video) null else TrackMatcher.ranked(results, TrackMatcher.Target(title = title, artist = song.artist, album = song.albumName, durationSec = seconds))
+            // The matcher lets an equal length stand in for the artist: enough to play a song, not
+            // to like one. Another band's song of that name, or a cover as long, took the like.
+            .firstOrNull { credits(song.artist, it.artist) })
             ?: results.firstOrNull { r ->
                 OwnFileMatcher.titleKeys(r.title).any { it in keys } && artists.any { OwnFileMatcher.sameArtist(it, r.artist) }
             }
@@ -725,6 +728,37 @@ object LocalLikes {
         if (found == null) TrackLog.d("BitChord", "likes: no YouTube match for '${song.title}' among " +
             results.take(4).joinToString { "'${it.title}' · ${it.artist} ${it.durationText}" })
         return found
+    }
+
+    /** Whether [there], a credit on YouTube, names an artist of [here]: any of them, in any script, or one linked to it. */
+    internal fun credits(here: String, there: String): Boolean {
+        fun names(credit: String) = credit.split(CREDIT_PARTS).map { it.trim() }.filter { it.isNotEmpty() } + credit
+        val other = names(there)
+        return names(here).any { a -> other.any { b -> OwnFileMatcher.sameArtist(a, b) } } ||
+            runCatching { com.music.bitchord.data.sources.ArtistLinks.linked(there, here) }.getOrDefault(false)
+    }
+
+    private val CREDIT_PARTS = Regex("[,&·:;()（）]")
+
+    @Volatile private var othersTold = false
+
+    /**
+     * Likes of your files that went to a YouTube song under another artist (before [findOnYouTube]
+     * asked for the same one), told in the log once a run. Nothing is changed.
+     */
+    fun tellLikesOfOthers() {
+        if (othersTold) return
+        othersTold = true
+        val p = prefs ?: return
+        val liked = LikedMusicCache.likedIds.value
+        val others = _links.value.filter { (file, yt) -> !isYouTubeId(file) && yt in liked && p.contains(GONE + file) }.mapNotNull { (file, yt) ->
+            val mine = known(file) ?: return@mapNotNull null
+            val there = LikedMusicCache.songOf(yt) ?: return@mapNotNull null
+            if (credits(mine.artist, there.artist)) null
+            else "'${mine.title}' · ${mine.artist} → '${there.title}' · ${there.artist} ($yt)"
+        }.distinct().sorted()
+        TrackLog.d("BitChord", "likes of your files held by a YouTube song under another artist: ${others.size}")
+        others.chunked(5).forEach { TrackLog.d("BitChord", "likes under another artist: " + it.joinToString(" | ")) }
     }
 
     /**
