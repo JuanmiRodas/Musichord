@@ -372,7 +372,10 @@ object StarredToLibrary {
             val number = DownloadLayout.lookUpTrackNumber(song) ?: 1.takeIf { on.single }
             val name = LibraryFiling.fileName(number, title, DownloadLayout.display(song.artist), on, ready.extension)
             val path = "$target/$name"
-            val dir = drive.folder(target, dirs + folders + kinds)
+            // Before a new artist's folder is made: whatever happens next, theirs is found, not made again in another kind.
+            val known = dirs + folders + kinds
+            if (fresh != null) forgetFolders()
+            val dir = drive.folder(target, known)
             val url = WebDavClient.joinUrl(dir, name)
             val was = WebDavClient.exists(url, drive.user, drive.pass).getOrThrow()
             if (!was) {
@@ -382,7 +385,6 @@ object StarredToLibrary {
                 if (result == WebDavClient.PutResult.AlreadyExists) return Outcome.There(path)
             }
             LibraryAdds.add(song.videoId, path, title, song.artist, on, seconds(song), aliases)
-            foldersAt = if (fresh != null) 0L else foldersAt
             TrackLog.d(TAG, "starred to pCloud: '${song.title}' put in $path" + if (aliases.isEmpty()) "" else " — alias asked for in ${aliases.joinToString()}")
             // The library knows it from now on, without waiting for the night.
             runCatching { WebDavRepository.lookAt(root) }.onFailure { if (it is CancellationException) throw it }
@@ -518,6 +520,13 @@ object StarredToLibrary {
             folders = map("folders")
             foldersAt = o.getLong("at")
         }
+    }
+
+    /** The folders are listed again before the next song, also after a restart. */
+    private fun forgetFolders() {
+        foldersAt = 0L
+        foldersRead = true
+        foldersFile()?.let { f -> if (f.exists() && !f.delete()) f.writeText("") }
     }
 
     private fun saveFolders(base: String) {
