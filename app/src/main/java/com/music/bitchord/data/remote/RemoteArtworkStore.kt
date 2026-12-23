@@ -59,6 +59,7 @@ object RemoteArtworkStore {
         val given = song.thumbnailUrl
         if (given != null && !given.startsWith(EMBEDDED)) return given
         val id = given?.let(::embeddedId) ?: song.videoId
+        com.music.bitchord.data.library.LibraryCovers.coverOfLive(id)?.let { return it }
         return ownPicture(context, if (id == song.videoId) song else song.copy(videoId = id, localUri = null))
             ?: com.music.bitchord.data.library.LibraryCovers.coverFor(id)
             // What it falls back on can be the picture inside another file (its release's cover).
