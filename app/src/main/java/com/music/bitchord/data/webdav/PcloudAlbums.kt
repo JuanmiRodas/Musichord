@@ -23,6 +23,8 @@ object PcloudAlbums {
 
     /** The album page of [song] from your own library, or null when none of yours is on it. */
     fun pageIdOf(song: Song): String? {
+        // A file outside Biblioteca is on no album page of the library: the release that plays it.
+        runCatching { com.music.bitchord.data.library.ArtistPages.pageOfOnlineFile(song.videoId) }.getOrNull()?.let { return it }
         val album = (if (WebDavConfig.isWebDavId(song.videoId)) {
             WebDavRepository.song(song.videoId)?.albumName?.takeIf { it.isNotBlank() }
         } else {
@@ -84,7 +86,10 @@ object PcloudAlbums {
         return compiled?.browseId
     }
 
-    /** BitChord Audio: the YouTube Music release named [album] among those the Mac mapped for [song]'s recording. */
+    /**
+     * BitChord Audio: the release named [album] among those the Mac mapped for [song]'s recording:
+     * YouTube Music's id, or "dir:…" for one only your library has, which opens from your files.
+     */
     private suspend fun mappedRelease(song: Song, album: String): String? {
         val links = com.music.bitchord.data.library.LibraryLinks
         val ids = (if (com.music.bitchord.data.LocalLikes.isYouTubeId(song.videoId)) listOf(song.videoId) else emptyList()) +

@@ -4120,6 +4120,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             browseId.startsWith(LocalGroups.PREFIX) -> LocalGroups.typeOf(browseId) ?: fallback
             browseId.startsWith(OfflinePlaylists.PREFIX) -> BrowseType.PLAYLIST
             browseId.startsWith("UC") -> BrowseType.ARTIST
+            com.music.bitchord.data.library.Releases.isFolderAlbum(browseId) -> BrowseType.ALBUM
             browseId.startsWith("MPREb") || browseId.startsWith("VLOLAK") || browseId.startsWith("OLAK") -> BrowseType.ALBUM
             browseId.startsWith("VL") || browseId.startsWith("PL") -> BrowseType.PLAYLIST
             else -> fallback
@@ -5199,7 +5200,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     setSongs(UiState.Success(soFar.map { it.asPendingSong() }))
                 }
             }.getOrElse {
-                setSongs(UiState.Error(it.message ?: text(R.string.failed)))
+                setSongs(UiState.Error(it.message?.takeUnless(::isTechnical) ?: text(R.string.failed)))
                 return@launch
             }
             if (tracks.isEmpty()) {
@@ -5306,6 +5307,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             val name = com.music.bitchord.data.OwnLibrary.albumNameOf(browseId)
             val full = if (name != null) runCatching { com.music.bitchord.data.AlbumReference.complete(name, songs) }.getOrDefault(songs) else songs
             return nonEmpty(full) { text(R.string.no_tracks_here) }
+        }
+        // BitChord Audio: an album only your library has, as the Mac mapped it: never YouTube Music's to open.
+        if (com.music.bitchord.data.library.Releases.isFolderAlbum(browseId)) {
+            val songs = withContext(Dispatchers.IO) { runCatching { com.music.bitchord.data.library.Releases.folderAlbumSongs(browseId) }.getOrDefault(emptyList()) }
+            return nonEmpty(songs) { text(R.string.no_tracks_here) }
         }
         // BitChord Audio: a release of a laid-out artist page.
         if (com.music.bitchord.data.library.ArtistPages.isPage(browseId)) {
@@ -5985,11 +5991,17 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             message?.contains("Unable to resolve", true) == true -> text(R.string.no_internet_connection)
         message?.contains("401") == true || message?.contains("403") == true ->
             text(R.string.youtube_request_rejected)
-        else -> message ?: text(R.string.something_went_wrong)
+        else -> message?.takeUnless(::isTechnical) ?: text(R.string.something_went_wrong)
     }
 
     private fun text(id: Int): String = getApplication<Application>().getString(id)
 }
+
+/** BitChord Audio: whether [message] is a server's or the program's own words, for the log and not for a page. */
+internal fun isTechnical(message: String): Boolean =
+    message.length > 160 || TECHNICAL.containsMatchIn(message)
+
+private val TECHNICAL = Regex("""https?://|[{}]|Exception|\b(?:java|kotlin|kotlinx|android|io\.ktor|okhttp3)\.|\binvalid: \d{3}\b|\bHTTP \d{3}\b""")
 
 /** Waits before each retry of a page's fill-in, as the service's own loader waits. */
 private val FILL_IN_RETRIES_MS = longArrayOf(2_000L, 5_000L, 15_000L)

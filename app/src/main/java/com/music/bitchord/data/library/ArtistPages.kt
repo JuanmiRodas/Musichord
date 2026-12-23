@@ -394,8 +394,11 @@ object ArtistPages {
     /** The Mac lists the library some time before it writes the layout. */
     private const val MARGIN_DAYS = 3
 
-    /** What the layout's releases play from: their files' [folders], and [only], the releases with nothing but files. */
-    private class Laid(val files: Set<String>, val folders: Set<String>, val only: Map<String, List<String>>)
+    /**
+     * What the layout's releases play from: their files' [folders], [only], the releases with nothing
+     * but files, and [online], the release of each file of OnlineOnly (the library doesn't list those).
+     */
+    private class Laid(val files: Set<String>, val folders: Set<String>, val only: Map<String, List<String>>, val online: Map<String, String>)
 
     @Volatile private var laid: Pair<String, Laid>? = null
 
@@ -405,19 +408,29 @@ object ArtistPages {
         laid?.takeIf { it.first == stamp }?.let { return it.second }
         val files = HashSet<String>()
         val only = HashMap<String, List<String>>()
+        val online = HashMap<String, String>()
         StreamJson.readRootEntries(file) { id, o ->
             val tracks = o.optJSONArray("tr").objects()
             val paths = tracks.mapNotNull { it.text("p")?.let(::nfc) }
             files += paths
+            paths.forEach { if (it.startsWith(ArtistFolders.ONLINE + "/")) online.putIfAbsent(it, id) }
             // OnlineOnly's alone: the only files known to be gone.
             if (paths.isNotEmpty() && paths.size == tracks.size && tracks.none { it.text("v") != null } && paths.all { it.startsWith(ArtistFolders.ONLINE + "/") }) only[id] = paths
         }
         val folders = files.filter { '/' in it }.mapTo(HashSet()) { ArtistFolders.release(it.substringBeforeLast('/')) }
-        return Laid(files, folders, only).also { laid = stamp to it }
+        return Laid(files, folders, only, online).also { laid = stamp to it }
     }
 
-    private val NOTHING = Laid(emptySet(), emptySet(), emptyMap())
+    private val NOTHING = Laid(emptySet(), emptySet(), emptyMap(), emptyMap())
     private fun nfc(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
+
+    /** The page of the release that plays the file [songId] of OnlineOnly; null for any other song. */
+    fun pageOfOnlineFile(songId: String): String? {
+        val url = WebDavConfig.fileUrlOf(songId) ?: return null
+        val path = nfc(android.net.Uri.decode(url).substringAfter("://").substringAfter('/'))
+        val at = path.indexOf(ArtistFolders.ONLINE + "/").takeIf { it >= 0 } ?: return null
+        return laid().online[path.substring(at)]?.let { RELEASE + it }
+    }
 
     /** Every file the layout plays from. */
     fun laidOutFiles(): Set<String> = laid().files

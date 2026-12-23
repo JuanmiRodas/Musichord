@@ -517,6 +517,33 @@ object Releases {
         return album
     }
 
+    private const val FOLDER_ALBUM = "dir:"
+
+    /** Whether [id] is an album only your library has: "dir:<its folder in Biblioteca>". */
+    fun isFolderAlbum(id: String): Boolean = id.startsWith(FOLDER_ALBUM)
+
+    /** The folder of the album [id], its name without the date in front, and whose it is filed under. */
+    internal fun folderParts(id: String): Triple<String, String, String> {
+        val folder = id.removePrefix(FOLDER_ALBUM).trim('/')
+        return Triple(folder, folder.substringAfterLast('/').replace(DATED, "").trim(), folder.substringBefore('/'))
+    }
+
+    private val DATED = Regex("""^(?:19|20)\d{2}(?:[-.]\d{2}){0,2}\s+-\s+""")
+
+    /**
+     * The songs of the album [id] of your library: as the Mac mapped it, else the files in its
+     * folder, else — the folder has another name since — your album called the same.
+     */
+    suspend fun folderAlbumSongs(id: String): List<Song> {
+        albumsById(listOf(id))[id]?.let(::songsOf)?.takeIf { it.isNotEmpty() }?.let { return it }
+        val (folder, name, by) = folderParts(id)
+        com.music.bitchord.data.webdav.WebDavRepository.inFolder(folder).takeIf { it.isNotEmpty() }
+            ?.let { l -> return l.sortedWith(compareBy({ it.videoId.substringBeforeLast('/') }, { it.trackNumber ?: Int.MAX_VALUE }, { it.videoId })) }
+        TrackLog.d(TAG, "album '$folder' isn't in the mapping nor in the library's list; looked for by name")
+        val page = com.music.bitchord.data.OwnLibrary.pcloudAlbumPage(name, by) ?: return emptyList()
+        return com.music.bitchord.data.LocalGroups.songsOf(page, com.music.bitchord.data.webdav.WebDavRepository.library())
+    }
+
     /**
      * [album]'s page: its tracks in order — your file where you have one (the best copy), else
      * YouTube Music's track — one row per track, with the album's cover.
