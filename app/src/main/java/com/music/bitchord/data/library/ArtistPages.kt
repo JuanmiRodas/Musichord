@@ -328,14 +328,15 @@ object ArtistPages {
     }
 
     /** The shelves of the YouTube Music artist page [browseId], or null for an artist not laid out. */
-    fun shelvesFor(browseId: String, name: String, youtube: List<HomeShelf>, labels: Labels): List<HomeShelf>? {
+    fun shelvesFor(browseId: String, name: String, youtube: List<HomeShelf>, labels: Labels, picture: String? = null): List<HomeShelf>? {
         val pages = pages() ?: return null
         val artist = artistOf(browseId, name) ?: return null
-        return shelvesOf(artist, pages, youtube, labels)
+        return shelvesOf(artist, pages, youtube, labels, picture)
     }
 
-    fun shelvesOf(artist: Artist, pages: Pages, youtube: List<HomeShelf>, labels: Labels): List<HomeShelf> =
-        shelves(artist, pages, youtube, labels, SeriesCatalog::anyUrl, OwnFileMatcher::key, OwnFileMatcher::isLiveRelease)
+    /** [picture], the artist's own, stands on a release no cover is known for (a bootleg, an unreleased recording). */
+    fun shelvesOf(artist: Artist, pages: Pages, youtube: List<HomeShelf>, labels: Labels, picture: String? = null): List<HomeShelf> =
+        shelves(artist, pages, youtube, labels, { SeriesCatalog.anyUrl(it) ?: picture }, OwnFileMatcher::key, OwnFileMatcher::isLiveRelease)
 
     /** A series' page: its albums and its singles, each newest first, and all their songs. */
     fun group(browseId: String, labels: Labels): View? {

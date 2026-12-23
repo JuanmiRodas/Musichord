@@ -4916,7 +4916,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** BitChord Audio: the shelves of a YouTube Music artist page laid out by hand (see [com.music.bitchord.data.library.ArtistPages]), or null. */
     private fun laidOutShelves(browseId: String, page: com.music.bitchord.data.model.ArtistPage): List<HomeShelf>? = runCatching {
-        com.music.bitchord.data.library.ArtistPages.shelvesFor(browseId, page.name.orEmpty(), page.sections, laidOutLabels())
+        com.music.bitchord.data.library.ArtistPages.shelvesFor(browseId, page.name.orEmpty(), page.sections, laidOutLabels(), page.thumbnailUrl)
     }.onFailure { com.music.bitchord.data.TrackLog.w("BitChord", "artist pages: ${page.name} couldn't be laid out (${it.message})") }.getOrNull()
 
     /**
@@ -4953,7 +4953,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     title = view.title.ifBlank { page.title },
                     subtitle = view.subtitle.ifBlank { page.subtitle },
                     thumbnailUrl = view.cover ?: page.thumbnailUrl,
-                    songs = if (view.songs.isEmpty() && pages.isRelease(browseId)) UiState.Error(text(R.string.no_tracks_here)) else UiState.Success(view.songs),
+                    songs = if (view.songs.isEmpty() && pages.isRelease(browseId)) UiState.Error(text(R.string.no_tracks_here)) else UiState.Success(view.songs.withArtwork(view.cover ?: page.thumbnailUrl)),
                     sections = view.sections,
                 )
             }
@@ -4975,7 +4975,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             YtMusicRepository.findArtistPageId(artist.name).getOrNull()?.let { YtMusicRepository.artistPage(it).getOrNull() }
         }
         val (songs, sections) = withContext(Dispatchers.IO) {
-            val shelves = pages.pages()?.let { pages.shelvesOf(artist, it, found?.sections.orEmpty(), laidOutLabels()) }.orEmpty()
+            val shelves = pages.pages()?.let { pages.shelvesOf(artist, it, found?.sections.orEmpty(), laidOutLabels(), found?.thumbnailUrl) }.orEmpty()
             val own = runCatching { com.music.bitchord.data.OwnLibrary.songsBy(artist.name) }.getOrDefault(emptyList())
             found?.songs.orEmpty().ifEmpty { own }.ifEmpty { pages.songsOf(artist.sections.flatMap { s -> s.items.map { it.id } }) } to shelves
         }
