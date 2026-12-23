@@ -413,6 +413,52 @@ object DownloadStore {
         Uri.fromFile(to)
     }.onFailure { Log.w(TAG, "could not export $uri: ${it.message}") }.getOrNull()
 
+    /**
+     * BitChord Audio: [from] (a finished file inside the app) saved as a download in
+     * `Music/BitChord/<folder>/<name>` — or the app's own downloads folder when downloads are
+     * kept inside the app — and checked: the copy must be as long as [from]. Null when it
+     * can't be (nothing is left half-written); [from] is never touched.
+     */
+    fun publish(context: Context, from: File, folder: String, name: String): Uri? = runCatching {
+        if (!from.isFile || from.length() <= 0) return null
+        val mime = when (from.extension.lowercase(Locale.ROOT)) {
+            "mp3" -> "audio/mpeg"
+            "flac" -> "audio/flac"
+            "opus", "ogg" -> "audio/ogg"
+            "wav" -> "audio/x-wav"
+            "webm" -> "audio/webm"
+            "aac" -> "audio/aac"
+            else -> "audio/mp4"
+        }
+        if (!AppSettings.exportDownloads.value || Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+            val to = if (!AppSettings.exportDownloads.value) privateFile(context, name, folder) else legacyFile(name, folder)
+            to.parentFile?.mkdirs()
+            if (to.exists()) return null
+            from.copyTo(to)
+            if (to.length() != from.length()) { to.delete(); return null }
+            if (!to.absolutePath.startsWith(context.filesDir.absolutePath)) MediaScannerConnection.scanFile(context, arrayOf(to.absolutePath), null, null)
+            return Uri.fromFile(to)
+        }
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, name)
+            put(MediaStore.MediaColumns.MIME_TYPE, mime)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, pathFor(folder))
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+        val resolver = context.contentResolver
+        val to = resolver.insert(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, values) ?: return null
+        try {
+            resolver.openOutputStream(to)?.use { out -> from.inputStream().use { it.copyTo(out) } } ?: error("no stream")
+            val size = resolver.openFileDescriptor(to, "r")?.use { it.statSize } ?: -1L
+            if (size != from.length()) error("copied $size of ${from.length()} bytes")
+            resolver.update(to, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+        } catch (e: Exception) {
+            runCatching { resolver.delete(to, null, null) }
+            throw e
+        }
+        to
+    }.onFailure { Log.w(TAG, "could not save ${from.name} into Music: ${it.message}") }.getOrNull()
+
     /** BitChord Audio: where a saved download is now — folder under BitChord and name. */
     fun placeOf(context: Context, uri: Uri): Pair<String, String>? = runCatching {
         if (uri.scheme == "file") {

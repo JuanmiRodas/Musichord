@@ -189,6 +189,7 @@ object Downloads {
             // made from a FLAC file of the library), listed in the log once a run.
             runCatching { logFlacDownloads() }
             runCatching { DownloadUpgrader.replaceFlacs(context.applicationContext) }
+            runCatching { publishHidden(context.applicationContext) }
             // BitChord Audio: Music/BitChord follows Biblioteca — each time the song links are
             // read anew, downloads of the library's songs go where the library has them now.
             com.music.bitchord.data.library.LibraryLinks.version.collect { v ->
@@ -1148,6 +1149,22 @@ object Downloads {
      */
     internal suspend fun replaceWith(context: Context, videoId: String, file: File, format: String): Boolean = withContext(Dispatchers.IO) {
         val old = _saved.value[videoId] ?: return@withContext false
+        // BitChord Audio: saved where every download goes — Music/BitChord/<Artist>/<Album>/,
+        // named as Biblioteca names it — checked before the old file goes. Only when that can't
+        // be done does it stay inside the app, as before.
+        _savedMetadata.value[videoId]?.let { m ->
+            val song = Song(videoId = videoId, title = m.title, artist = m.artist, thumbnailUrl = m.thumbnailUrl, durationText = m.durationText, albumName = m.albumName)
+            val place = DownloadLayout.place(song, file.extension.lowercase().ifBlank { "m4a" })
+            DownloadStore.publish(context, file, place.folder, place.name)
+        }?.let { published ->
+            file.delete()
+            record(
+                saved = { m -> m.mapValues { (_, v) -> if (v == old) published.toString() else v } },
+                meta = { m -> m.mapValues { (_, v) -> if (v.uri == old) v.copy(uri = published.toString(), downloadFormat = format) else v } },
+            )
+            runCatching { DownloadStore.delete(context, old.toUri()) }
+            return@withContext true
+        }
         val dir = File(context.filesDir, "downloads-library").apply { mkdirs() }
         val target = File(dir, file.name).let { t ->
             if (!t.exists()) t else File(dir, t.nameWithoutExtension + " (" + System.currentTimeMillis() + ")." + t.extension)
@@ -1165,6 +1182,36 @@ object Downloads {
         // Recorded: the old file can go now.
         runCatching { DownloadStore.delete(context, old.toUri()) }
         true
+    }
+
+    /**
+     * BitChord Audio: downloads the night's "better copy" kept inside the app
+     * (`downloads-library`, which no file explorer can open) saved into Music/BitChord like
+     * every other download. Each private file is deleted only once its copy is saved, checked
+     * (same length) and recorded; one that can't be stays where it is. FLAC files are left to
+     * [DownloadUpgrader.replaceFlacs], which makes them again from Biblioteca. Once a run.
+     */
+    private fun publishHidden(context: Context) {
+        val root = File(context.filesDir, "downloads-library").absolutePath
+        val hidden = _savedMetadata.value.values.filter { m ->
+            val u = m.uri.toUri()
+            u.scheme == "file" && u.path?.startsWith(root) == true && !m.uri.endsWith(".flac", ignoreCase = true)
+        }.distinctBy { it.uri }
+        if (hidden.isEmpty()) return
+        var moved = 0
+        var kept = 0
+        for (m in hidden) {
+            val from = File(m.uri.toUri().path ?: continue)
+            if (!from.isFile) { kept++; continue }
+            val song = Song(videoId = m.videoId, title = m.title, artist = m.artist, thumbnailUrl = m.thumbnailUrl, durationText = m.durationText, albumName = m.albumName)
+            val place = DownloadLayout.place(song, from.extension.lowercase().ifBlank { "m4a" })
+            val to = DownloadStore.publish(context, from, place.folder, place.name)
+            if (to == null) { kept++; continue }
+            relocate(m.uri, to.toString())
+            from.delete()
+            moved++
+        }
+        Log.d(TAG, "downloads inside the app: $moved saved into Music/BitChord, $kept left where they were (of ${hidden.size})")
     }
 
     /** BitChord Audio: the download saved as [old] is now [song]'s, with its name and length. */
