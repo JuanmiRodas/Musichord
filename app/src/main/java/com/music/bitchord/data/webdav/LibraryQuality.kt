@@ -64,6 +64,9 @@ object LibraryQuality {
         val sec = seconds(s)
         return runCatching { OwnFileMatcher.matches(s.title, s.artist, sec, s.albumName) }.getOrDefault(emptyList())
             .filter { WebDavConfig.isWebDavId(it.videoId) && isKeepable(it.videoId.substringBefore('?')) }
+            // BitChord Audio: never a FLAC (or other lossless file) onto the phone: Biblioteca keeps
+            // none, and the FLACs pCloud still has elsewhere are not the library's copies.
+            .filter { !losslessName(it.videoId) }
             .firstOrNull { f -> val fs = seconds(f); sec == null || fs == null || kotlin.math.abs(fs - sec) <= 2 }
     }
 
@@ -128,6 +131,7 @@ object LibraryQuality {
         val (current, _) = Downloads.savedEntry(s.videoId) ?: return false
         val id = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s) ?: return downloadAgain(ctx, s, current)
         val url = WebDavConfig.fileUrlOf(id) ?: return false
+        if (losslessName(id)) return false // No FLAC onto the phone.
         val user = AppSettings.webdavUsername.value
         val pass = AppSettings.webdavPassword.value
         val name = java.net.URLDecoder.decode(url.substringAfterLast('/').replace("+", "%2B"), "UTF-8")
@@ -197,6 +201,9 @@ object LibraryQuality {
         TrackLog.d(TAG, "download check: '${s.title}' is another recording (bit error ${"%.2f".format(apart)}) and the library has none: downloaded again")
         return com.music.bitchord.download.DownloadUpgrader.again(ctx, s)
     }
+
+    private fun losslessName(id: String): Boolean =
+        java.net.URLDecoder.decode(id.substringBefore('?').replace("+", "%2B"), "UTF-8").substringAfterLast('.').lowercase() in setOf("flac", "wav", "aiff", "aif", "alac")
 
     /** ~75 s and more of a 320 kbps file, with its cover. */
     private const val HEAD_BYTES = 6 shl 20
