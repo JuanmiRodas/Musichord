@@ -494,12 +494,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val ids = shown.mapTo(HashSet()) { it.videoId }
         val files = ids.mapNotNullTo(HashSet()) { saved[it] }
         val others = record.videoIds.filter { it in saved && it !in ids && saved[it] !in files }.distinctBy { saved[it] }
-        val (gone, unknown) = others.partition(LikedMusicCache::isUnliked)
+        val (gone, rest) = others.partition(LikedMusicCache::isUnliked)
+        // Liked under another copy (your file for a YouTube song, a song for its video) is no like missing.
+        val unknown = rest.filter { id ->
+            Downloads.recordedSong(id)?.let { runCatching { com.music.bitchord.data.AlbumAppearances.likedCopy(it) }.getOrNull() } == null
+        }
         com.music.bitchord.data.TrackLog.d(
             "BitChord",
             "liked music: ${shown.size} songs, ${ids.count { it !in saved }} without a download of their own id; " +
-                "downloaded for it and no longer in it: ${gone.size} un-liked here, ${unknown.size} others" +
-                unknown.take(40).joinToString(prefix = " (", postfix = ")").takeIf { unknown.isNotEmpty() }.orEmpty(),
+                "downloaded for it and no longer in it: ${gone.size} un-liked here, ${rest.size - unknown.size} liked as another copy, ${unknown.size} others" +
+                unknown.take(40).joinToString(transform = { id -> Downloads.recordedSong(id)?.let { "'${it.title}' · ${it.artist} $id" } ?: id }, prefix = " (", postfix = ")").takeIf { unknown.isNotEmpty() }.orEmpty(),
         )
     }
 

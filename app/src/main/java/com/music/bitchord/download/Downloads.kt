@@ -683,6 +683,11 @@ object Downloads {
     private fun isLocalArtwork(url: String): Boolean =
         url.startsWith("file:") || url.startsWith("content:")
 
+    /** BitChord Audio: the song [videoId] was downloaded as, or null when nothing is on record. */
+    fun recordedSong(videoId: String): Song? = _savedMetadata.value[videoId]?.let {
+        Song(videoId = videoId, title = it.title, artist = it.artist, thumbnailUrl = it.thumbnailUrl, durationText = it.durationText, albumName = it.albumName)
+    }
+
     /** Drop a release from the record without touching the files under it. */
     fun forgetCollection(id: String) {
         if (id !in _collections.value) return
