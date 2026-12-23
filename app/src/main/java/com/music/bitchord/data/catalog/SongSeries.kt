@@ -50,6 +50,10 @@ object SongSeries {
 
     suspend fun of(song: Song): Tag? = withContext(Dispatchers.IO) {
         if (!CatalogStore.isV3) return@withContext null
+        // Put on a page here, by hand: that one, whatever the catalog says until it has it too.
+        SeriesEdits.placeOf(song.videoId)?.let { (series, place) ->
+            return@withContext tag(series, place.section, place.show, place.slot, place.entry.optJSONObject("song")?.optString("rec"))
+        }
         cache[song.videoId]?.let { return@withContext it.copy(title = SeriesCatalog.entryOf(it.page)?.title ?: it.title) }
         val url = WebDavConfig.fileUrlOf(song.videoId)
         val tag = if (url != null) {

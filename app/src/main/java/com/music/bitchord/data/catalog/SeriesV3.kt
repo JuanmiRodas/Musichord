@@ -90,6 +90,8 @@ object SeriesV3 {
         val related: List<Pair<String, String>>,
         /** What its [shows] are gathered in, in order; empty on most pages. */
         val sagas: List<Saga> = emptyList(),
+        /** Its name as the catalog has it, native one included. */
+        val canonical: String = title,
     ) {
         val browseId: String get() = "${SeriesCatalog.PREFIX}$kind/$id"
         fun showTitle(id: String?): String? = shows.firstOrNull { it.id == id }?.title
@@ -135,6 +137,8 @@ object SeriesV3 {
             val grouped: Boolean = false,
             /** The first episode it was the opening or ending of. */
             val episode: Int? = null,
+            /** Where an opening or ending is in the catalog, to change it ([SeriesEdits]). */
+            val place: SeriesEdits.Place? = null,
         ) : Item()
 
         data class Album(
@@ -172,6 +176,8 @@ object SeriesV3 {
     /** `page.json` of [kind]/[id] ("anime"/"pokemon"), or null when the series has no v3 page yet. */
     suspend fun page(kind: String, id: String): Page? {
         val path = "$kind/$id/page.json"
+        // Made in the app: what is known of it here, until the Mac publishes it.
+        SeriesEdits.createdPage("$kind/$id")?.takeIf { !CatalogStore.knows(path) }?.let { return parsePage(kind, id, it) }
         // A page the Mac has just added isn't in the manifest kept here yet: it is read again first.
         if (CatalogStore.isV3 && CatalogStore.paths("$kind/$id/").isEmpty() && !CatalogStore.knows(path)) return null
         val o = CatalogStore.json(path) ?: return null
@@ -245,14 +251,21 @@ object SeriesV3 {
             val t = s.optJSONObject("title")
             val name = t?.optString(lang)?.takeIf { it.isNotBlank() } ?: t?.optString("en")?.takeIf { it.isNotBlank() }
                 ?: sid.replaceFirstChar { it.uppercase() }
-            Section(sid, name, s.optInt("count", 0), files.map { "$kind/$id/$it" })
+            Section(sid, name, (s.optInt("count", 0) + if (sid in THEMES) SeriesEdits.delta("$kind/$id", sid) else 0).coerceAtLeast(0), files.map { "$kind/$id/$it" })
+        }.toMutableList()
+        // The first opening or ending of the page, put in the app: its tab, with no file yet.
+        for ((i, sid) in THEMES.withIndex()) {
+            if (sections.any { it.id == sid } || !SeriesEdits.touches("$kind/$id", sid)) continue
+            val name = if (lang == "ja") listOf("オープニング", "エンディング")[i] else listOf("Openings", "Endings")[i]
+            val at = if (i == 0) 0 else sections.indexOfFirst { it.id == THEMES[0] } + 1
+            sections.add(at, Section(sid, name, SeriesEdits.delta("$kind/$id", sid).coerceAtLeast(0), emptyList()))
         }
         val related = ArrayList<Pair<String, String>>()
         o.optJSONObject("related")?.let { r ->
             r.optJSONArray("games").strings().forEach { related += "games" to it }
             r.optJSONArray("anime").strings().forEach { related += "anime" to it }
         }
-        return Page(kind, id, title, other, years, art, heroVideos, shows, withThemes(id, shows.size, sections, sagas.isNotEmpty()), related, sagas)
+        return Page(kind, id, title, other, years, art, heroVideos, shows, withThemes(id, shows.size, sections, sagas.isNotEmpty()), related, sagas, names?.optString("canonical")?.takeIf { it.isNotBlank() } ?: title)
     }
 
     /** "Pokémon (ポケットモンスター)" → "Pokémon": the Latin name, the native one goes under it. */
@@ -315,7 +328,21 @@ object SeriesV3 {
         )
     }
 
+    /** The sections whose songs can be changed in the app. */
+    private val THEMES = listOf(SeriesEdits.OPENINGS, SeriesEdits.ENDINGS)
+
+    /** The page's openings and endings, each section's in its own order, to be changed: its section id and its songs. */
+    suspend fun themes(page: Page): List<Pair<String, List<Item.Track>>> {
+        val library = LibraryJoin(page.kind, page.id)
+        val ids = if (page.sagas.isEmpty()) THEMES else THEMES.take(1)
+        val known = page.sections.flatMap { listOfNotNull(it, it.endings) }
+        return ids.map { id ->
+            id to known.firstOrNull { it.id == id }?.let { read(page, it, library) }.orEmpty().filterIsInstance<Item.Track>()
+        }
+    }
+
     private suspend fun read(page: Page, section: Section, library: LibraryJoin): List<Item>? {
+        if (section.id in THEMES) return readThemes(page, section, library)
         val out = ArrayList<Item>()
         var read = 0
         var lastShow: String? = null
@@ -341,6 +368,31 @@ object SeriesV3 {
         return out
     }
 
+    /** The openings or endings of [page], with what was changed in the app ([SeriesEdits]). */
+    private suspend fun readThemes(page: Page, section: Section, library: LibraryJoin): List<Item>? {
+        val files = section.files.mapNotNull { file ->
+            CatalogStore.json(file).also { if (it == null) TrackLog.w(TAG, "series page ${page.id}: $file couldn't be read, so it isn't in ${section.id}") }
+        }
+        if (files.isEmpty() && section.files.isNotEmpty()) return null
+        val base = files.flatMap { o ->
+            val show = o.optString("show").takeIf { it.isNotBlank() }
+            o.optJSONArray("entries").objects().map { SeriesEdits.placed(it, show) }
+        }
+        val entries = SeriesEdits.entries("${page.kind}/${page.id}", section.id, base, page.shows.map { it.id })
+        val out = ArrayList<Item>()
+        runCatching {
+            var lastShow = parse(page, JSONObject().put("entries", JSONArray(entries)), out, library, null, section.id)
+            // Songs listed any other way than by their place: as they are.
+            for (o in files) {
+                val rest = listOf("groups", "items", "tracks").filter { o.has(it) }
+                if (rest.isNotEmpty()) lastShow = parse(page, JSONObject(o, rest.toTypedArray()), out, library, lastShow)
+            }
+        }.onFailure { TrackLog.w(TAG, "series page ${page.id}: ${section.id} unreadable (${it.message})") }
+        val playable = out.count { it is Item.Track && it.song != null }
+        TrackLog.d(TAG, "series page ${page.id}: ${section.id} — ${files.size} of ${section.files.size} files, ${entries.size} songs ($playable to play, ${library.byTag} joined by BITCHORD_ID, ${library.byPath} by path, ${library.byAddress} by address)")
+        return out
+    }
+
     private fun Item.withLang(l: String): Item = when (this) {
         is Item.Heading -> copy(lang = l)
         is Item.Track -> copy(lang = l)
@@ -349,7 +401,7 @@ object SeriesV3 {
     }
 
     /** Returns the last show it listed, so the next part doesn't repeat its heading. */
-    private fun parse(page: Page, o: JSONObject, out: MutableList<Item>, library: LibraryJoin, lastShow: String?): String? {
+    private fun parse(page: Page, o: JSONObject, out: MutableList<Item>, library: LibraryJoin, lastShow: String?, section: String? = null): String? {
         var shown = lastShow
         o.optJSONArray("entries").objects().forEach { e ->
             val show = e.optString("show").takeIf { it.isNotBlank() } ?: o.optString("show").takeIf { it.isNotBlank() }
@@ -366,7 +418,7 @@ object SeriesV3 {
                 n.optString("en").takeIf { it.isNotBlank() } ?: n.optString("canonical")
             }
             out += track(songJson, main?.second, slot, show, listOfNotNull(movie, e.optString("theme").takeIf { it.isNotBlank() }), versions.size)
-                .copy(episode = ThemeOrder.firstEpisode(e.optString("episodes")))
+                .copy(episode = ThemeOrder.firstEpisode(e.optString("episodes")), place = section?.let { SeriesEdits.Place(it, e) })
         }
         o.optJSONArray("groups").objects().forEach { g ->
             val heading = g.optJSONObject("release")?.optString("title")?.takeIf { it.isNotBlank() }
@@ -597,6 +649,9 @@ object SeriesV3 {
     /** The songs of the pages asked for last, and when they were read ([songsOf]). */
     private val songsRead = ConcurrentHashMap<String, Pair<Long, List<Song>>>()
 
+    /** The songs of the page [browseId] are read again the next time: its lists have changed. */
+    fun forget(browseId: String) { songsRead.remove(browseId) }
+
     /**
      * BitChord Audio: every song the page [browseId] lists that can play, once each: those of its
      * tabs first, then with those of its albums too, which are files of their own.
@@ -752,7 +807,7 @@ object SeriesV3 {
             }
             byKey[pathKey(path)]?.let { byPath++; return it }
             likedByKey[pathKey(path)]?.let { byPath++; return it }
-            val url = SeriesCatalog.libraryFileUrl(path) ?: return null
+            val url = SeriesCatalog.songUrl(path) ?: return null
             byAddress++
             return byId[WebDavConfig.idFor(url)] ?: WebDavConfig.songFor(url, null)
         }

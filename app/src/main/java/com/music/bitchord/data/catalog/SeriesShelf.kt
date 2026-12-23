@@ -88,11 +88,12 @@ object SeriesShelf {
 
     private fun rows(): List<Row> = listOf("anime", "games").flatMap { kind ->
         val items = CatalogStore.localJson("$kind-index.json")?.optJSONArray("items") ?: return@flatMap emptyList()
-        (0 until items.length()).mapNotNull { i ->
-            val o = items.optJSONObject(i) ?: return@mapNotNull null
+        // Those made in the app, not in the catalog yet, have a page too.
+        val made = SeriesEdits.created(kind)
+        ((0 until items.length()).mapNotNull { items.optJSONObject(it) } + made).mapNotNull { o ->
             val id = text(o, "id") ?: return@mapNotNull null
             // Listed but with no page yet: nothing to open.
-            if (!CatalogStore.has("$kind/$id/page.json")) return@mapNotNull null
+            if (o !in made && !CatalogStore.has("$kind/$id/page.json")) return@mapNotNull null
             val names = o.optJSONObject("names")
             val title = SeriesDisplay.titleOf(id) ?: names?.let { text(it, "en") ?: text(it, "canonical") } ?: id
             val counts = o.optJSONObject("counts")

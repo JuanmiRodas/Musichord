@@ -6434,6 +6434,10 @@ private fun BitChordApp(
                 dismissPlayer()
                 viewModel.openSeriesAt(tag)
             }
+            com.music.bitchord.ui.components.SeriesEditor.open = { id, title ->
+                dismissPlayer()
+                viewModel.openDetail(id, title, "", null, BrowseType.ARTIST)
+            }
         }
         com.music.bitchord.ui.components.AiKeysHost()
         com.music.bitchord.ui.components.CleanNowHost()
@@ -6889,6 +6893,8 @@ private fun androidx.compose.foundation.layout.BoxScope.SplitBody(content: @Comp
 /** BitChord Audio: the dialogs our own features raise from anywhere in the app. */
 @Composable
 private fun BitChordAudioDialogs(viewModel: MainViewModel, controller: MediaController?) {
+    // BitChord Audio: the openings and endings of a series changed by hand.
+    com.music.bitchord.ui.components.SeriesEditorHost(controller)
     // BitChord Audio: the mix generator (from LastWave).
     val mixOpen by com.music.bitchord.ui.components.MixGeneratorUi.open.collectAsStateWithLifecycle()
     if (mixOpen) {

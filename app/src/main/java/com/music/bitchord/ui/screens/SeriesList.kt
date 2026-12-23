@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material3.AssistChip
@@ -60,6 +61,7 @@ import com.music.bitchord.ui.MainViewModel.SeriesView
 import com.music.bitchord.ui.components.CoverPicker
 import com.music.bitchord.ui.components.MessageState
 import com.music.bitchord.ui.components.PAGE_GUTTER
+import com.music.bitchord.ui.components.SeriesEditor
 import com.music.bitchord.ui.components.SongRow
 import com.music.bitchord.ui.components.rememberReleaseCover
 import com.music.bitchord.ui.theme.ArtworkPalette
@@ -140,6 +142,7 @@ internal fun LazyListScope.seriesItems(
     // BitChord Audio: a page with no tab to show (its series has no songs yet): said so, instead of loading for ever.
     if (page.sections.isEmpty()) {
         item(key = "series-empty") { MessageState(stringResource(R.string.series_page_empty)) }
+        if (!searching) item(key = "series-edit") { EditThemes(page) }
         return
     }
     val rows: List<SRow> = if (searching) searchRows(view, query) else {
@@ -153,6 +156,7 @@ internal fun LazyListScope.seriesItems(
         }
         val all = (state as? UiState.Success)?.data.orEmpty()
         chips(body, all, palette)
+        if (editable(view)) item(key = "series-edit") { EditThemes(page) }
         if (view.tab == DISCOGRAPHY) discographyRows(view, all) else tabRows(view, all)
     }
     if (searching && rows.isEmpty()) {
@@ -204,13 +208,14 @@ internal fun LazyListScope.seriesItems(
                 val song = t.song?.let { inherited(page, t, it) }
                 if (song == null) {
                     // Neither in the library nor in YouTube Music: listed, dimmed, so the list is whole.
-                    InfoRow(if (row.number == null) t.cover else null, title, subtitle, palette, Modifier.graphicsLayer { alpha = 0.42f }, onClick = null)
+                    // An opening or ending: tapped, to say which song it is.
+                    InfoRow(if (row.number == null) t.cover else null, title, subtitle, palette, Modifier.graphicsLayer { alpha = 0.42f }, onClick = t.place?.let { { SeriesEditor.replace(page, t) } })
                 } else {
                     val current = isCurrentRow(song)
                     SongRow(
                         song = song.copy(title = title, artist = subtitle),
                         onClick = { onSongClick(queue, queue.indexOf(song).coerceAtLeast(0)) },
-                        onLongPress = { onSongLongPress(song) },
+                        onLongPress = { SeriesEditor.hold(page, t); onSongLongPress(song) },
                         onSwipeToQueue = { onSongSwipe(song) },
                         rowBackground = Color.Transparent,
                         trackNumber = row.number,
@@ -239,7 +244,21 @@ internal fun seriesFocusOffset(view: SeriesView): Int {
         ?: f.slot?.let { slot -> rows.indexOfFirst { it is SRow.Song && it.track.slot == slot && (f.show == null || it.track.show == f.show) } }
         ?: -1
     if (at < 0) return -1
-    return at + if (hasChips(view, all)) 1 else 0
+    return at + (if (hasChips(view, all)) 1 else 0) + (if (editable(view)) 1 else 0)
+}
+
+/** Whether the tab shown is one whose songs can be changed in the app. */
+private fun editable(view: SeriesView): Boolean = view.tab in UNGROUPED
+
+/** Opens the editor of the page's openings and endings. */
+@Composable
+private fun EditThemes(page: SeriesV3.Page) {
+    AssistChip(
+        onClick = { SeriesEditor.edit(page) },
+        label = { Text(stringResource(R.string.series_edit_themes)) },
+        leadingIcon = { Icon(Icons.Rounded.Edit, null, Modifier.size(18.dp)) },
+        modifier = Modifier.padding(horizontal = GUTTER, vertical = 4.dp),
+    )
 }
 
 // ── The header: names, related pages, tabs, chips ────────────────────────

@@ -479,18 +479,7 @@ private suspend fun searchEverywhere(
     /** Rows from the extra (Japanese) queries: only the ones that are this song by name or sound. */
     fun relevant(list: List<Song>): List<Song> =
         (targets.flatMap { TrackMatcher.ranked(list, it) } + list.filter(::soundsRight)).distinctBy { it.videoId }
-    val pcloud = async {
-        val words = norm(q).split(' ').filter { it.isNotBlank() }
-        val sound = com.music.bitchord.data.sources.JapaneseReading.romaji(q)
-            ?.let(com.music.bitchord.data.sources.JapaneseReading::soundKey)?.takeIf { it.length >= 4 }
-        val extraWords = extra.map { e -> norm(e).split(' ').filter { it.isNotBlank() } }.filter { it.isNotEmpty() }
-        com.music.bitchord.data.webdav.WebDavRepository.library().filter { f ->
-            val hay = norm("${f.title} ${f.artist} ${f.albumName.orEmpty()} ${fileLabel(f)}")
-            words.all { it in hay } ||
-                extraWords.any { ew -> ew.all { it in hay } } ||
-                (sound != null && com.music.bitchord.data.sources.OwnFileMatcher.soundKeys(f.title).any { it == "~$sound" })
-        }.take(40).let(::ranked).take(12).map { "pCloud" to it }
-    }
+    val pcloud = async { ownFilesNamed(q, extra).take(40).let(::ranked).take(12).map { "pCloud" to it } }
     val others = com.music.bitchord.data.sources.SourceRegistry.configs.value
         .mapNotNull { com.music.bitchord.data.sources.SourceRegistry.instance(it.id) }
         .filter { it.kind != com.music.bitchord.data.sources.SourceKind.MY_LIBRARY && it.kind != com.music.bitchord.data.sources.SourceKind.YOUTUBE }
@@ -526,6 +515,21 @@ private suspend fun searchEverywhere(
     val wantsKaraoke = TrackMatcher.isKaraokeLike(q)
     (pcloud.await() + others.flatMap { it.await() } + youtube.await())
         .filter { (_, s) -> wantsKaraoke || !TrackMatcher.isKaraokeLike(s.title, s.albumName) }
+}
+
+/** Your files with every word of [q] in their title, artist, album or file name (or of one of [extra]), or that sound like it. */
+internal fun ownFilesNamed(q: String, extra: List<String> = emptyList()): List<Song> {
+    val words = norm(q).split(' ').filter { it.isNotBlank() }
+    if (words.isEmpty()) return emptyList()
+    val sound = com.music.bitchord.data.sources.JapaneseReading.romaji(q)
+        ?.let(com.music.bitchord.data.sources.JapaneseReading::soundKey)?.takeIf { it.length >= 4 }
+    val extraWords = extra.map { e -> norm(e).split(' ').filter { it.isNotBlank() } }.filter { it.isNotEmpty() }
+    return com.music.bitchord.data.webdav.WebDavRepository.library().filter { f ->
+        val hay = norm("${f.title} ${f.artist} ${f.albumName.orEmpty()} ${fileLabel(f)}")
+        words.all { it in hay } ||
+            extraWords.any { ew -> ew.all { it in hay } } ||
+            (sound != null && com.music.bitchord.data.sources.OwnFileMatcher.soundKeys(f.title).any { it == "~$sound" })
+    }
 }
 
 private fun norm(s: String): String =

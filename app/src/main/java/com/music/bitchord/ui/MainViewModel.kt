@@ -4665,6 +4665,42 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** BitChord Audio: the catalog v3 pages open, by browse id. */
     val seriesViews: kotlinx.coroutines.flow.StateFlow<Map<String, SeriesView>> = _seriesViews
 
+    init {
+        // BitChord Audio: openings or endings changed in the app: the page open shows them at once.
+        viewModelScope.launch {
+            com.music.bitchord.data.catalog.SeriesEdits.changed.collect { series ->
+                val browseId = com.music.bitchord.data.catalog.SeriesCatalog.PREFIX + series
+                com.music.bitchord.data.catalog.SeriesV3.forget(browseId)
+                if (browseId in _seriesViews.value) readThemesAgain(browseId)
+            }
+        }
+    }
+
+    /** BitChord Audio: the page [browseId] and its openings and endings read again, the rest left as it is. */
+    private suspend fun readThemesAgain(browseId: String) {
+        val old = _seriesViews.value[browseId] ?: return
+        val (page, read) = withContext(Dispatchers.IO) {
+            runCatching {
+                val page = com.music.bitchord.data.catalog.SeriesV3.page(old.page.kind, old.page.id) ?: return@runCatching null
+                val themes = page.sections.filter { it.id == "openings" || it.id == "endings" }
+                    // Those shown already; the others are read when their tab is chosen.
+                    .filter { old.content[it.id] != null || old.tab.isEmpty() }
+                page to themes.associate { it.id to com.music.bitchord.data.catalog.SeriesV3.section(page, it) }
+            }.getOrNull()
+        } ?: return
+        updateSeriesView(browseId) { v ->
+            val ids = page.sections.map { it.id }
+            v.copy(
+                page = page,
+                tab = v.tab.takeIf { it in ids } ?: ids.firstOrNull().orEmpty(),
+                show = v.show?.takeIf { chosen -> page.shows.any { it.id == chosen || it.saga == chosen } },
+                content = v.content + read.mapNotNull { (id, items) -> items?.let { id to UiState.Success(it) } },
+            )
+        }
+        val now = _seriesViews.value[browseId] ?: return
+        if (now.tab.isNotEmpty() && now.content[now.tab] == null) loadSeriesSection(browseId, now.tab)
+    }
+
     private fun updateSeriesView(browseId: String, f: (SeriesView) -> SeriesView) {
         val view = _seriesViews.value[browseId] ?: return
         _seriesViews.value = _seriesViews.value + (browseId to f(view))

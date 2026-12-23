@@ -62,6 +62,7 @@ object SeriesCatalog {
         SeriesDisplay.init(context)
         runCatching { entries = readLocalIndexes() }
         CatalogStore.init(context)
+        SeriesEdits.init(context)
     }
 
     fun isPage(browseId: String): Boolean = browseId.startsWith(PREFIX)
@@ -112,6 +113,26 @@ object SeriesCatalog {
             p.startsWith("PCLOUD:") || clean.startsWith("OnlineOnly/") -> root.substringBeforeLast(".bitchord-library/catalog/").trimEnd('/').substringBeforeLast('/') + "/" + encodePath(clean)
             else -> libraryFileUrl(clean)
         }
+    }
+
+    /** BitChord Audio: the address of a song's file, [path] being as the catalog has it, or "PCLOUD:…" out of the library. */
+    fun songUrl(path: String): String? = if (path.startsWith("PCLOUD:")) anyUrl(path) else libraryFileUrl(path)
+
+    /**
+     * BitChord Audio: [url] (a file or a picture of pCloud) as the catalog names it, the way back of
+     * [anyUrl]: "Pokémon/…m4a" in the library, "covers/…" in its `.bitchord-library`, "PCLOUD:…" anywhere
+     * else on the drive. Null when it isn't pCloud's.
+     */
+    fun pathOfUrl(url: String): String? {
+        fun decoded(u: String) = runCatching { android.net.Uri.decode(java.net.URI(u.replace(" ", "%20")).rawPath) }.getOrNull()
+            ?.let { Normalizer.normalize(it, Normalizer.Form.NFC).trimStart('/') }
+        val library = libraryUrl() ?: return null
+        val host = WebDavConfig.hostOf(url) ?: return null
+        if (host != WebDavConfig.hostOf(library) && host !in com.music.bitchord.data.webdav.PcloudPreset.hosts) return null
+        val path = decoded(url) ?: return null
+        val root = decoded(library) ?: return null
+        val inLibrary = if (path.startsWith(root, ignoreCase = true)) path.substring(root.length) else return "PCLOUD:$path"
+        return inLibrary.removePrefix(".bitchord-library/catalog/").removePrefix(".bitchord-library/")
     }
 
     fun encodePath(p: String): String = p.split('/').joinToString("/") { seg ->
@@ -177,7 +198,10 @@ object SeriesCatalog {
             // BitChord Audio: the catalog v3 — its manifest, and the copies here that changed.
             runCatching { CatalogStore.sync() }.onFailure { TrackLog.w(TAG, "series catalog v3: sync failed: ${it.javaClass.simpleName} ${it.message}") }
             warmUp()
-            if (CatalogStore.isV3) return@withLock
+            if (CatalogStore.isV3) {
+                SeriesEdits.refresh()
+                return@withLock
+            }
             var got = 0
             for (name in KINDS.map { "$it-index.json" } + "manifest.json") {
                 val text = read(root + name) ?: continue
@@ -210,9 +234,10 @@ object SeriesCatalog {
 
     /** BitChord Audio: a series or game of the catalog v3, as its index lists it (with the page's seasons, when kept here). */
     private fun v3Entry(kind: String, id: String): Entry? {
-        val index = CatalogStore.localJson("$kind-index.json") ?: return null
-        val items = index.optJSONArray("items") ?: return null
-        val item = (0 until items.length()).mapNotNull { items.optJSONObject(it) }.firstOrNull { it.optString("id") == id } ?: return null
+        val items = CatalogStore.localJson("$kind-index.json")?.optJSONArray("items")
+        val item = (0 until (items?.length() ?: 0)).mapNotNull { items?.optJSONObject(it) }.firstOrNull { it.optString("id") == id }
+            // Made in the app, and not in the catalog yet.
+            ?: SeriesEdits.created(kind).firstOrNull { it.optString("id") == id } ?: return null
         val n = item.optJSONObject("names")
         val title = SeriesDisplay.titleOf(id) ?: n?.optString("en")?.takeIf { it.isNotBlank() } ?: n?.optString("canonical")?.takeIf { it.isNotBlank() } ?: id
         val years = item.optJSONArray("years")?.let { a -> listOf(a.optInt(0, 0), a.optInt(1, 0)).filter { it > 0 }.distinct().joinToString("–") }

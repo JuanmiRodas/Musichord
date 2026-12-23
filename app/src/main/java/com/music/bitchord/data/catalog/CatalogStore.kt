@@ -117,6 +117,12 @@ object CatalogStore {
         }
     }
 
+    /** BitChord Audio: the Mac has published something new: whatever is used next is checked with pCloud again. */
+    fun expect() {
+        folderListedAt.clear()
+        checkedAt = 0L
+    }
+
     /**
      * Whether the catalog has [path]: the manifest says so, or — when it doesn't — after
      * reading the manifest again (a page the Mac has just added).

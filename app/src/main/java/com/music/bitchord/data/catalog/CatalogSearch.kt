@@ -90,9 +90,10 @@ object CatalogSearch {
         }
         for ((file, kind) in listOf("anime-index.json" to "anime", "games-index.json" to "games")) {
             val index = (if (local) CatalogStore.localJson(file) else CatalogStore.json(file)) ?: continue
-            val items = index.optJSONArray("items") ?: continue
-            for (i in 0 until items.length()) {
-                val item = items.optJSONObject(i) ?: continue
+            val listed = index.optJSONArray("items") ?: continue
+            // With the pages made in the app that the catalog hasn't got yet.
+            val items = (0 until listed.length()).mapNotNull { listed.optJSONObject(it) } + SeriesEdits.created(kind)
+            for (item in items) {
                 val keys = (namesOf(item.optJSONObject("names")) + SeriesDisplay.namesOf(item.optString("id"))).map(::key)
                 val looseKeys = keys.mapNotNull(::loose)
                 val rank = when {
