@@ -2,11 +2,9 @@ package com.music.bitchord
 
 import com.music.bitchord.data.dna.PackedMap
 import com.music.bitchord.data.names.DisplayNames
-import com.music.bitchord.data.sources.VgmdbNet
 import org.json.JSONObject
 import org.junit.After
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -16,7 +14,6 @@ class PerformanceAndPlaybackFixTest {
 
     @After
     fun tearDown() {
-        VgmdbNet.resetCircuitBreaker()
         DisplayNames.latin = null
     }
 
@@ -59,44 +56,6 @@ class PerformanceAndPlaybackFixTest {
         assertEquals(2000L, map.freshUntil("k2"))
         assertNull(map["missing"])
         assertEquals(setOf("k1" to "alp", "k2" to "bra"), map.slimEntries().toSet())
-    }
-
-    @Test
-    fun `VgmdbNet circuit breaker rests half an hour after three 429s and a week after three 403s`() {
-        var now = 1_000_000L
-        VgmdbNet.resetCircuitBreaker()
-        VgmdbNet.clock = { now }
-
-        assertFalse(VgmdbNet.isBlocked())
-        VgmdbNet.recordBlock(403)
-        assertFalse(VgmdbNet.isBlocked())
-        VgmdbNet.recordBlock(403)
-        assertFalse(VgmdbNet.isBlocked())
-
-        // Refused three times running: left alone for a week.
-        VgmdbNet.recordBlock(403)
-        assertTrue(VgmdbNet.isBlocked())
-        now += 6 * 24 * 60 * 60_000L
-        assertTrue(VgmdbNet.isBlocked())
-        now += 25 * 60 * 60_000L
-        assertFalse(VgmdbNet.isBlocked())
-
-        // Too many requests: half an hour.
-        VgmdbNet.resetCircuitBreaker()
-        VgmdbNet.clock = { now }
-        repeat(3) { VgmdbNet.recordBlock(429) }
-        now += 29 * 60_000L
-        assertTrue(VgmdbNet.isBlocked())
-        now += 2 * 60_000L
-        assertFalse(VgmdbNet.isBlocked())
-        VgmdbNet.recordSuccess()
-
-        // A successful response resets the consecutive counter.
-        VgmdbNet.recordBlock(429)
-        VgmdbNet.recordBlock(429)
-        VgmdbNet.recordSuccess()
-        VgmdbNet.recordBlock(403)
-        assertFalse(VgmdbNet.isBlocked())
     }
 
     @Test

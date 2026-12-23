@@ -73,7 +73,6 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         com.music.bitchord.data.model.PlayingRow.isSame = com.music.bitchord.data.AlbumAppearances::isPlaying
         com.music.bitchord.playback.tv.TvLink.init(this)
         com.music.bitchord.data.MemoryWatch.start(this)
-        com.music.bitchord.data.sources.VgmdbNet.init(this)
         com.music.bitchord.data.MotionWatch.start(this)
         com.music.bitchord.data.CrashLog.context = {
             val cast = com.music.bitchord.playback.cast.CastController.state.value

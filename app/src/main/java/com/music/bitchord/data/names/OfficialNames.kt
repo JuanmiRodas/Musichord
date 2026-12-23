@@ -30,7 +30,8 @@ import java.util.concurrent.ConcurrentHashMap
  *  - [Source.MANUAL] — yours, from the song menu; never replaced;
  *  - [Source.MUSICBRAINZ] — an artist's Latin alias (or sort name), and the
  *    title of a track or album on a Latin-script release of the same record;
- *  - [Source.VGMDB] — the English or romaji names of anime/game releases;
+ *  - [Source.VGMDB] — the English or romaji names of anime/game releases (no longer
+ *    asked: it refuses apps; what it once gave is kept);
  *  - [Source.WIKIDATA] — the English label of the artist;
  *  - [Source.AUTO] — a romanization of the original, shown marked "≈" until
  *    an official one turns up (it is looked for again after [RECHECK_MS]).
@@ -281,7 +282,7 @@ object OfficialNames {
         }
         // The title.
         if (DisplayNames.needsLatin(song.title) && due(Kind.TITLE, song.title, artist)) {
-            val found = NameSources.title(song.title, artist, artistLatin, song.albumName)
+            val found = NameSources.title(song.title, artist, artistLatin)
             if (found != null) put(Kind.TITLE, song.title, artist, found.first, found.second) else markChecked(Kind.TITLE, song.title, artist)
         }
         // The album.

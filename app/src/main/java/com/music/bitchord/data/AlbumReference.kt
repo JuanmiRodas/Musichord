@@ -25,7 +25,7 @@ import java.util.concurrent.TimeUnit
 
 /**
  * BitChord Audio: an album's whole track list from the reference catalogues — Apple Music
- * (iTunes, Japan's store first), MusicBrainz, VGMdb (anime, games, old Japanese releases) and
+ * (iTunes, Japan's store first), MusicBrainz and
  * Discogs (with your token) — for an album of yours YouTube Music doesn't have. Your songs
  * are put in their place on it, discs included, and the ones you are missing show greyed in
  * theirs: a tap looks for one to play.
@@ -555,12 +555,11 @@ object AlbumReference {
         // Else every other catalogue asked (at once), and the list that fits your songs best taken.
         // Each catalogue on its own, given 25 s: one that hangs (a store holding back with
         // "try later", a slow sign-in) can't keep the others' lists from being used.
-        val all = listOf("Apple Music", "VGMdb", "MusicBrainz", "Discogs", "Spotify").map { name ->
+        val all = listOf("Apple Music", "MusicBrainz", "Discogs", "Spotify").map { name ->
             name to syncScope.async {
                 runCatching {
                     when (name) {
                         "Apple Music" -> itunes(album, artist)
-                        "VGMdb" -> vgmdb(album)
                         "MusicBrainz" -> musicBrainz(album, artist)
                         "Discogs" -> discogs(album, artist)
                         else -> spotify(album, artist)
@@ -804,39 +803,6 @@ object AlbumReference {
             }
             // Found under this wording: no need for the looser ones in this store.
             if (any) break
-        }
-        return out
-    }
-
-    /** VGMdb (through vgmdb.info), the reference for anime, game and older Japanese releases. */
-    private fun vgmdb(album: String): List<Reference> {
-        val body = get("https://vgmdb.info/search/albums/${enc(album)}?format=json") ?: return emptyList()
-        val albums = runCatching { JSONObject(body).optJSONObject("results")?.optJSONArray("albums") }.getOrNull() ?: return emptyList()
-        val out = ArrayList<Reference>()
-        for (i in 0 until minOf(albums.length(), 5)) {
-            val a = albums.optJSONObject(i) ?: continue
-            val titles = a.optJSONObject("titles")
-            val names = listOfNotNull(titles?.optString("en"), titles?.optString("ja"), titles?.optString("ja-latn")).filter { it.isNotBlank() }
-            if (names.none { nearTitle(album, it) }) continue
-            val link = a.optString("link").takeIf { it.isNotBlank() } ?: continue
-            val page = get("https://vgmdb.info/$link?format=json") ?: continue
-            val pageJson = runCatching { JSONObject(page) }.getOrNull() ?: continue
-            val discs = pageJson.optJSONArray("discs") ?: continue
-            val tracks = ArrayList<Track>()
-            for (d in 0 until discs.length()) {
-                val disc = discs.optJSONObject(d) ?: continue
-                val list = disc.optJSONArray("tracks") ?: continue
-                for (t in 0 until list.length()) {
-                    val tr = list.optJSONObject(t) ?: continue
-                    val n = tr.optJSONObject("names")
-                    val title = n?.let { listOf("English", "Romaji", "Japanese").firstNotNullOfOrNull { k -> it.optString(k).takeIf { v -> v.isNotBlank() } } ?: it.keys().asSequence().firstOrNull()?.let { k -> it.optString(k) } }
-                        ?: continue
-                    val len = tr.optString("track_length").split(':').mapNotNull { it.trim().toIntOrNull() }.takeIf { it.size == 2 }?.let { it[0] * 60 + it[1] }
-                    tracks += Track(d + 1, t + 1, title, len)
-                }
-            }
-            val art = listOf("picture_full", "picture_small").firstNotNullOfOrNull { k -> pageJson.optString(k).takeIf { it.startsWith("http") && "nocover" !in it } }
-            if (tracks.isNotEmpty()) out += Reference("VGMdb", tracks, art)
         }
         return out
     }

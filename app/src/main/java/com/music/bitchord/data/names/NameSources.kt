@@ -33,10 +33,6 @@ object NameSources {
     internal fun lucene(s: String) = s.replace(Regex("""([+\-!(){}\[\]^"~*?:\\/]|&&|\|\|)"""), "\\\\$1")
 
     internal suspend fun getJson(url: String, musicBrainz: Boolean = false): JSONObject? = withContext(Dispatchers.IO) {
-        // BitChord Audio: vgmdb.info is gone; the same answers read from vgmdb.net.
-        if (url.contains("://vgmdb.info/")) {
-            return@withContext com.music.bitchord.data.sources.VgmdbNet.text(url)?.let { runCatching { JSONObject(it) }.getOrNull() }
-        }
         if (musicBrainz) {
             mbGate.withLock {
                 val wait = 1_100 - (System.currentTimeMillis() - mbLast)
@@ -65,7 +61,6 @@ object NameSources {
 
     suspend fun artist(name: String): Pair<String, OfficialNames.Source>? =
         mbArtist(name)?.let { it to OfficialNames.Source.MUSICBRAINZ }
-            ?: vgmdbArtist(name)?.let { it to OfficialNames.Source.VGMDB }
             ?: wikidataArtist(name)?.let { it to OfficialNames.Source.WIKIDATA }
 
     private suspend fun mbArtist(name: String): String? {
@@ -111,24 +106,10 @@ object NameSources {
         return null
     }
 
-    private suspend fun vgmdbArtist(name: String): String? {
-        val root = getJson("https://vgmdb.info/search/artists/".toHttpUrl().newBuilder().addPathSegment(name).addQueryParameter("format", "json").build().toString())
-            ?: return null
-        val hits = root.optJSONObject("results")?.optJSONArray("artists").objects()
-        for (a in hits) {
-            val names = a.optJSONObject("names") ?: continue
-            val ja = names.optString("ja").takeIf { it.isNotBlank() }
-            if (!same(ja, name)) continue
-            latin(names.optString("en"))?.let { return it }
-        }
-        return null
-    }
-
     // ---- titles ---------------------------------------------------------------------------
 
-    suspend fun title(title: String, artist: String, artistLatin: String?, album: String?): Pair<String, OfficialNames.Source>? =
+    suspend fun title(title: String, artist: String, artistLatin: String?): Pair<String, OfficialNames.Source>? =
         mbTitle(title, artist)?.let { it to OfficialNames.Source.MUSICBRAINZ }
-            ?: album?.let { vgmdbTitle(title, it) }?.let { it to OfficialNames.Source.VGMDB }
 
     private suspend fun mbTitle(title: String, artist: String): String? {
         val q = "recording:\"${lucene(title)}\"" + if (artist.isNotBlank()) " AND artist:\"${lucene(artist)}\"" else ""
@@ -156,35 +137,10 @@ object NameSources {
         return null
     }
 
-    private suspend fun vgmdbAlbum(album: String): JSONObject? {
-        val root = getJson("https://vgmdb.info/search/albums/".toHttpUrl().newBuilder().addPathSegment(album).addQueryParameter("format", "json").build().toString())
-            ?: return null
-        return root.optJSONObject("results")?.optJSONArray("albums").objects().firstOrNull { a ->
-            val titles = a.optJSONObject("titles") ?: return@firstOrNull false
-            titles.keys().asSequence().any { same(titles.optString(it), album) }
-        }
-    }
-
-    private suspend fun vgmdbTitle(title: String, album: String): String? {
-        val link = vgmdbAlbum(album)?.optString("link")?.takeIf { it.isNotBlank() } ?: return null
-        val page = getJson("https://vgmdb.info/$link?format=json") ?: return null
-        for (disc in page.optJSONArray("discs").objects()) {
-            for (track in disc.optJSONArray("tracks").objects()) {
-                val names = track.optJSONObject("names") ?: continue
-                if (names.keys().asSequence().none { same(names.optString(it), title) }) continue
-                // Romaji is the title's own Latin spelling; English is a translation, second.
-                return latin(names.optString("Romaji")) ?: latin(names.optString("English"))
-            }
-        }
-        return null
-    }
-
     // ---- albums ---------------------------------------------------------------------------
 
     suspend fun album(album: String, artist: String, artistLatin: String?): Pair<String, OfficialNames.Source>? =
         mbAlbum(album, artist)?.let { it to OfficialNames.Source.MUSICBRAINZ }
-            ?: vgmdbAlbum(album)?.optJSONObject("titles")?.let { t -> latin(t.optString("en")) ?: latin(t.optString("ja-latn")) }
-                ?.let { it to OfficialNames.Source.VGMDB }
 
     private suspend fun mbAlbum(album: String, artist: String): String? {
         val q = "release:\"${lucene(album)}\"" + if (artist.isNotBlank()) " AND artist:\"${lucene(artist)}\"" else ""

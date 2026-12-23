@@ -34,8 +34,7 @@ import java.util.concurrent.TimeUnit
  * the pictures in their folders; the YouTube Music song and its album. Then
  * the catalogues: JioSaavn, Apple (Japanese and US storefronts — the Japanese
  * one carries most anime and J-pop releases at full size), Deezer, MusicBrainz's
- * Cover Art Archive, NetEase (Chinese and Japanese releases), and VGMdb (anime,
- * game and Japanese releases, through vgmdb.info). Each asked by album and by
+ * Cover Art Archive, and NetEase (Chinese and Japanese releases). Each asked by album and by
  * song, in romaji and in Japanese where the Japanese names are known.
  */
 object CoverSources {
@@ -46,7 +45,7 @@ object CoverSources {
     private val http by lazy { Http.client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build() }
     private const val AGENT = "BitChordAudio/1.9 (https://github.com/JuanmiRodas/Musichord)"
 
-    private fun get(url: String): String? = if (url.contains("://vgmdb.info/")) com.music.bitchord.data.sources.VgmdbNet.text(url) else runCatching {
+    private fun get(url: String): String? = runCatching {
         http.newCall(Request.Builder().url(url).header("User-Agent", AGENT).header("Accept", "application/json").build())
             .execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
     }.getOrNull()
@@ -106,7 +105,6 @@ object CoverSources {
                 if (online) place { deezer(albumQueries, songQueries) } else place { emptyList() },
                 if (online) place { coverArtArchive(album, artist, title) } else place { emptyList() },
                 if (online) place { netease(albumQueries + songQueries) } else place { emptyList() },
-                if (online) place { vgmdb(listOfNotNull(album, jaTitle, title)) } else place { emptyList() },
             )
             parts.flatMap { it.await() }.distinctBy { it.url }
         }
@@ -236,22 +234,6 @@ object CoverSources {
             for (i in 0 until albums.length()) {
                 val a = albums.getJSONObject(i)
                 a.optString("picUrl").takeIf { it.isNotBlank() }?.let { out += Cover("$it?param=1200y1200", "NetEase", a.optString("name")) }
-            }
-        }
-        return out
-    }
-
-    /** VGMdb (through vgmdb.info): albums by name, each album's full-size cover. */
-    private fun vgmdb(queries: List<String>): List<Cover> {
-        val out = ArrayList<Cover>()
-        for (q in queries.distinct().take(2)) {
-            val body = get("https://vgmdb.info/search/albums/${enc(q).replace("+", "%20")}?format=json") ?: continue
-            val albums = JSONObject(body).optJSONObject("results")?.optJSONArray("albums") ?: continue
-            for (i in 0 until minOf(albums.length(), 4)) {
-                val link = albums.getJSONObject(i).optString("link").takeIf { it.isNotBlank() } ?: continue
-                val detail = get("https://vgmdb.info/$link?format=json")?.let { JSONObject(it) } ?: continue
-                val pic = detail.optString("picture_full").ifBlank { detail.optString("picture_small") }
-                if (pic.isNotBlank()) out += Cover(pic, "VGMdb", detail.optJSONObject("names")?.optString("en") ?: detail.optString("name"))
             }
         }
         return out

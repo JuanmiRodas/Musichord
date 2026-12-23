@@ -227,7 +227,7 @@ object OwnLibrary {
      * common title ("Greatest Hits", "Love") stays each artist's own.
      */
     /**
-     * An album's cover: the one you picked, else the catalogue's (Apple Music, VGMdb,
+     * An album's cover: the one you picked, else the catalogue's (Apple Music,
      * MusicBrainz, Discogs — the release itself, not whatever art one of its files carries),
      * else the first file's.
      */

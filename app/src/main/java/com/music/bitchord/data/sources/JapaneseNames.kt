@@ -57,7 +57,7 @@ import java.util.concurrent.TimeUnit
  *    aliases; recordings by artist and length), Wikipedia (an English article
  *    linked to its Japanese one, and Japanese Wikipedia's search), the
  *    Vocaloid Lyrics wiki on Fandom (romaji pages redirect to the Japanese
- *    one), VGMdb (anime and game music artists), NetEase.
+ *    one), NetEase.
  *  - **Google's Japanese input** — the kana-kanji conversion a phone keyboard
  *    does — only when it reads back as the same sounds.
  *
@@ -498,7 +498,6 @@ object JapaneseNames {
             async { runCatching { musicBrainzArtist(first, found, recordingsFor = null) } },
             async { runCatching { wikipediaArtist(first, found) } },
             async { runCatching { itunesArtist(first, found) } },
-            async { runCatching { vgmdbArtist(first, found) } },
         ).forEach { it.await() }
         if (found.artists.isEmpty()) {
             // The keyboard's conversion, family name first (as Japanese writes it) and as given.
@@ -514,7 +513,7 @@ object JapaneseNames {
     private val http by lazy { Http.client.newBuilder().callTimeout(8, TimeUnit.SECONDS).build() }
     private const val AGENT = "BitChordAudio/1.9 (https://github.com/JuanmiRodas/Musichord)"
 
-    private fun get(url: String): String? = if (url.contains("://vgmdb.info/")) com.music.bitchord.data.sources.VgmdbNet.text(url) else runCatching {
+    private fun get(url: String): String? = runCatching {
         http.newCall(Request.Builder().url(url).header("User-Agent", AGENT).header("Accept", "application/json").build())
             .execute().use { r -> if (r.isSuccessful) r.body?.string() else null }
     }.getOrNull()
@@ -672,19 +671,6 @@ object JapaneseNames {
         val q = JSONObject(body).optJSONObject("query") ?: return
         val redirects = q.optJSONArray("redirects") ?: return
         for (i in 0 until redirects.length()) found.title(redirects.getJSONObject(i).optString("to"), trusted = false)
-    }
-
-    /** VGMdb (anime and game music), through vgmdb.info: an artist's Japanese name. */
-    private fun vgmdbArtist(artist: String, found: Found) {
-        val body = get("https://vgmdb.info/search/artists/${enc(artist).replace("+", "%20")}?format=json") ?: return
-        val list = JSONObject(body).optJSONObject("results")?.optJSONArray("artists") ?: return
-        for (i in 0 until minOf(list.length(), 8)) {
-            val a = list.getJSONObject(i)
-            val names = a.optJSONObject("names") ?: continue
-            val en = names.optString("en")
-            val ja = names.optString("ja")
-            if (OwnFileMatcher.sameArtist(artist, en)) found.artist(ja, trusted = true)
-        }
     }
 
     // ── Keeping ──────────────────────────────────────────────────────────

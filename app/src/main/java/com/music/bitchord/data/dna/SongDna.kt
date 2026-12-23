@@ -56,7 +56,7 @@ import java.util.concurrent.TimeUnit
  *  - Last.fm (its wiki, tags, listeners), iTunes and Deezer (genre, date, BPM, covers),
  *  - Discogs, with your own free token (detailed credits, label, catalogue number),
  *  - AnimeThemes (the anime openings and endings it is),
- *  - for Japanese music, anime and games ([DnaJapan]): VGMdb, pocketmonsters.net,
+ *  - for Japanese music, anime and games ([DnaJapan]): pocketmonsters.net,
  *    canta-per-me.net, niconico 大百科, Generasia and the series' own wikis.
  *
  * Kept on the phone in [FILE] (copied to pCloud by CloudBackup) and filled in for your
@@ -83,8 +83,6 @@ object SongDna {
         val discogsId: Long? = null,
         val ytId: String? = null,
         val image: String? = null,
-        /** VGMdb's artist page ("artist/77"). */
-        val vgmdbId: String? = null,
     )
     data class Fact(val text: String, val source: String, val url: String?)
     data class Cover(val url: String, val label: String)
@@ -468,7 +466,7 @@ object SongDna {
             wikipedia(wd, titles, artist)
         }
         val general = found + listOfNotNull(wiki)
-        // 4. The Japanese, anime and game sources (VGMdb, the fan sites, the series' wikis).
+        // 4. The Japanese, anime and game sources (the fan sites, the series' wikis).
         val japan = runCatching {
             val ctx = DnaJapan.contextOf(
                 song, general.firstNotNullOfOrNull { it.album }, general.flatMap { it.uses },
@@ -641,12 +639,12 @@ object SongDna {
             val o = ids[pk] ?: c
             ids[pk] = o.copy(
                 mbid = o.mbid ?: c.mbid, geniusId = o.geniusId ?: c.geniusId, discogsId = o.discogsId ?: c.discogsId,
-                ytId = o.ytId ?: c.ytId, image = o.image ?: c.image, vgmdbId = o.vgmdbId ?: c.vgmdbId,
+                ytId = o.ytId ?: c.ytId, image = o.image ?: c.image,
             )
         }
         return seen.values.map { c ->
             val i = ids[personKey(c.name)] ?: return@map c
-            c.copy(mbid = c.mbid ?: i.mbid, geniusId = c.geniusId ?: i.geniusId, discogsId = c.discogsId ?: i.discogsId, ytId = c.ytId ?: i.ytId, image = c.image ?: i.image, vgmdbId = c.vgmdbId ?: i.vgmdbId)
+            c.copy(mbid = c.mbid ?: i.mbid, geniusId = c.geniusId ?: i.geniusId, discogsId = c.discogsId ?: i.discogsId, ytId = c.ytId ?: i.ytId, image = c.image ?: i.image)
         }.sortedBy { DnaRoles.group(it.role).ordinal }.take(80)
     }
 
@@ -1212,7 +1210,7 @@ object SongDna {
         put("c", JSONArray(d.credits.map { c ->
             JSONObject().put("r", c.role).put("n", c.name).put("s", c.source).apply {
                 c.mbid?.let { put("mb", it) }; c.geniusId?.let { put("gn", it) }; c.discogsId?.let { put("dc", it) }
-                c.ytId?.let { put("yt", it) }; c.image?.let { put("im", it) }; c.vgmdbId?.let { put("vg", it) }
+                c.ytId?.let { put("yt", it) }; c.image?.let { put("im", it) }
             }
         }))
         put("f", JSONArray(d.facts.map { JSONObject().put("x", it.text).put("s", it.source).put("u", it.url ?: "") }))
@@ -1252,7 +1250,6 @@ object SongDna {
                 discogsId = it.optLong("dc").takeIf { v -> v > 0 },
                 ytId = it.optString("yt").ifBlank { null },
                 image = it.optString("im").ifBlank { null },
-                vgmdbId = it.optString("vg").ifBlank { null },
             )
         },
         facts = o.optJSONArray("f").objects().map { Fact(it.optString("x"), it.optString("s"), it.optString("u").ifBlank { null }) },

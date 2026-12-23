@@ -24,9 +24,6 @@ import java.util.concurrent.TimeUnit
  * BitChord Audio: the song's DNA for Japanese music, anime, games and their series —
  * where Spotify's SongDNA (and the big general sources) know little or nothing.
  *
- *  - **VGMdb** (through vgmdb.info's JSON): anime, game and J-pop releases — catalogue
- *    number, date, label, the tie-in (product), performers, composers, arrangers,
- *    lyricists, notes (often per track: 作詞 / 作曲 / 編曲) and every scan.
  *  - **pocketmonsters.net**: every Pokémon CD, its track lengths, staff and scans.
  *  - **canta-per-me.net**: Yuki Kajiura and her projects (FictionJunction, Kalafina,
  *    See-Saw…), with per-track vocals and musicians.
@@ -147,7 +144,6 @@ internal object DnaJapan {
         val albums = listOfNotNull(album, song.albumName).map { it.trim() }.filter { it.length >= 2 }.distinct()
         val japanese = CrossScript.hasJapanese(song.title + song.artist)
         val out = ArrayList<Pair<String, suspend () -> SongDna.Found?>>()
-        out += "VGMdb" to suspend { vgmdb(titles, artist, seconds, albums) }
         if (mentions(context, POKEMON)) out += "pocketmonsters.net" to suspend { pokemon(titles, artist, seconds, albums) }
         if (mentions(context, KAJIURA) || credits.any { mentions(it.name.lowercase(), KAJIURA) }) {
             out += "canta-per-me.net" to suspend { kajiura(titles, artist, seconds, albums, number) }
@@ -173,13 +169,6 @@ internal object DnaJapan {
      * network failure, a rate limit or a server error is thrown: the source didn't answer.
      */
     private suspend fun get(url: String, gapMs: Long = 1_000, accept: String = "application/json, text/html;q=0.9"): String? {
-        // BitChord Audio: vgmdb.info is gone; the same answers read from vgmdb.net.
-        if (url.contains("://vgmdb.info/")) return hostLocks.getOrPut("vgmdb.net") { Mutex() }.withLock {
-            val wait = (lastCall["vgmdb.net"] ?: 0L) + gapMs - System.currentTimeMillis()
-            if (wait > 0) kotlinx.coroutines.delay(wait)
-            lastCall["vgmdb.net"] = System.currentTimeMillis()
-            kotlinx.coroutines.withContext(Dispatchers.IO) { com.music.bitchord.data.sources.VgmdbNet.text(url) }
-        }
         val host = runCatching { java.net.URL(url).host }.getOrDefault(url)
         return hostLocks.getOrPut(host) { Mutex() }.withLock {
             val wait = (lastCall[host] ?: 0L) + gapMs - System.currentTimeMillis()
@@ -274,148 +263,6 @@ internal object DnaJapan {
             }
         }
         return out
-    }
-
-    // ── VGMdb ──────────────────────────────────────────────────────────────
-
-    private fun names(o: Any?): List<String> = when (o) {
-        is String -> listOf(o)
-        is JSONObject -> o.keys().asSequence().map { o.optString(it) }.filter { it.isNotBlank() }.toList()
-        else -> emptyList()
-    }
-
-    /** "artist/77" people of a VGMdb list ("performers", "composers"…). */
-    private fun vgPeople(a: JSONArray?, role: String, into: SongDna.Found) {
-        if (a == null) return
-        for (i in 0 until a.length()) {
-            val x = a.opt(i)
-            val (name, link) = when (x) {
-                is String -> x to null
-                is JSONObject -> {
-                    val n = x.optJSONObject("names")
-                    (n?.optString("ja")?.takeIf { it.isNotBlank() && CrossScript.hasJapanese(it) }?.let { ja ->
-                        n.optString("en").takeIf { it.isNotBlank() && it != ja }?.let { "$it ($ja)" } ?: ja
-                    } ?: n?.optString("en")?.ifBlank { null } ?: names(n).firstOrNull() ?: x.optString("name")) to
-                        x.optString("link").ifBlank { null }
-                }
-                else -> continue
-            }
-            if (name.isBlank()) continue
-            into.credits += SongDna.Credit(role, name.trim(), "VGMdb", vgmdbId = link)
-        }
-    }
-
-    private suspend fun vgmdb(titles: List<String>, artist: String, seconds: Int?, albums: List<String>): SongDna.Found? {
-        val queries = (albums + titles.take(2)).distinct().take(3)
-        val links = LinkedHashSet<String>()
-        for (q in queries) {
-            val r = json("https://vgmdb.info/search/albums/${enc(q).replace("+", "%20")}?format=json")
-                ?.optJSONObject("results")?.optJSONArray("albums") ?: continue
-            for (i in 0 until minOf(r.length(), 4)) r.optJSONObject(i)?.optString("link")?.takeIf { it.startsWith("album/") }?.let { links += it }
-            if (links.size >= 6) break
-        }
-        for (link in links.take(6)) {
-            val o = json("https://vgmdb.info/$link?format=json") ?: continue
-            // The track: the same title (in any of its languages) and length.
-            var hit: Pair<String, Int?>? = null
-            var trackCount = 0
-            var position = 0
-            val discs = o.optJSONArray("discs")
-            for (d in 0 until (discs?.length() ?: 0)) {
-                val tracks = discs!!.optJSONObject(d)?.optJSONArray("tracks") ?: continue
-                for (t in 0 until tracks.length()) {
-                    val tr = tracks.optJSONObject(t) ?: continue
-                    trackCount++
-                    val all = names(tr.optJSONObject("names") ?: tr.opt("names"))
-                    val len = mmss(tr.optString("track_length"))
-                    if (hit == null) {
-                        val name = all.firstOrNull { sureTrack(titles, seconds, it, len) && !otherVersion(titles.first(), it) }
-                        if (name != null) { hit = name to len; position = trackCount }
-                    }
-                }
-            }
-            val h = hit ?: continue
-            val performers = o.optJSONArray("performers")
-            if (seconds == null && h.second == null) {
-                // No length to go by: the artist must be on it.
-                val people = (0 until (performers?.length() ?: 0)).flatMap { names(performers!!.optJSONObject(it)?.optJSONObject("names")) }
-                if (people.none { sameArtist(artist, it) }) continue
-            }
-            val f = SongDna.Found()
-            f.sources += "VGMdb"
-            f.links += SongDna.Link("VGMdb", "https://vgmdb.net/$link")
-            f.album = names(o.optJSONObject("names")).let { n -> o.optJSONObject("names")?.optString("ja")?.ifBlank { null } ?: n.firstOrNull() }
-                ?: o.optString("name").ifBlank { null }
-            f.catalog = o.optString("catalog").takeIf { it.isNotBlank() && !it.equals("N/A", true) }
-            o.optString("release_date").ifBlank { null }?.let { f.releaseDate = it }
-            o.optJSONArray("organizations")?.let { orgs ->
-                for (i in 0 until orgs.length()) {
-                    val g = orgs.optJSONObject(i) ?: continue
-                    if (g.optString("role").contains("label", true) || g.optString("role").contains("publish", true)) {
-                        val n = (0 until (g.optJSONArray("names")?.length() ?: 0)).firstNotNullOfOrNull { k ->
-                            names(g.optJSONArray("names")?.optJSONObject(k)?.optJSONObject("names")).firstOrNull()
-                        } ?: names(g.optJSONObject("names")).firstOrNull()
-                        if (n != null) { f.label = n; break }
-                    }
-                }
-            }
-            o.optJSONArray("products")?.let { p ->
-                for (i in 0 until p.length()) {
-                    val x = p.opt(i)
-                    val n = if (x is JSONObject) names(x.optJSONObject("names")).let { l -> l.firstOrNull { CrossScript.hasJapanese(it) }?.let { ja -> l.firstOrNull { !CrossScript.hasJapanese(it) }?.let { "$it ($ja)" } ?: ja } ?: l.firstOrNull() } else x as? String
-                    n?.takeIf { it.isNotBlank() }?.let { f.uses += it }
-                }
-            }
-            o.optJSONArray("categories")?.let { c -> for (i in 0 until c.length()) c.optString(i).ifBlank { null }?.let { f.genres += it } }
-            o.optString("classification").split(',').map { it.trim() }.filter { it.isNotBlank() }.forEach { f.genres += it }
-            // The notes, then the people: the notes' own block for this track first (作詞・作曲・編曲).
-            val notes = o.optString("notes").replace("\r", "")
-            val block = notesFor(notes, titles, position)
-            if (block != null) f.credits += roleLines(block, "VGMdb").map { it.copy(source = "VGMdb") }
-            // The release's lists only when they are this song's: a single or a short release.
-            if (trackCount <= 6) {
-                vgPeople(performers, "performer", f)
-                vgPeople(o.optJSONArray("composers"), "composer", f)
-                vgPeople(o.optJSONArray("arrangers"), "arranger", f)
-                vgPeople(o.optJSONArray("lyricists"), "lyricist", f)
-            } else {
-                o.optJSONArray("composers")?.takeIf { it.length() == 1 }?.let { vgPeople(it, "composer", f) }
-            }
-            if (notes.length > 40 && block == null) f.facts += SongDna.Fact(SongDna.clip(notes, 900), "VGMdb", "https://vgmdb.net/$link")
-            o.optJSONArray("covers")?.let { c ->
-                for (i in 0 until minOf(c.length(), 12)) {
-                    val x = c.optJSONObject(i) ?: continue
-                    val u = x.optString("full").ifBlank { x.optString("medium") }.ifBlank { null } ?: continue
-                    f.covers += SongDna.Cover(u, "VGMdb · " + x.optString("name").ifBlank { "Cover" })
-                }
-            }
-            o.optString("picture_full").ifBlank { null }?.let { if (f.covers.none { c -> c.url == it }) f.covers.add(0, SongDna.Cover(it, "VGMdb")) }
-            return f
-        }
-        return null
-    }
-
-    /** The part of a release's notes about one track ("M-2 「…」 / 作詞：…"), or null. */
-    private fun notesFor(notes: String, titles: List<String>, position: Int): String? {
-        if (notes.isBlank()) return null
-        val lines = notes.split('\n')
-        val header = Regex("""^\s*(?:M-?|Tr(?:ack)?\.?\s*|#|Disc\s*\d+\s*[-–]\s*)?0?(\d{1,2})[.):\s]""", RegexOption.IGNORE_CASE)
-        var start = -1
-        for ((i, l) in lines.withIndex()) {
-            val n = header.find(l)?.groupValues?.get(1)?.toIntOrNull()
-            if ((n == position && position > 0) || (l.length < 120 && sameTitle(titles, l.replace(header, "").trim().trim('「', '」', '"')))) {
-                start = i; break
-            }
-        }
-        if (start < 0) return null
-        val out = StringBuilder()
-        for (i in start + 1 until lines.size) {
-            val l = lines[i]
-            if (header.containsMatchIn(l) && i > start + 1 && l.trim().isNotEmpty() && !l.contains(':') && !l.contains('：')) break
-            if (l.isBlank() && out.isNotEmpty()) break
-            out.appendLine(l)
-        }
-        return out.toString().takeIf { it.isNotBlank() }
     }
 
     // ── pocketmonsters.net (Pokémon CDs) ──────────────────────────────────
