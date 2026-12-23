@@ -397,7 +397,7 @@ object Downloads {
         val uri = recorded.toUri()
         if (DownloadStore.exists(context, uri)) return@withContext uri
         Log.d(TAG, "$videoId was downloaded but the file is gone; forgetting it")
-        forget(videoId)
+        forgetGone(recorded)
         null
     }
 
@@ -492,7 +492,7 @@ object Downloads {
         val recorded = _saved.value[videoId] ?: return null
         if (!isMissingLocalFile(recorded)) return recorded
         Log.d(TAG, "$videoId was downloaded but the file is gone; forgetting it")
-        forget(videoId)
+        forgetGone(recorded)
         return null
     }
 
@@ -512,6 +512,27 @@ object Downloads {
             Log.d(TAG, "download forgotten: $videoId '$title' — by ${caller()}")
         }
         record(saved = { it - videoId }, meta = { it - videoId })
+    }
+
+    /**
+     * BitChord Audio: the ids whose download is still [uri] — a file just found missing —
+     * forgotten, in one step with the check: a download that was moved has its new place
+     * recorded before its old file is deleted, so it no longer matches and stays.
+     */
+    private fun forgetGone(uri: String) {
+        var ids: Set<String> = emptySet()
+        var titles: Map<String, String> = emptyMap()
+        record(
+            saved = { m -> m.filterValues { it != uri }.also { kept -> ids = m.keys - kept.keys } },
+            meta = { m ->
+                m.filterValues { it.uri != uri }.also { kept ->
+                    titles = (m - kept.keys).mapValues { it.value.title }
+                }
+            },
+        )
+        (ids + titles.keys).forEach { id ->
+            Log.d(TAG, "download forgotten (its file is gone): $id '${titles[id] ?: "?"}' — by ${caller()}")
+        }
     }
 
     /** BitChord Audio: the first two places outside this file that led here. */
@@ -1290,7 +1311,11 @@ object Downloads {
                 // Clear every id for the shared file. Leaving its second alias
                 // behind would make a later menu claim the missing download
                 // still exists.
-                metaMap.filterValues { it.uri == meta.uri }.keys.forEach(::forget)
+                // BitChord Audio: only while the record still names that file — [metaMap] is the
+                // list as it was when this pass began, and a download moved meanwhile (into
+                // Music/BitChord, by a better copy, after Biblioteca) has its old file gone by
+                // design: 332 downloads were forgotten so on 23 Dec while their files were safe.
+                forgetGone(meta.uri)
             }
         }
         if (migratedAddedByUri.isNotEmpty() || migratedFormatByUri.isNotEmpty()) {
@@ -1643,6 +1668,21 @@ object Downloads {
             return@withContext Prepared(song.videoId, track, route = null, alreadyAt = uri)
         }
 
+        // BitChord Audio: a file already where this song's download goes in Music/BitChord (its
+        // folder and name), under any extension a download is kept as, is the record's lost
+        // copy — taken back instead of downloaded beside it as "… (1)". The 332 downloads
+        // forgotten on 23 Dec while they were being moved are still there, under these names.
+        // Never a FLAC: those are not kept on the phone.
+        if (AppSettings.exportDownloads.value) {
+            ADOPTABLE_EXTENSIONS.firstNotNullOfOrNull { extension ->
+                val place = DownloadLayout.place(track, extension, albumFolder = true)
+                DownloadStore.existing(context, place.name, place.folder)?.takeIf { notTheOld(song.videoId, it) }
+            }?.let { uri ->
+                Log.d(TAG, "${song.videoId}: '${track.title}' is already in Music/BitChord; adopting it")
+                return@withContext Prepared(song.videoId, track, route = null, alreadyAt = uri)
+            }
+        }
+
         // Asked for from the Cached songs folder: the copy already on disk is
         // the answer, if it is whole. See [fromCache].
         if (fromCache.remove(song.videoId) && !DownloadSkips.restricted) {
@@ -1738,8 +1778,9 @@ object Downloads {
                 DownloadLayout.lookUpTrackNumber(track)
                 val place = DownloadLayout.place(track, route.extension)
                 val name = place.name
-                val alreadyThere = DownloadStore.existing(context, name, place.folder)
-                    ?: DownloadStore.existing(context, DownloadStore.fileNameFor(track, route.extension))
+                val alreadyThere = (DownloadStore.existing(context, name, place.folder)
+                    ?: DownloadStore.existing(context, DownloadStore.fileNameFor(track, route.extension)))
+                    ?.takeIf { notTheOld(song.videoId, it) }
                 if (alreadyThere != null) {
                     Log.d(TAG, "$name is already in Music; adopting it")
                     remember(song, track, alreadyThere, artworkUri = MediaTagger.persistArtwork(context, track.thumbnailUrl, artwork?.await()))
@@ -2274,6 +2315,16 @@ object Downloads {
      */
     // BitChord Audio: none — a FLAC or WAV already in Music is never taken as the download (no FLAC on the phone).
     private val LOSSLESS_EXTENSIONS = emptyList<String>()
+
+    /**
+     * BitChord Audio: [uri] is not the file already recorded for [videoId] — that one is being
+     * made again (a changed file in Biblioteca, another version), and taking it back would
+     * leave the old copy in place and report the new one as never saved.
+     */
+    private fun notTheOld(videoId: String, uri: Uri): Boolean = _saved.value[videoId] != uri.toString()
+
+    /** BitChord Audio: what a download is saved as, lossy only — see [prepare]. */
+    private val ADOPTABLE_EXTENSIONS = listOf("mp3", "m4a", "opus", "ogg", "webm", "aac")
 
     /**
      * Why a download didn't start, when the reason is a setting rather than a
