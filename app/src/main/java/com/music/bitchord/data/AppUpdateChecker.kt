@@ -7,9 +7,11 @@ import android.os.Build
 import android.provider.Settings
 import androidx.core.content.FileProvider
 import com.music.bitchord.BuildConfig
+import com.music.bitchord.R
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -108,6 +110,9 @@ object AppUpdateChecker {
                     release.assets["${name.removeSuffix(".apk")}-from-v${BuildConfig.VERSION_NAME}.bspatch"]
                 }
                 val shaUrl = apkName?.let { release.assets["$it.sha256"] }
+                // BitChord Audio: a file downloaded for an older version isn't this one's.
+                val ready = _download.value as? DownloadState.Ready
+                if (ready != null && ready.file.name != apkFileName(latest)) _download.value = DownloadState.Idle
                 _available.value = UpdateInfo(latest, release.pageUrl, apkUrl, release.notes, patchUrl, shaUrl)
             }
         }.onFailure { TrackLog.w("BitChord", "update check failed: ${it.message}") } } finally { checking.set(false) }
@@ -165,10 +170,23 @@ object AppUpdateChecker {
      * so a downloaded update is only ever "Install Now" for the session that
      * downloaded it — the next launch starts clean rather than trying to work
      * out whether a leftover file is still good.
+     *
+     * BitChord Audio: once per process, whoever asks. The caller is the screen's
+     * view model, which is made again each time the app is closed and reopened
+     * while music keeps the process alive; wiping then took away an APK this
+     * object still offered as [DownloadState.Ready], and the system installer
+     * answered that there was a problem with the package.
      */
     suspend fun clearCache(context: Context) = withContext(Dispatchers.IO) {
+        if (!cacheCleared.compareAndSet(false, true)) return@withContext
         File(context.cacheDir, CACHE_SUBDIR).listFiles()?.forEach { it.delete() }
+        Unit
     }
+
+    private val cacheCleared = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** BitChord Audio: one download at a time; two would write over each other's file. */
+    private val downloading = kotlinx.coroutines.sync.Mutex()
 
     /**
      * One release carries the phone app and the TV app, each as a universal
@@ -213,68 +231,68 @@ object AppUpdateChecker {
      * download.
      */
     suspend fun downloadApk(context: Context): Unit = withContext(Dispatchers.IO) {
-        val info = _available.value ?: return@withContext
-        val url = info.apkUrl ?: return@withContext
-        downloadCancelled = false
-        _download.value = DownloadState.Downloading(0f)
-
-        // BitChord Audio: a patch from the installed APK first — a few MB
-        // instead of the whole app. Anything off (no patch, a different
-        // installed build, a hash that doesn't match) falls back to the full APK.
-        if (info.patchUrl != null && info.sha256Url != null) {
-            val patched = runCatching { downloadByPatch(context, info) }.getOrNull()
-            if (downloadCancelled) {
-                _download.value = DownloadState.Idle
-                return@withContext
-            }
-            if (patched != null) {
-                _download.value = DownloadState.Ready(patched)
-                return@withContext
-            }
+        downloading.withLock {
+            val info = _available.value ?: return@withLock
+            val url = info.apkUrl ?: return@withLock
+            // A second tap that waited for the first: its file is already here.
+            val ready = (_download.value as? DownloadState.Ready)?.file
+            if (ready != null && ready.name == apkFileName(info.version) && ready.length() > 0) return@withLock
+            downloadCancelled = false
             _download.value = DownloadState.Downloading(0f)
-        }
 
-        runCatching {
-            val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
-            // Drop anything left over from an earlier attempt.
-            dir.listFiles()?.forEach { it.delete() }
-            val target = File(dir, "bitchord-${info.version}.apk")
+            // BitChord Audio: a patch from the installed APK first — a few MB
+            // instead of the whole app. Anything off (no patch, a different
+            // installed build, a hash that doesn't match) falls back to the full APK.
+            if (info.patchUrl != null && info.sha256Url != null) {
+                val patched = runCatching { downloadByPatch(context, info) }
+                    .onFailure { TrackLog.w("BitChord", "update ${info.version}: patch failed: ${it.message}") }
+                    .getOrNull()
+                if (downloadCancelled) {
+                    _download.value = DownloadState.Idle
+                    return@withLock
+                }
+                if (patched != null) {
+                    TrackLog.d("BitChord", "update ${info.version}: ready from a patch, ${patched.length()} bytes, hash ok")
+                    _download.value = DownloadState.Ready(patched)
+                    return@withLock
+                }
+                _download.value = DownloadState.Downloading(0f)
+            }
 
-            val request = Request.Builder().url(url).build()
-            Http.client.newCall(request).execute().use { response ->
-                check(response.isSuccessful) { "Download failed: HTTP ${response.code}" }
-                val body = response.body ?: error("Empty download body")
-                val total = body.contentLength().takeIf { it > 0 }
-
-                body.byteStream().use { input ->
-                    target.outputStream().use { output ->
-                        val buffer = ByteArray(64 * 1024)
-                        var readTotal = 0L
-                        while (true) {
-                            if (downloadCancelled) {
-                                _download.value = DownloadState.Idle
-                                return@withContext
-                            }
-                            val read = input.read(buffer)
-                            if (read == -1) break
-                            output.write(buffer, 0, read)
-                            readTotal += read
-                            total?.let {
-                                _download.value =
-                                    DownloadState.Downloading((readTotal.toFloat() / it).coerceIn(0f, 1f))
-                            }
-                        }
-                    }
+            runCatching {
+                val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
+                // Drop anything left over from an earlier attempt.
+                dir.listFiles()?.forEach { it.delete() }
+                val expected = info.sha256Url?.let { fetchHash(it, dir) }
+                val target = File(dir, apkFileName(info.version))
+                fetchTo(url, target) { _download.value = DownloadState.Downloading(it) }
+                // BitChord Audio: the full APK has to match its hash too before it is offered.
+                if (expected != null && sha256(target) != expected) {
+                    target.delete()
+                    error("The downloaded file is damaged")
+                }
+                TrackLog.d("BitChord", "update ${info.version}: ready from the full APK, ${target.length()} bytes")
+                target
+            }.onSuccess { target ->
+                _download.value = if (downloadCancelled) DownloadState.Idle else DownloadState.Ready(target)
+            }.onFailure { error ->
+                if (!downloadCancelled) TrackLog.w("BitChord", "update ${info.version}: download failed: ${error.message}")
+                _download.value = if (downloadCancelled) {
+                    DownloadState.Idle
+                } else {
+                    DownloadState.Failed(error.message ?: "Download failed")
                 }
             }
-            _download.value = DownloadState.Ready(target)
-        }.onFailure { error ->
-            _download.value = if (downloadCancelled) {
-                DownloadState.Idle
-            } else {
-                DownloadState.Failed(error.message ?: "Download failed")
-            }
         }
+    }
+
+    private fun apkFileName(version: String) = "bitchord-$version.apk"
+
+    /** The SHA-256 the release publishes for its APK. */
+    private fun fetchHash(url: String, dir: File): String {
+        val f = File(dir, "expected.sha256")
+        fetchTo(url, f) {}
+        return f.readText().trim().substringBefore(' ').lowercase()
     }
 
     private fun fetchTo(url: String, target: File, progress: (Float) -> Unit) {
@@ -317,20 +335,17 @@ object AppUpdateChecker {
     private fun downloadByPatch(context: Context, info: UpdateInfo): File? {
         val dir = File(context.cacheDir, CACHE_SUBDIR).apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        val expected = run {
-            val f = File(dir, "expected.sha256")
-            fetchTo(info.sha256Url ?: return null, f) {}
-            f.readText().trim().substringBefore(' ').lowercase()
-        }
+        val expected = fetchHash(info.sha256Url ?: return null, dir)
         val patch = File(dir, "update.bspatch")
         fetchTo(info.patchUrl ?: return null, patch) { _download.value = DownloadState.Downloading(it * 0.8f) }
         val installed = File(context.applicationInfo.sourceDir)
-        val target = File(dir, "bitchord-${info.version}.apk")
+        val target = File(dir, apkFileName(info.version))
         BsPatch.apply(installed, patch, target)
         patch.delete()
         _download.value = DownloadState.Downloading(0.95f)
         if (sha256(target) != expected) {
             target.delete()
+            TrackLog.w("BitChord", "update ${info.version}: the patched APK does not match its hash")
             return null
         }
         return target
@@ -354,8 +369,19 @@ object AppUpdateChecker {
      * the user is sent to that one switch first and taps Install again after.
      * Some TV builds have no such settings screen; there the installer is
      * launched anyway and shows its own "not allowed" prompt with a way in.
+     *
+     * BitChord Audio: a file that is gone (Android empties the cache when space
+     * runs low) or can't be read as an APK is never handed over: the dialog
+     * offers to download it again instead.
      */
     fun installApk(context: Context, file: File) {
+        val found = runCatching { context.packageManager.getPackageArchiveInfo(file.path, 0) }.getOrNull()
+        if (found == null || found.packageName != context.packageName) {
+            TrackLog.w("BitChord", "update: ${file.name} can't be installed (exists ${file.exists()}, ${file.length()} bytes)")
+            _download.value = DownloadState.Failed(context.getString(R.string.update_file_missing))
+            return
+        }
+        TrackLog.d("BitChord", "update: installing ${found.versionName}, ${file.length()} bytes")
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !context.packageManager.canRequestPackageInstalls()
         ) {
