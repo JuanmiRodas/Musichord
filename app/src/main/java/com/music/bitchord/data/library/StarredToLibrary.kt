@@ -116,7 +116,7 @@ object StarredToLibrary {
 
     private val _on = MutableStateFlow(true)
     val on: StateFlow<Boolean> = _on.asStateFlow()
-    private val _newArtists = MutableStateFlow(false)
+    private val _newArtists = MutableStateFlow(true)
     /** Whether a main artist with no folder gets one, among "Otros artistas". */
     val newArtists: StateFlow<Boolean> = _newArtists.asStateFlow()
     private val _state = MutableStateFlow(State())
@@ -130,7 +130,7 @@ object StarredToLibrary {
         val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         prefs = p
         _on.value = p.getBoolean(ON, true)
-        _newArtists.value = p.getBoolean(NEW_ARTISTS, false)
+        _newArtists.value = p.getBoolean(NEW_ARTISTS, true)
         LibraryAdds.init(context)
         count()
         scope.launch {
@@ -515,7 +515,7 @@ object StarredToLibrary {
         return if (maybe.isEmpty()) Found.None else Found.Several(maybe)
     }
 
-    /** A folder for a main artist who has none: only when you said so, among the other artists, in the kind it belongs to. */
+    /** A folder for a main artist who has none, unless you turned it off: among the other artists, in the kind it belongs to. */
     private suspend fun newArtistFolder(drive: Drive, song: Song, credits: List<String>): String? {
         if (!_newArtists.value) return null
         if (kinds.isEmpty()) folders(drive)
