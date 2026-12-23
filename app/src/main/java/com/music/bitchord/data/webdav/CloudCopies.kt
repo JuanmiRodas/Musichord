@@ -48,7 +48,7 @@ object CloudCopies {
         prefs?.edit()?.putBoolean("wifi_only", on)?.apply()
     }
 
-    private fun allowedNow(): Boolean {
+    internal fun allowedNow(): Boolean {
         val metered = com.music.bitchord.data.settings.AppSettings.meteredConnection.value
         return metered == false || (!wifiOnly.value && metered != null)
     }

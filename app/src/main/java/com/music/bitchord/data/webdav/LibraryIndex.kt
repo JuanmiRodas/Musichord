@@ -175,6 +175,17 @@ object LibraryIndex {
         return out
     }
 
+    /** BitChord Audio: every folder of the library with music in it, relative to it. */
+    fun folders(): Set<String> {
+        val top = "w:" + com.music.bitchord.data.library.LibraryRoot.name + "/"
+        val out = HashSet<String>()
+        runCatching {
+            db()?.rawQuery("SELECT path_key FROM songs WHERE path_key >= ? AND path_key < ?", arrayOf(top, top.dropLast(1) + "0"))
+                ?.use { c -> while (c.moveToNext()) out += c.getString(0).removePrefix(top).substringBeforeLast('/', "") }
+        }
+        return out
+    }
+
     /** BitChord Audio: [songs] added after the ones there, without writing the rest again. */
     fun add(songs: List<Song>): Boolean {
         val db = db() ?: return false

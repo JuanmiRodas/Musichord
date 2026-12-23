@@ -1,0 +1,29 @@
+# Canciones que la app añade a Biblioteca (`library-adds/`)
+
+Cuando Juanmi da una estrella a una canción, la app (`StarredToLibrary`) sube su descarga a la carpeta del
+artista principal en `Biblioteca`. No escribe en `catalog/`, `releases/`, `covers/covers.json` ni
+`song-links.json`, y Android no puede crear alias de Finder. Lo que falta lo hace el Mac con este archivo:
+
+`Biblioteca/.bitchord-library/library-adds/<dispositivo>.jsonl`, una línea por canción (solo se añade):
+
+```jsonc
+{ "id": "a-…", "at": 1766504331000, "via": "phone", "op": "add",   // at en ms
+  "f": "SawanoHiroyuki[nZk]/Singles/2026 - UN-APEX/01 - ….m4a",    // relativa a Biblioteca, NFC
+  "y": ["MJ1MgzHaXFw"],                                             // YouTube Music
+  "t": "título", "a": "artistas, el principal primero", "l": "álbum o single", "year": 2026, "s": 257,
+  "alias": ["L'Arc~en~Ciel/Proyectos paralelos/HYDE"] }             // carpetas que ya existen; puede ir vacío
+```
+
+Por cada línea nueva, el Mac:
+
+1. pone `BITCHORD_ID` si el archivo no tiene;
+2. crea en cada carpeta de `alias` un alias de Finder que apunta a `f` (nunca crea la carpeta);
+3. añade la entrada de `song-links.json`, con `y` y los alias en `also`;
+4. anota el resultado en `library-adds/applied.json`:
+   `{ "ids": ["a-…"], "failed": [{ "id": "a-…", "why": "…" }] }`.
+
+`year` y `s` pueden faltar. Si `f` ya no existe (movido o quitado), se anota en `failed` y no se busca otro.
+Una canción que ya estaba en la carpeta con otro nombre también lleva su línea, con el archivo que había.
+Las líneas a medias y los archivos «conflicted» se ignoran.
+
+Hasta que el Mac pasa, la app reconoce la canción por su propia copia de este archivo (`LibraryAdds`).

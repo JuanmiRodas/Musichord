@@ -990,6 +990,18 @@ object WebDavRepository {
         }
     }
 
+    /** The library's folder [root] listed now and what is new in it taken in, whoever it belongs to: a file was just put there. */
+    suspend fun lookAt(root: String): Boolean = withContext(Dispatchers.IO) {
+        val base = com.music.bitchord.data.catalog.SeriesCatalog.libraryUrl() ?: return@withContext false
+        val user = AppSettings.webdavUsername.value
+        val pass = AppSettings.webdavPassword.value
+        lookLock.withLock {
+            val tree = WebDavClient.tree(base + com.music.bitchord.data.catalog.SeriesCatalog.encodePath(root) + "/", user, pass)
+                .onFailure { TrackLog.w(TAG, "artist folders: '$root' couldn't be looked at: ${it.message}") }.getOrNull() ?: return@withLock false
+            take(root, tree, user, pass)
+        }
+    }
+
     @Volatile private var onlineFolders: List<String> = emptyList()
 
     /** The same for the folder of [artist] in OnlineOnly, which the library doesn't list. */

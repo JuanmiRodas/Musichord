@@ -20,9 +20,9 @@ object Transcoder {
     private const val TIMEOUT = 10_000L
     private const val BITRATE = 320_000
 
-    fun toAac320(input: File, output: File): Boolean = runCatching { run(input, output) }.getOrDefault(false)
+    fun toAac320(input: File, output: File, bitrate: Int = BITRATE): Boolean = runCatching { run(input, output, bitrate) }.getOrDefault(false)
 
-    private fun run(input: File, output: File): Boolean {
+    private fun run(input: File, output: File, bitrate: Int): Boolean {
         val ex = MediaExtractor()
         ex.setDataSource(input.absolutePath)
         val track = (0 until ex.trackCount).firstOrNull {
@@ -42,7 +42,7 @@ object Transcoder {
 
         val encFormat = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, outRate, outChannels).apply {
             setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC)
-            setInteger(MediaFormat.KEY_BIT_RATE, BITRATE)
+            setInteger(MediaFormat.KEY_BIT_RATE, bitrate)
             setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 1 shl 16)
         }
         val encoder = MediaCodec.createEncoderByType(MediaFormat.MIMETYPE_AUDIO_AAC)

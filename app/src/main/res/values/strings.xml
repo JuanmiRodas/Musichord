@@ -1825,6 +1825,26 @@
     <string name="video_pcloud_browse_tab">Browse</string>
     <string name="video_pcloud_is_video_folder">Video folder</string>
     <string name="video_pcloud_empty_folder">No folders or videos here</string>
+    <string name="starred_library_title">Save starred songs to the pCloud library</string>
+    <string name="starred_library_subtitle">Each one goes to its artist and album folder once it is downloaded</string>
+    <plurals name="starred_library_waiting">
+        <item quantity="one">%1$d song waiting</item>
+        <item quantity="other">%1$d songs waiting</item>
+    </plurals>
+    <string name="starred_library_last">Last one: %1$s</string>
+    <string name="starred_library_new_artists">Create folders for new artists</string>
+    <string name="starred_library_new_artists_subtitle">Starred songs whose main artist has no folder go to Otros artistas. When off, they wait</string>
+    <string name="starred_library_waiting_title">Starred songs not in pCloud yet</string>
+    <string name="starred_library_none_waiting">None waiting</string>
+    <string name="starred_library_retry">Try again now</string>
+    <string name="starred_library_not_saved">%1$s is not in the pCloud library yet</string>
+    <string name="starred_library_where">See it in Settings, Starred songs not in pCloud yet</string>
+    <string name="starred_library_why_turn">Waiting its turn, or for Wi-Fi</string>
+    <string name="starred_library_why_download">Waiting for its download</string>
+    <string name="starred_library_why_no_folder">Its main artist has no folder in the library</string>
+    <string name="starred_library_why_artist">Not clear which artist folder it goes in</string>
+    <string name="starred_library_why_release">Not clear which album or single it is on</string>
+    <string name="starred_library_why_failed">It could not be uploaded. The app will try again</string>
     <string name="phone_backup_title">Mirror the music on this phone in pCloud (Music folder, on Wi-Fi)</string>
     <string name="phone_backup_running">Sending %1$s, %2$d left</string>
     <string name="phone_backup_waiting">%1$d in pCloud, %2$d waiting for Wi-Fi</string>

@@ -133,6 +133,7 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.viewinterop.AndroidView
 import com.music.bitchord.AppIcon
+import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
@@ -779,6 +780,62 @@ fun SettingsScreen(
                     title = cloudWifiTitle,
                     checked = cloudWifi,
                     onCheckedChange = com.music.bitchord.data.webdav.CloudCopies::setWifiOnly,
+                )
+            }
+            // BitChord Audio: a starred song into the library in pCloud, where it belongs.
+            val starredTitle = stringResource(R.string.starred_library_title)
+            row(starredTitle, "pcloud", "biblioteca", "star", "estrella", "likes", "me gusta") {
+                val starredOn by com.music.bitchord.data.library.StarredToLibrary.on.collectAsStateWithLifecycle()
+                val s by com.music.bitchord.data.library.StarredToLibrary.state.collectAsStateWithLifecycle()
+                SettingsSubRow(
+                    title = starredTitle,
+                    subtitle = when {
+                        s.last != null -> stringResource(R.string.starred_library_last, s.last!!)
+                        else -> stringResource(R.string.starred_library_subtitle)
+                    },
+                    checked = starredOn,
+                    onCheckedChange = com.music.bitchord.data.library.StarredToLibrary::setOn,
+                )
+            }
+            // What isn't there yet, and why.
+            val waitingTitle = stringResource(R.string.starred_library_waiting_title)
+            row(waitingTitle, "pcloud", "biblioteca", "star", "estrella", "pending", "espera") {
+                val s by com.music.bitchord.data.library.StarredToLibrary.state.collectAsStateWithLifecycle()
+                var showWaiting by remember { mutableStateOf(false) }
+                SettingsRow(
+                    title = waitingTitle,
+                    subtitle = if (s.waiting.isEmpty()) stringResource(R.string.starred_library_none_waiting)
+                    else pluralStringResource(R.plurals.starred_library_waiting, s.waiting.size, s.waiting.size),
+                    onClick = { if (s.waiting.isNotEmpty()) showWaiting = true },
+                )
+                if (showWaiting) AlertDialog(
+                    onDismissRequest = { showWaiting = false },
+                    title = { Text(waitingTitle) },
+                    text = {
+                        Column(Modifier.heightIn(max = 420.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
+                            s.waiting.forEach { w ->
+                                Text(listOf(w.title, w.artist).filter { it.isNotBlank() }.joinToString(" · "))
+                                Text(stringResource(w.why.text), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 12.dp))
+                            }
+                        }
+                    },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            showWaiting = false
+                            com.music.bitchord.data.library.StarredToLibrary.retry()
+                        }) { Text(stringResource(R.string.starred_library_retry)) }
+                    },
+                    dismissButton = { TextButton(onClick = { showWaiting = false }) { Text(stringResource(R.string.done)) } },
+                )
+            }
+            val newArtistsTitle = stringResource(R.string.starred_library_new_artists)
+            row(newArtistsTitle, "pcloud", "biblioteca", "artist", "artista", "folder", "carpeta") {
+                val newArtists by com.music.bitchord.data.library.StarredToLibrary.newArtists.collectAsStateWithLifecycle()
+                SettingsSubRow(
+                    title = newArtistsTitle,
+                    subtitle = stringResource(R.string.starred_library_new_artists_subtitle),
+                    checked = newArtists,
+                    onCheckedChange = com.music.bitchord.data.library.StarredToLibrary::setNewArtists,
                 )
             }
             // BitChord Audio: everything on the phone backed up to pCloud's Music folder, on Wi-Fi.

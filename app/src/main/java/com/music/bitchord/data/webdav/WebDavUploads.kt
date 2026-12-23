@@ -427,7 +427,7 @@ object WebDavUploads {
             ?: "mp3"
     }
 
-    private fun mimeFor(extension: String): String = when (extension.lowercase(Locale.ROOT)) {
+    internal fun mimeFor(extension: String): String = when (extension.lowercase(Locale.ROOT)) {
         "mp3" -> "audio/mpeg"
         "m4a" -> "audio/mp4"
         "flac" -> "audio/flac"

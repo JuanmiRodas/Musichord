@@ -1891,6 +1891,27 @@
     <string name="video_pcloud_browse_tab">Explorar</string>
     <string name="video_pcloud_is_video_folder">Carpeta de vídeos</string>
     <string name="video_pcloud_empty_folder">No hay carpetas ni vídeos aquí</string>
+    <string name="starred_library_title">Guardar las canciones con estrella en la Biblioteca de pCloud</string>
+    <string name="starred_library_subtitle">Cada una va a la carpeta de su artista y su álbum en cuanto se descarga</string>
+    <plurals name="starred_library_waiting">
+        <item quantity="one">%1$d canción en espera</item>
+        <item quantity="many">%1$d canciones en espera</item>
+        <item quantity="other">%1$d canciones en espera</item>
+    </plurals>
+    <string name="starred_library_last">Última: %1$s</string>
+    <string name="starred_library_new_artists">Crear carpetas para artistas nuevos</string>
+    <string name="starred_library_new_artists_subtitle">Las canciones cuyo artista principal no tiene carpeta van a Otros artistas. Si está desactivado, se quedan en espera</string>
+    <string name="starred_library_waiting_title">Canciones con estrella que aún no están en pCloud</string>
+    <string name="starred_library_none_waiting">Ninguna en espera</string>
+    <string name="starred_library_retry">Reintentar ahora</string>
+    <string name="starred_library_not_saved">%1$s aún no está en la Biblioteca de pCloud</string>
+    <string name="starred_library_where">Puedes verlo en Ajustes, Canciones con estrella que aún no están en pCloud</string>
+    <string name="starred_library_why_turn">Espera su turno o una conexión Wi-Fi</string>
+    <string name="starred_library_why_download">Espera a que termine su descarga</string>
+    <string name="starred_library_why_no_folder">Su artista principal no tiene carpeta en la Biblioteca</string>
+    <string name="starred_library_why_artist">No está claro en qué carpeta de artista va</string>
+    <string name="starred_library_why_release">No está claro de qué álbum o single es</string>
+    <string name="starred_library_why_failed">No se ha podido subir. La app lo intentará de nuevo</string>
     <string name="phone_backup_title">Copia espejo de la música del móvil en pCloud (carpeta Music, con WiFi)</string>
     <string name="phone_backup_running">Subiendo %1$s, faltan %2$d</string>
     <string name="phone_backup_waiting">%1$d en pCloud, %2$d esperando WiFi</string>

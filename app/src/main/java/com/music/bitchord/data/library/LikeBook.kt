@@ -438,6 +438,8 @@ object LikeBook {
     /** Liked or un-liked by you on this phone — whether or not YouTube can be told now. */
     fun tap(id: String, song: Song?, like: Boolean) {
         val at = System.currentTimeMillis()
+        // Into your library in pCloud too, once it is downloaded.
+        if (like) StarredToLibrary.starred(id, song) else StarredToLibrary.unstarred(id)
         leftAlone.remove(id to like)
         later { b ->
             val was = b.isLiked(id)

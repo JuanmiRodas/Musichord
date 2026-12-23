@@ -285,6 +285,17 @@ object LibraryLinks {
 
     private fun fileKeyOf(path: String): String? = "w:" + Normalizer.normalize(LibraryRoot.name + "/" + path.trimStart('/'), Normalizer.Form.NFC)
 
+    /** Every folder of Biblioteca with a file or an alias the links know (the only trace of a folder of nothing but aliases). */
+    internal fun folders(): Set<String> {
+        val top = "w:" + LibraryRoot.name + "/"
+        val out = HashSet<String>()
+        runCatching {
+            db()?.rawQuery("SELECT k FROM keys WHERE k >= ? AND k < ?", arrayOf(top, top.dropLast(1) + "0"))
+                ?.use { c -> while (c.moveToNext()) out += c.getString(0).removePrefix(top).substringBeforeLast('/', "") }
+        }
+        return out
+    }
+
     /** The library file's id for [path] (relative to Biblioteca), as the series pages build it. */
     fun fileIdOf(path: String): String? = SeriesCatalog.libraryFileUrl(path)?.let(WebDavConfig::idFor)
 
