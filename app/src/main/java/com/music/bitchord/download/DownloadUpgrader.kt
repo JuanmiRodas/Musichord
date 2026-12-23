@@ -245,8 +245,11 @@ object DownloadUpgrader {
                         ?: com.music.bitchord.data.library.LibraryLinks.songFor(library)?.durationText)
                 }.getOrNull()
                 if (mine != null && theirs != null && kotlin.math.abs(mine - theirs) > 3) {
-                    TrackLog.d(TAG, "FLAC download kept: '${song.title}' is ${mine}s, Biblioteca's file ${theirs}s — another version")
-                    stillFlac++
+                    // Another version: downloaded again from the usual sources (never a FLAC now).
+                    TrackLog.d(TAG, "FLAC download: '${song.title}' is ${mine}s, Biblioteca's file ${theirs}s — another version; downloaded again")
+                    if (!upgradingNow.add(song.videoId)) continue
+                    try { if (again(app, song)) done++ else failed++ } finally { upgradingNow -= song.videoId }
+                    delay(PAUSE_MS)
                     continue
                 }
                 if (!upgradingNow.add(song.videoId)) continue
