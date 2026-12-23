@@ -237,6 +237,18 @@ object DownloadUpgrader {
                     delay(PAUSE_MS)
                     continue
                 }
+                // BitChord Audio: the same version only — its length within 3 s of the FLAC's.
+                val secsOf = { t: String? -> t?.split(':')?.mapNotNull { it.trim().toIntOrNull() }?.fold(0) { a, p -> a * 60 + p }?.takeIf { it > 0 } }
+                val mine = secsOf(song.durationText)
+                val theirs = runCatching {
+                    secsOf(com.music.bitchord.data.webdav.WebDavRepository.song(library)?.durationText
+                        ?: com.music.bitchord.data.library.LibraryLinks.songFor(library)?.durationText)
+                }.getOrNull()
+                if (mine != null && theirs != null && kotlin.math.abs(mine - theirs) > 3) {
+                    TrackLog.d(TAG, "FLAC download kept: '${song.title}' is ${mine}s, Biblioteca's file ${theirs}s — another version")
+                    stillFlac++
+                    continue
+                }
                 if (!upgradingNow.add(song.videoId)) continue
                 if (linked == null || flacPath(linked)) Downloads.libraryFileOverride[song.videoId] = library
                 try {
