@@ -340,15 +340,16 @@ object OwnLibrary {
      * together ("Greatest Hits" is as many albums as artists have one).
      */
     internal fun releasesOf(tracks: List<Song>, folder: (Song) -> String? = { releaseFolder(it.videoId) }): List<List<Song>> {
-        class Group(val by: HashSet<String>, val songs: ArrayList<Song>)
+        class Group(val by: HashSet<String>, val names: HashSet<String>, val songs: ArrayList<Song>)
         val groups = ArrayList<Group>()
         for (s in tracks) {
             val name = mainName(s.artist)
             val marks = setOfNotNull("a:" + OwnFileMatcher.key(name), folder(s)?.let { "f:$it" })
-            // The same artist in another script or order too ("Shikao Suga", "スガシカオ (Suga Shikao)").
-            val (same, rest) = groups.partition { g -> marks.any { it in g.by } || g.songs.any { OwnFileMatcher.sameArtist(mainName(it.artist), name) } }
-            val into = same.firstOrNull() ?: Group(HashSet(), ArrayList())
-            same.drop(1).forEach { into.by += it.by; into.songs += it.songs }
+            // The same artist written otherwise too ("Shikao Suga", "スガシカオ (Suga Shikao)").
+            val (same, rest) = groups.partition { g -> marks.any { it in g.by } || g.names.any { samePerson(it, name) } }
+            val into = same.firstOrNull() ?: Group(HashSet(), HashSet(), ArrayList())
+            same.drop(1).forEach { into.by += it.by; into.names += it.names; into.songs += it.songs }
+            into.names += name
             into.by += marks
             into.songs += s
             groups.clear()
@@ -366,7 +367,12 @@ object OwnLibrary {
     internal fun releaseBy(releases: List<List<Song>>, by: String?): List<Song> =
         if (by.isNullOrBlank()) releases.maxByOrNull { it.size }.orEmpty()
         else releases.firstOrNull { r -> r.any { it.artist == by } }
-            ?: releases.firstOrNull { r -> r.any { OwnFileMatcher.sameArtist(mainName(it.artist), by) || OwnFileMatcher.sameArtist(it.artist, by) } }.orEmpty()
+            ?: releases.firstOrNull { r -> r.any { samePerson(mainName(it.artist), mainName(by)) } }
+            ?: by.split(PARTS).filter { it.isNotBlank() }.let { names ->
+                releases.firstOrNull { r -> r.any { s -> s.artist.split(PARTS).any { a -> names.any { samePerson(a, it) } } } }
+            }
+            // A longer credit of theirs ("FictionJunction YUUKA"), when no other release could be meant.
+            ?: releases.filter { r -> r.any { longerCredit(mainName(it.artist), mainName(by)) } }.singleOrNull().orEmpty()
 
     /**
      * BitChord Audio: the page of your pCloud album [name] that [by] is on, or null when they have
@@ -600,6 +606,63 @@ object OwnLibrary {
         val ra = read(a) ?: return false
         val rb = read(b) ?: return false
         return ra.isNotEmpty() && ra == rb
+    }
+
+    /**
+     * The same artist however the credit writes them: [sameName] of the name or of what its brackets
+     * add ("Ayumi Hamasaki (浜崎あゆみ)"), its official Latin name, a number said or written ("La 5ª
+     * Estación", "La Quinta Estación") and long vowels ("MAHO-DO", "MAHO-Dou"). Never one name inside
+     * another: "LiSA" is not "ELISA", nor "Hitomi" Hitomi Shimatani.
+     */
+    internal fun samePerson(a: String, b: String): Boolean {
+        if (a == b) return true
+        val pair = if (a < b) a to b else b to a
+        personMemo[pair]?.let { return it }
+        val theirs = writings(b)
+        val same = writings(a).any { x -> theirs.any { y -> sameName(x, y) || spoken(x).let { it.isNotEmpty() && it == spoken(y) } } }
+        // Without the reading dictionary yet, a "no" may be only that.
+        if (same || com.music.bitchord.data.sources.JapaneseReading.ready) {
+            if (personMemo.size > 20_000) personMemo.clear()
+            personMemo[pair] = same
+        }
+        return same
+    }
+
+    private val personMemo = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Boolean>()
+    private val BRACKETED = Regex("""[(（\[【]([^)）\]】]+)[)）\]】]?""")
+    private val VOICE = Regex("""(?i)^\s*cv\s*[.:：]?\s*""")
+
+    private fun writings(credit: String): Set<String> {
+        val names = listOf(credit, credit.replace(BRACKETED, " ")) + BRACKETED.findAll(credit).map { it.groupValues[1].replace(VOICE, "") }
+        val official = names.mapNotNull { n ->
+            com.music.bitchord.data.names.OfficialNames.run { get(com.music.bitchord.data.names.OfficialNames.Kind.ARTIST, n.trim(), null) }?.takeIf { it.source.official }?.latin
+        }
+        return (names + official).map { it.trim() }.filterTo(LinkedHashSet()) { it.isNotEmpty() }
+    }
+
+    /** A Latin name's words as said, in any order; none for another script's or for nobody's. */
+    private fun spoken(name: String): List<String> {
+        if (!WebDavRepository.named(name) || name.any { it.code > 0x2FF && it.isLetter() }) return emptyList()
+        return NameText.searchable(name).split(' ').filter { it.isNotEmpty() }
+            .map { w -> ORDINALS[w] ?: w.replace("ou", "o").replace("oo", "o").replace("uu", "u").replace(LONG_O, "o") }.sorted()
+    }
+
+    private val LONG_O = Regex("oh$")
+    private val ORDINALS: Map<String, String> = buildMap {
+        val es = listOf("primer", "segund", "tercer", "cuart", "quint", "sext", "septim", "octav", "noven", "decim")
+        val en = listOf("first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth")
+        for (i in 1..10) {
+            for (end in listOf("a", "o")) { put("$i$end", "#$i"); put(es[i - 1] + end, "#$i") }
+            put(en[i - 1], "#$i")
+            put(i.toString() + when (i) { 1 -> "st"; 2 -> "nd"; 3 -> "rd"; else -> "th" }, "#$i")
+        }
+    }
+
+    /** One credit is the other and more, by whole words, and the shorter is long enough to be nobody else's. */
+    private fun longerCredit(a: String, b: String): Boolean {
+        val x = spoken(a).toSet(); val y = spoken(b).toSet()
+        val (short, long) = if (x.size <= y.size) x to y else y to x
+        return short.isNotEmpty() && long.containsAll(short) && (short.size > 1 || short.first().length >= 8)
     }
 
     /** The names an artist's page gives its shelves. */

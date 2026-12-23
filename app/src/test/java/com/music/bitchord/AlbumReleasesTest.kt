@@ -37,4 +37,28 @@ class AlbumReleasesTest {
         assertEquals("Live: 2019", LocalGroups.albumNameOf(id))
         assertEquals("local:webdav", LocalGroups.folderOf(id))
     }
+
+    @Test
+    fun `one artist written in several ways is one`() {
+        listOf(
+            "La 5ª Estación" to "La Quinta Estacion", "La 5a Estación" to "La Quinta Estación",
+            "浜崎あゆみ" to "Ayumi Hamasaki (浜崎あゆみ)", "Hikaru Utada" to "Utada Hikaru (宇多田ヒカル)",
+            "L'Arc-en-Ciel" to "L'Arc~en~Ciel (ラルク アン シエル)", "MAHO-DO" to "MAHO-Dou", "Loïc Nottet" to "Loic Nottet",
+            "Haruhi Suzumiya (CV: Aya Hirano)" to "平野綾 (Aya Hirano)",
+        ).forEach { (a, b) ->
+            assertTrue("$a = $b", OwnLibrary.samePerson(a, b))
+            assertEquals("$a = $b", 1, releases(song("a", a) to "x", song("b", b) to "y").size)
+        }
+    }
+
+    @Test
+    fun `alike names of different artists stay apart`() {
+        listOf(
+            "LiSA" to "ELISA", "Akira" to "Shakira", "Hitomi" to "Hitomi Shimatani (島谷ひとみ)", "Madonna" to "The Blessed Madonna",
+            "Miho Komatsu (小松未歩)" to "Miho Fukuhara (福原美穂)", "THE YELLOW MONKEY" to "Namie Amuro (安室奈美恵)", "Kyoko (杏子)" to "Kyoko Koizumi (小泉今日子)",
+        ).forEach { (a, b) ->
+            assertEquals("$a / $b", 2, releases(song("a", a) to "x", song("b", b) to "y").size)
+            assertTrue("$a / $b", OwnLibrary.releaseBy(releases(song("a", a) to "x"), b).isEmpty())
+        }
+    }
 }
