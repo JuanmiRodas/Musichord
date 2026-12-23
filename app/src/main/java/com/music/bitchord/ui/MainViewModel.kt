@@ -4780,6 +4780,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
         com.music.bitchord.data.TrackLog.d("BitChord", "series page '${page.title}' (v3): ${page.shows.size} seasons, tabs ${page.sections.joinToString { "${it.id} ${it.count}" }}")
         if (first.isNotEmpty()) loadSeriesSection(browseId, first)
+        // Its new openings and endings, once a week at most: they show the next time it is opened.
+        com.music.bitchord.data.catalog.SeriesNews.visited(getApplication(), page)
         // The header: one of your videos of the series, muted, from a random moment — on Wi-Fi only.
         val art = page.art ?: return
         if (page.heroVideos.isEmpty() || AppSettings.meteredConnection.value != false) return

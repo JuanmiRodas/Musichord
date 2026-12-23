@@ -340,6 +340,38 @@ La app nunca escribe en `catalog/`. Cada cambio es una línea que se añade a
   `{ "ids": ["e-…"], "failed": [{ "id": "e-…", "why": "…" }] }`. Hasta entonces la app aplica ella misma los
   cambios al mostrar la página (`SeriesEdits`, `ThemeEdits`); los que fallan los sigue mostrando.
 
+### 8.2 Openings y endings nuevos, encontrados por la app
+
+Al abrir la página de un anime, si ha pasado al menos una semana desde la última comprobación de esa
+serie, la app busca en AnimeThemes los openings y endings que le faltan (`SeriesNews`, `NewThemes`). No hay
+comprobaciones de fondo. Lo encontrado se ve la siguiente vez que se abre. Las páginas con `sagas` y los
+juegos no se comprueban. Cada hallazgo es una línea más de `series-edits/<dispositivo>.jsonl`:
+
+```jsonc
+{ "id": "e-…", "at": 1766504331000, "via": "auto",       // "phone" es lo que cambia Juanmi
+  "series": "anime/one-piece", "seriesName": "One Piece",
+  "op": "add",                                           // o "set": la canción que faltaba ya ha salido
+  "section": "openings", "show": "one-piece", "slot": "OP28", "rec": "none:be4d9ef8791e",
+  "entry": { "slot": "OP28", "no": 28, "show": "one-piece", "episodes": "1123-", "song": { /* §4 */ } },
+  "source": { "site": "animethemes", "anime": "one_piece", "theme": "OP28", "video": "OnePiece-OP28.webm" },
+  "season": { "id": "…", "names": { "canonical": "…", "en": "…", "jp": "…" }, "years": [2026, 2026] } }
+```
+
+- Solo se añade lo que va detrás del último que la página tiene de ese anime; de un anime de este año o del
+  anterior, también sus primeros. Un hueco anterior no se rellena.
+- Lo de Juanmi manda. Un `add` con `via: "auto"` no se aplica (y se da por aplicado) si ya hay una entrada con
+  ese `show` y `slot`, sea cual sea su `rec`, o si un `remove` suyo anterior quitó la de ese `show` y `slot`. Un
+  `set` con `via: "auto"` solo se aplica si la entrada con ese `show`, `slot` y `rec` sigue ahí. La app no vuelve a
+  proponer un tema que ya añadió ni una canción que Juanmi quitó o cambió.
+- `song`: el archivo de Biblioteca o, si no, la canción de YouTube Music, y solo si es seguro que es esa
+  grabación entera. Si no, `rec: "none:"` más las 12 primeras cifras
+  hexadecimales del sha1 de `animethemes|<anime>|<tema>` (los de `source`), y `play: null`, sin `library` ni `ytm`: sale atenuada, y
+  se vuelve a buscar cada semana.
+- `season` solo va cuando `show` no está en `shows` de `page.json`: hay que añadirla al final de `shows`. Si la página no
+  tenía `shows`, antes va el de la propia serie, con el `id` de la página; sus entradas siguen sin `show` y la app
+  las muestra como del primero.
+- La canción lleva siempre título y artista: un tema sin cantante en AnimeThemes espera a la siguiente vez.
+
 ## 9. Registro de cambios en la biblioteca
 
 Cada cambio en archivos de `Biblioteca` (renombrar, etiquetas, portada, alias) queda en

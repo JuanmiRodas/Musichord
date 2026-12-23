@@ -86,8 +86,13 @@ object AnimeThemes {
         }
     """.trimIndent()
 
-    private fun graphql(q: String): List<Theme>? {
-        val body = JSONObject().put("query", QUERY).put("variables", JSONObject().put("q", q)).toString()
+    private fun graphql(q: String): List<Theme>? =
+        post(QUERY, JSONObject().put("q", q))?.optJSONObject("search")?.optJSONArray("animethemes")
+            ?.let { runCatching { parseGraph(it) }.getOrNull() }
+
+    /** The `data` its GraphQL service answers [query] with; null when it doesn't answer. */
+    private fun post(query: String, variables: JSONObject = JSONObject()): JSONObject? {
+        val body = JSONObject().put("query", query).put("variables", variables).toString()
             .toRequestBody("application/json".toMediaType())
         val text = runCatching {
             Http.client.newCall(
@@ -105,11 +110,141 @@ object AnimeThemes {
         return runCatching {
             val root = JSONObject(text)
             root.optJSONArray("errors")?.let { e -> TrackLog.w(TAG, "AnimeThemes: GraphQL: ${e.optJSONObject(0)?.optString("message")}") }
-            val data = root.optJSONObject("data")?.optJSONObject("search")?.optJSONArray("animethemes")
-                ?: return@runCatching null
-            parseGraph(data)
+            root.optJSONObject("data")
         }.getOrNull()
     }
+
+    // ── A series' own themes, for the ones its page hasn't got (SeriesNews) ──
+
+    /** One anime of AnimeThemes: its names (romaji, English, native), its year and its openings and endings. */
+    class Anime(
+        val slug: String,
+        val romaji: String,
+        val english: String?,
+        val native: String?,
+        val year: Int?,
+        val format: String?,
+        val themes: List<Aired>,
+    ) {
+        val names: List<String> get() = listOfNotNull(romaji, english, native)
+    }
+
+    /** Who sings a theme: the name, in Japanese script too, and the character it is sung as. */
+    class Credit(val name: String, val native: String?, val character: String?)
+
+    /** An opening or ending of an anime, with what its page needs of it. */
+    class Aired(
+        val theme: Theme,
+        val ending: Boolean,
+        /** OP2 → 2; an only opening ("OP") is the first. */
+        val number: Int,
+        val episodes: String?,
+        /** The file names of all its videos. */
+        val videos: Set<String>,
+        val credits: List<Credit>,
+        /** Its song on YouTube Music, when AnimeThemes links it. */
+        val youTubeId: String?,
+    )
+
+    /** The anime (slug → the slugs of its series) the videos [names] ("OnePiece-OP28.webm") are of. */
+    suspend fun animeOf(names: Collection<String>): Map<String, Set<String>>? = withContext(Dispatchers.IO) {
+        val out = LinkedHashMap<String, Set<String>>()
+        for (few in names.distinct().chunked(VIDEOS_AT_ONCE)) {
+            val fields = few.mapIndexed { i, n ->
+                "v$i: videoPagination(first: 1, basename: ${JSONObject.quote(n)}) { data { animethemeentries { nodes { animetheme { anime { slug series { nodes { slug } } } } } } } }"
+            }
+            val data = post("query { ${fields.joinToString(" ")} }") ?: return@withContext null
+            for (i in few.indices) {
+                val anime = data.optJSONObject("v$i")?.nodes("data")?.firstOrNull()?.nodes("animethemeentries")?.firstOrNull()
+                    ?.optJSONObject("animetheme")?.optJSONObject("anime") ?: continue
+                out[anime.optString("slug")] = anime.nodes("series").mapTo(HashSet()) { it.optString("slug") }
+            }
+        }
+        out
+    }
+
+    /** The anime AnimeThemes finds under [name], as [animeOf] gives them, by all their names. */
+    suspend fun named(name: String): List<Pair<Anime, Set<String>>>? = withContext(Dispatchers.IO) {
+        val data = post(
+            "query(${'$'}q: String!) { animePagination(first: 10, search: ${'$'}q) { data { slug year format title { romaji english native } series { nodes { slug } } } } }",
+            JSONObject().put("q", name),
+        ) ?: return@withContext null
+        data.optJSONObject("animePagination")?.nodes("data").orEmpty().mapNotNull { o ->
+            animeFrom(o)?.let { it to o.nodes("series").mapTo(HashSet()) { s -> s.optString("slug") } }
+        }
+    }
+
+    /** The slugs of the anime of [series] from the year [since] on. */
+    suspend fun seriesSince(series: Collection<String>, since: Int): Set<String>? = withContext(Dispatchers.IO) {
+        val slugs = series.filter { SLUG.matches(it) }
+        if (slugs.isEmpty()) return@withContext emptySet()
+        val fields = slugs.mapIndexed { i, s -> "s$i: series(slug: \"$s\") { anime(year_greater: ${since - 1}) { nodes { slug } } }" }
+        val data = post("query { ${fields.joinToString(" ")} }") ?: return@withContext null
+        slugs.indices.flatMap { data.optJSONObject("s$it")?.nodes("anime").orEmpty() }.mapTo(LinkedHashSet()) { it.optString("slug") }
+    }
+
+    /** The anime [slugs] with their openings and endings, but for those of another language's version. */
+    suspend fun animes(slugs: Collection<String>): List<Anime>? = withContext(Dispatchers.IO) {
+        val out = ArrayList<Anime>()
+        for (few in slugs.filter { SLUG.matches(it) }.distinct().chunked(ANIME_AT_ONCE)) {
+            val fields = few.mapIndexed { i, s -> "a$i: anime(slug: \"$s\") { ...all }" }
+            val data = post("query { ${fields.joinToString(" ")} } $ANIME_FIELDS") ?: return@withContext null
+            for (i in few.indices) data.optJSONObject("a$i")?.let(::animeFrom)?.let(out::add)
+        }
+        out
+    }
+
+    private const val VIDEOS_AT_ONCE = 20
+    private const val ANIME_AT_ONCE = 5
+    private val SLUG = Regex("[A-Za-z0-9_-]+")
+
+    private val ANIME_FIELDS = """
+        fragment all on Anime {
+          slug year format
+          title { romaji english native }
+          animethemes(type_in: [OP, ED]) {
+            type sequence slug
+            group { slug }
+            anime { slug title { romaji } }
+            song {
+              title { romaji native }
+              performances { as alias artist { name { main native } } }
+              resources(site: YOUTUBE_MUSIC) { nodes { link } }
+            }
+            animethemeentries { version episodes videos { nodes { basename link resolution nc audio { basename link } } } }
+          }
+        }
+    """.trimIndent()
+
+    private fun JSONObject.text(k: String): String? = if (isNull(k)) null else optString(k).takeIf { it.isNotBlank() }
+
+    private fun animeFrom(o: JSONObject): Anime? {
+        val title = o.optJSONObject("title")
+        val romaji = title?.text("romaji") ?: return null
+        val themes = o.nodes("animethemes").mapNotNull { t ->
+            // "OP1-EN": the opening of a dub.
+            if (!t.isNull("group") && t.has("group")) return@mapNotNull null
+            // One with no video yet hasn't aired: it comes the next time.
+            val theme = parseGraph(JSONArray().put(t)).firstOrNull() ?: return@mapNotNull null
+            val song = t.optJSONObject("song")
+            val entries = t.nodes("animethemeentries").sortedBy { it.optInt("version", 1) }
+            Aired(
+                theme = theme,
+                ending = t.optString("type") == "ED",
+                number = t.optInt("sequence", 0).takeIf { it > 0 } ?: 1,
+                episodes = entries.mapNotNull { it.text("episodes") }.distinct().joinToString(", ").takeIf { it.isNotBlank() },
+                videos = entries.flatMap { it.nodes("videos") }.mapNotNullTo(HashSet()) { it.text("basename") },
+                credits = song?.nodes("performances").orEmpty().mapNotNull { p ->
+                    val name = p.optJSONObject("artist")?.optJSONObject("name")
+                    (p.text("alias") ?: name?.text("main"))?.let { Credit(it, name?.text("native"), p.text("as")) }
+                }.distinctBy { it.name },
+                youTubeId = song?.nodes("resources").orEmpty().firstNotNullOfOrNull { r -> r.text("link")?.let { YOUTUBE_ID.find(it) }?.groupValues?.get(1) },
+            )
+        }
+        return Anime(o.optString("slug"), romaji, title.text("english"), title.text("native"), o.optInt("year", 0).takeIf { it > 0 }, o.text("format"), themes)
+    }
+
+    private val YOUTUBE_ID = Regex("[?&]v=([A-Za-z0-9_-]{11})")
 
     private fun JSONObject.nodes(name: String): List<JSONObject> {
         val v = opt(name)
@@ -252,8 +387,11 @@ object AnimeThemes {
         (runCatching { OwnFileMatcher.allKeys(s) }.getOrDefault(emptySet()).map { it.removePrefix("~") } + fold(s))
             .filter { it.length >= 2 }.toSet()
 
-    internal fun sameTitle(song: Song, t: Theme): Boolean {
-        val mine = titleKeys(song.title)
+    internal fun sameTitle(song: Song, t: Theme): Boolean = sameTitle(listOf(song.title), t)
+
+    /** Whether a song that goes by [names] has [t]'s title. */
+    internal fun sameTitle(names: List<String>, t: Theme): Boolean {
+        val mine = names.flatMap(::titleKeys).toSet()
         val theirs = titleKeys(t.title) + (t.titleNative?.let(::titleKeys) ?: emptySet())
         val foldedMine = mine.map(::fold).toSet()
         val foldedTheirs = theirs.map(::fold).toSet()

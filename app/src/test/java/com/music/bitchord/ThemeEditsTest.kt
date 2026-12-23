@@ -40,6 +40,16 @@ class ThemeEditsTest {
         assertEquals(once, apply(*steps, on = once))
     }
 
+    @Test fun whatTheAppFindsNeverTakesAPlace() {
+        val found = Key("s1", "OP2", "theme:x")
+        assertEquals(base, apply(Step(Op.ADD, found, found, auto = true)))
+        // Its song, found later: only if it is still there as it was.
+        assertEquals(base, apply(Step(Op.SET, found, Key("s1", "OP2", "y"), auto = true)))
+        val op3 = Key("s1", "OP3", "theme:x")
+        val song = Key("s1", "OP3", "y")
+        assertEquals(song, apply(Step(Op.ADD, op3, op3, auto = true), Step(Op.SET, op3, song, auto = true))[2])
+    }
+
     @Test fun undoneIsAsItWas() {
         val x = Key("s1", "OP2", "x")
         assertEquals(base, apply(set(base[1], x), set(x, base[1])))

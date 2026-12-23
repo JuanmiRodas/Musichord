@@ -46,6 +46,7 @@ object SeriesEdits {
     const val OPENINGS = "openings"
     const val ENDINGS = "endings"
     private const val CREATE = "series"
+    private const val AUTO = "auto"
 
     /** Where a row of a page comes from: its section and its entry in the catalog, its season named. */
     class Place(val section: String, val entry: JSONObject) {
@@ -65,6 +66,12 @@ object SeriesEdits {
         val undoes = json.text("undoes")
         /** Two lines that are one change (an opening made an ending) have the same one. */
         val group = json.text("group")
+        /** Found by the app ([SeriesNews]), not a change of yours. */
+        val auto = json.optString("via") == AUTO
+        /** The theme of AnimeThemes it was made from ("one_piece/OP28"). */
+        val theme = json.optJSONObject("source")?.let { "${it.optString("anime")}/${it.optString("theme")}" }
+        /** The season it is of, when the page hadn't got it. */
+        val season: JSONObject? = json.optJSONObject("season")
     }
 
     @Volatile private var dir: File? = null
@@ -139,12 +146,59 @@ object SeriesEdits {
 
     /** The entries of [section] of the page [series], [base] being the catalog's. */
     fun entries(series: String, section: String, base: List<JSONObject>, shows: List<String>): List<JSONObject> {
-        val steps = pending.filter { it.series == series && it.section == section }.mapNotNull { e ->
+        val steps = pending.filter { it.series == series && it.section == section && !(it.auto && it.op == "add" && takenOff(it)) }.mapNotNull { e ->
             val op = when (e.op) { "set" -> ThemeEdits.Op.SET; "add" -> ThemeEdits.Op.ADD; "remove" -> ThemeEdits.Op.REMOVE; else -> return@mapNotNull null }
-            ThemeEdits.Step(op, e.key, e.entry)
+            ThemeEdits.Step(op, e.key, e.entry, e.auto)
         }
         return if (steps.isEmpty()) base else ThemeEdits.apply(base, steps, shows, ::keyOf)
     }
+
+    /** Whether you had taken off what was at the place of [e] before the app found it. */
+    private fun takenOff(e: Edit): Boolean = history().any { it.isRemovalAt(e.series, e.section, e.key.show, e.key.slot) && it.at < e.at }
+
+    private fun Edit.isRemovalAt(series: String, section: String?, show: String?, slot: String?) =
+        !auto && op == "remove" && this.series == series && this.section == section && key.show == show && key.slot == slot
+
+    /** Every change made, the ones the catalog has too. */
+    private fun history(): List<Edit> = mine + others.values.flatten()
+
+    /** What the changes already made to [series] say of a theme the app finds for it. */
+    class Decided internal constructor(
+        /** Themes put on the page before ("one_piece/OP28"): never again, wherever they are now. */
+        val themes: Set<String>,
+        /** Places you took a song off: its section, season and label. */
+        val places: Set<Triple<String?, String?, String?>>,
+        /** The songs you took off or replaced, by all the names of each. */
+        val songs: List<List<String>>,
+    )
+
+    fun decided(series: String): Decided {
+        val here = history().filter { it.series == series }
+        val yours = here.filter { !it.auto }
+        return Decided(
+            here.mapNotNullTo(HashSet()) { it.theme },
+            yours.filter { it.op == "remove" }.mapTo(HashSet()) { Triple(it.section, it.key.show, it.key.slot) },
+            yours.filter { it.op == "remove" || it.op == "set" }.mapNotNull { e ->
+                // A place or a number corrected isn't a song taken off.
+                e.before?.optJSONObject("song")?.takeIf { e.op == "remove" || it.text("rec") != e.entry?.optJSONObject("song")?.text("rec") }?.let(::namesOf)
+            },
+        )
+    }
+
+    /** Every name of the catalog's [song]. */
+    fun namesOf(song: JSONObject): List<String> {
+        val n = song.optJSONObject("names") ?: return emptyList()
+        val romaji = n.optJSONArray("romaji")?.let { a -> (0 until a.length()).map { a.optString(it) } } ?: listOfNotNull(n.text("romaji"))
+        return (listOfNotNull(n.text("canonical"), n.text("jp"), n.text("en")) + romaji).filter { it.isNotBlank() }.distinct()
+    }
+
+    /** The seasons of [series] the app found that the catalog hasn't got, with a song still in them. */
+    fun seasons(series: String): List<JSONObject> = pending.filter { e ->
+        e.series == series && e.season != null && e.op == "add" && !takenOff(e) &&
+            pending.none { it.at > e.at && it.series == series && it.op == "remove" && it.isAt(e) }
+    }.mapNotNull { it.season }.distinctBy { it.optString("id") }
+
+    private fun Edit.isAt(e: Edit) = section == e.section && key.show == e.key.show && key.slot == e.key.slot
 
     private fun keyOf(entry: JSONObject) = ThemeEdits.Key(entry.text("show"), entry.text("slot"), entry.optJSONObject("song")?.text("rec"))
 
@@ -249,6 +303,25 @@ object SeriesEdits {
         return series
     }
 
+    // ── What the app finds by itself ───────────────────────────────────────
+
+    /**
+     * [entry] (with its song) found for [section] of [page]: added like one of yours, but told apart
+     * from them and never in the place of anything. [source]: the theme it was made from; [season]:
+     * its season, when the page hasn't got it. The page open isn't changed: it shows the next time.
+     */
+    fun found(page: SeriesV3.Page, section: String, entry: JSONObject, source: JSONObject, season: JSONObject?) {
+        val o = line(page, "add", section, entry).put("via", AUTO).put("entry", entry).put("source", source)
+        season?.let { o.put("season", it) }
+        record(o, quiet = true)
+    }
+
+    /** The [song] of an entry [found] without one: only while it is still there as it was. */
+    fun sourced(page: SeriesV3.Page, place: Place, song: JSONObject) {
+        val entry = copy(place.entry).put("song", song)
+        record(line(page, "set", place.section, place.entry).put("via", AUTO).put("entry", entry).put("before", place.entry), quiet = true)
+    }
+
     private fun blank(series: String, name: String, op: String): JSONObject {
         return stamped(JSONObject()).put("via", "phone").put("series", series).put("seriesName", name).put("op", op)
     }
@@ -260,13 +333,13 @@ object SeriesEdits {
     }
 
     @Synchronized
-    private fun record(o: JSONObject) {
+    private fun record(o: JSONObject, quiet: Boolean = false) {
         val e = Edit(o)
         mine = mine + e
         save("$device.jsonl", mine)
         arrange()
-        TrackLog.d(TAG, "series edits: ${e.op} ${e.series} ${e.section.orEmpty()} ${e.key.show.orEmpty()} ${e.key.slot.orEmpty()} ${e.key.rec.orEmpty()} → ${e.entry?.optJSONObject("song")?.text("rec").orEmpty()}")
-        _changed.tryEmit(e.series)
+        TrackLog.d(TAG, "series edits: ${if (e.auto) "found, " else ""}${e.op} ${e.series} ${e.section.orEmpty()} ${e.key.show.orEmpty()} ${e.key.slot.orEmpty()} ${e.key.rec.orEmpty()} → ${e.entry?.optJSONObject("song")?.text("rec").orEmpty()}")
+        if (quiet) SeriesV3.forget(SeriesCatalog.PREFIX + e.series) else _changed.tryEmit(e.series)
         soon?.cancel()
         soon = scope.launch { delay(4_000); refresh(force = true) }
     }
@@ -274,7 +347,7 @@ object SeriesEdits {
     /** The last change made here to [series] that hasn't been taken back; null when there is none. */
     private fun lastOf(series: String): Edit? {
         val undone = mine.mapNotNullTo(HashSet()) { it.undoes }
-        return mine.lastOrNull { it.series == series && it.op != CREATE && it.undoes == null && it.id !in undone }
+        return mine.lastOrNull { it.series == series && it.op != CREATE && !it.auto && it.undoes == null && it.id !in undone }
     }
 
     fun canUndo(series: String): Boolean = lastOf(series) != null

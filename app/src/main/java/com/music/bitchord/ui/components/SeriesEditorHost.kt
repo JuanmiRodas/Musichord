@@ -543,10 +543,10 @@ private fun ThemesEditor(request: SeriesEditor.Edit, preview: SongPreview, onOpe
                             if (list.isEmpty()) item(key = "none-$ending") {
                                 Text(stringResource(R.string.series_none_yet), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                             }
-                            val seasons = list.map { it.place?.show }.distinct().size > 1
+                            val seasons = list.map { it.show }.distinct().size > 1
                             itemsIndexed(list, key = { i, track -> "$ending-$i-${track.key}" }) { i, track ->
-                                if (seasons && (i == 0 || list[i - 1].place?.show != track.place?.show)) {
-                                    Text(t.page.showTitle(track.place?.show).orEmpty(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
+                                if (seasons && (i == 0 || list[i - 1].show != track.show)) {
+                                    Text(t.page.showTitle(track.show).orEmpty(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
                                 }
                                 ThemeRow(
                                     track, preview,

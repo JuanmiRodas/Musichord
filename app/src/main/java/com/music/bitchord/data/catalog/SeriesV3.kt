@@ -94,6 +94,11 @@ object SeriesV3 {
         val canonical: String = title,
     ) {
         val browseId: String get() = "${SeriesCatalog.PREFIX}$kind/$id"
+        /**
+         * The season of its songs that say none, on a page that had no seasons until a new one came:
+         * the first, which has the page's own id. Null on any other page.
+         */
+        val firstShow: String? get() = shows.firstOrNull()?.id?.takeIf { it == id && shows.size > 1 }
         fun showTitle(id: String?): String? = shows.firstOrNull { it.id == id }?.title
     }
 
@@ -225,7 +230,12 @@ object SeriesV3 {
             VideoRef.decode(r)?.let(::playable)?.takeIf { it.site == VideoRef.Site.PCLOUD }?.id
         }
         // A game page lists its games ("entries") where a series lists its seasons.
-        val shows = (o.optJSONArray("shows") ?: o.optJSONArray("entries")).objects().map { s ->
+        val listed = (o.optJSONArray("shows") ?: o.optJSONArray("entries")).objects()
+        // A new season the app found, until the Mac lists it.
+        val more = SeriesEdits.seasons("$kind/$id").filter { s -> listed.none { it.optString("id") == s.optString("id") } }
+        // A page with no seasons gets its own as the first one with it, as the Mac does: its id is the page's.
+        val own = if (listed.isEmpty() && more.isNotEmpty()) listOf(JSONObject().put("id", id).put("names", names ?: JSONObject())) else emptyList()
+        val shows = (own + listed + more).map { s ->
             val sn = s.optJSONObject("names")
             val showYears = s.optJSONArray("years")?.let { a -> listOf(a.optInt(0, 0), a.optInt(1, 0)).filter { it > 0 }.distinct().joinToString("–") }
             Show(
@@ -404,7 +414,7 @@ object SeriesV3 {
     private fun parse(page: Page, o: JSONObject, out: MutableList<Item>, library: LibraryJoin, lastShow: String?, section: String? = null): String? {
         var shown = lastShow
         o.optJSONArray("entries").objects().forEach { e ->
-            val show = e.optString("show").takeIf { it.isNotBlank() } ?: o.optString("show").takeIf { it.isNotBlank() }
+            val show = e.optString("show").takeIf { it.isNotBlank() } ?: o.optString("show").takeIf { it.isNotBlank() } ?: page.firstShow
             if (show != null && show != shown) {
                 shown = show
                 out += Item.Heading(page.showTitle(show) ?: show, show)

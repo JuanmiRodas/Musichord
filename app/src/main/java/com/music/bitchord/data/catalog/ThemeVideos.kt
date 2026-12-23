@@ -22,6 +22,9 @@ object ThemeVideos {
         return all[keyOf(rec)]?.let(::refOf)
     }
 
+    /** Every song linked, as [keyOf] writes it, to its video's file name; empty when they can't be read. */
+    suspend fun all(): Map<String, String> = videos ?: read().orEmpty()
+
     /** A YouTube id as it is written: its capitals tell it apart from another. */
     internal fun keyOf(rec: String): String =
         rec.trim().let { if (it.startsWith("ytm:")) it else it.removePrefix("bc:").trim().lowercase() }

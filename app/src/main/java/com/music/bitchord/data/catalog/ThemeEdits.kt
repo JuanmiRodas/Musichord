@@ -14,8 +14,11 @@ object ThemeEdits {
 
     enum class Op { SET, ADD, REMOVE }
 
-    /** [key]: the entry changed or taken off (its own place, for one added); [entry]: what goes there. */
-    class Step<E>(val op: Op, val key: Key, val entry: E?)
+    /**
+     * [key]: the entry changed or taken off (its own place, for one added); [entry]: what goes there.
+     * [auto]: found by the app, not chosen by hand: it never takes the place of anything ([SeriesNews]).
+     */
+    class Step<E>(val op: Op, val key: Key, val entry: E?, val auto: Boolean = false)
 
     /** [base] with [steps] applied in order. [shows]: the page's seasons, in its order. */
     fun <E> apply(base: List<E>, steps: List<Step<E>>, shows: List<String>, keyOf: (E) -> Key): List<E> {
@@ -23,13 +26,17 @@ object ThemeEdits {
         for (step in steps) {
             when (step.op) {
                 Op.REMOVE -> out.indexOfFirst { keyOf(it) == step.key }.takeIf { it >= 0 }?.let(out::removeAt)
-                Op.ADD -> step.entry?.let { e -> if (out.none { keyOf(it) == keyOf(e) }) insert(out, e, shows, keyOf) }
+                Op.ADD -> step.entry?.let { e ->
+                    val to = keyOf(e)
+                    val there = out.any { val k = keyOf(it); k == to || (step.auto && k.show == to.show && k.slot == to.slot) }
+                    if (!there) insert(out, e, shows, keyOf)
+                }
                 Op.SET -> {
                     val e = step.entry ?: continue
                     val to = keyOf(e)
                     var at = out.indexOfFirst { keyOf(it) == step.key }
                     // Done already, or its place taken by another song since the change was made.
-                    if (at < 0 && out.any { keyOf(it) == to }) continue
+                    if (at < 0 && (step.auto || out.any { keyOf(it) == to })) continue
                     if (at < 0) at = out.indexOfFirst { val k = keyOf(it); k.show == step.key.show && k.slot == step.key.slot }
                     when {
                         at < 0 -> insert(out, e, shows, keyOf)
