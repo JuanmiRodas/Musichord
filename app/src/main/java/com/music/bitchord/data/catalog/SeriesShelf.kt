@@ -77,7 +77,12 @@ object SeriesShelf {
     private fun publish() {
         val rows = rows()
         if (rows.isEmpty()) return
-        val next = arrange(rows.map { SeriesCard(SeriesCatalog.PREFIX + it.key, it.title, it.image, letterOf(it.title), likes[it.key] ?: 0) }, rows.map { it.songs })
+        val next = arrange(rows.map {
+            SeriesCard(
+                SeriesCatalog.PREFIX + it.key, it.title, it.image, letterOf(it.title), likes[it.key] ?: 0,
+                background = SeriesDisplay.backgroundUrl(it.key), logo = SeriesDisplay.logoUrl(it.key),
+            )
+        }, rows.map { it.songs })
         if (next.all != _shelf.value.all || next.top != _shelf.value.top) _shelf.value = next
     }
 

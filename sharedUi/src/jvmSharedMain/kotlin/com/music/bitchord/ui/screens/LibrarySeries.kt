@@ -18,8 +18,8 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -43,7 +43,14 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -73,15 +80,24 @@ data class SeriesCard(
     val letter: Char,
     /** Liked songs of the series. */
     val likes: Int,
+    /** Its wallpaper, behind the card; [image] when there is none or it can't be had. */
+    val background: String? = null,
+    /** Its logo, in the middle; its name when there is none. */
+    val logo: String? = null,
 )
 
 /** How many series the row on the Library tab has before "Show all". */
 private const val ROW_MAX = 10
-private val ROW_CARD_WIDTH = 108.dp
-private val GRID_MIN_CARD_WIDTH = 96.dp
+private val ROW_CARD_WIDTH = 200.dp
+private val GRID_MIN_CARD_WIDTH = 160.dp
+private val CARD_SHAPE = RoundedCornerShape(18.dp)
+/** The card of the Mac's Visual Reviewer: 16:10, the logo within these parts of its width and height. */
+private const val CARD_ASPECT = 1.6f
+private const val LOGO_WIDTH = .78f
+private const val LOGO_HEIGHT = .62f
 private val RAIL_WIDTH = 24.dp
 
-/** BitChord Audio: the Library tab's row of series, in the order given: a round picture and a name each. */
+/** BitChord Audio: the Library tab's row of series, in the order given: a card with its wallpaper and logo each. */
 @Composable
 fun LibrarySeriesShelf(
     title: String,
@@ -102,51 +118,79 @@ fun LibrarySeriesShelf(
     }
 }
 
+/** The series' wallpaper with its logo in the middle, or its name when it has no logo; its likes in a corner. */
 @Composable
 private fun SeriesCardView(card: SeriesCard, modifier: Modifier, onClick: () -> Unit) {
-    Column(
-        modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onClick).padding(vertical = 4.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
+    Box(
+        modifier
+            .aspectRatio(CARD_ASPECT)
+            .clip(CARD_SHAPE)
+            .background(Brush.linearGradient(listOf(Color(0xFF161C2C), Color(0xFF0E1320))))
+            .clickable(onClickLabel = card.title, onClick = onClick),
+        contentAlignment = Alignment.Center,
     ) {
-        Box(
-            Modifier
-                .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceVariant),
-            contentAlignment = Alignment.Center,
-        ) {
-            // Under the picture: what shows while it loads, or when there is none.
-            Text(
-                card.title.take(1).uppercase(),
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = .6f),
-                modifier = Modifier.clearAndSetSemantics {},
+        var picture by remember(card.background, card.image) { mutableStateOf(card.background ?: card.image) }
+        if (picture != null) {
+            AsyncImage(
+                model = picture,
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                onError = { if (picture != card.image) picture = card.image },
+                modifier = Modifier.matchParentSize(),
             )
-            if (card.image != null) {
-                AsyncImage(model = card.image, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            }
-            Box(Modifier.fillMaxSize().thumbnailBorder(CircleShape))
         }
-        Spacer(Modifier.height(8.dp))
-        Text(
-            card.title,
-            style = MaterialTheme.typography.titleSmall,
-            color = MaterialTheme.colorScheme.onBackground,
-            textAlign = TextAlign.Center,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.fillMaxWidth(),
-        )
+        Box(Modifier.matchParentSize().background(SCRIM))
+        var noLogo by remember(card.logo) { mutableStateOf(card.logo == null) }
+        if (noLogo) {
+            Text(
+                card.title,
+                style = MaterialTheme.typography.titleMedium.copy(shadow = Shadow(Color.Black.copy(alpha = .9f), offset = Offset(0f, 2f), blurRadius = 10f)),
+                fontWeight = FontWeight.ExtraBold,
+                color = Color.White,
+                textAlign = TextAlign.Center,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 14.dp),
+            )
+        } else {
+            val size = Modifier.fillMaxWidth(LOGO_WIDTH).fillMaxHeight(LOGO_HEIGHT)
+            // Its shadow, the logo's own shape: some logos are as light or as dark as what is behind.
+            AsyncImage(
+                model = card.logo,
+                contentDescription = null,
+                contentScale = ContentScale.Fit,
+                colorFilter = ColorFilter.tint(Color.Black),
+                alpha = .7f,
+                modifier = size.offset(y = 2.dp).blur(5.dp, BlurredEdgeTreatment.Unbounded),
+            )
+            AsyncImage(
+                model = card.logo,
+                contentDescription = card.title,
+                contentScale = ContentScale.Fit,
+                onError = { noLogo = true },
+                modifier = size,
+            )
+        }
         if (card.likes > 0) {
-            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 2.dp)) {
-                Icon(BitChordIcons.StarFilled, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(12.dp))
-                Spacer(Modifier.width(4.dp))
-                Text(card.likes.toString(), style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(8.dp)
+                    .background(Color.Black.copy(alpha = .55f), CircleShape)
+                    .padding(horizontal = 7.dp, vertical = 3.dp),
+            ) {
+                Icon(BitChordIcons.StarFilled, contentDescription = null, tint = Color.White, modifier = Modifier.size(10.dp))
+                Spacer(Modifier.width(3.dp))
+                Text(card.likes.toString(), style = MaterialTheme.typography.labelSmall, color = Color.White)
             }
         }
+        Box(Modifier.matchParentSize().thumbnailBorder(CARD_SHAPE))
     }
 }
+
+/** Darker towards the bottom, so the logo stands out from the wallpaper. */
+private val SCRIM = Brush.verticalGradient(listOf(Color(0xFF0A0E18).copy(alpha = .15f), Color(0xFF0A0E18).copy(alpha = .72f)))
 
 /**
  * BitChord Audio: every series, in the order given (by name), with the alphabet down the right
@@ -161,14 +205,14 @@ fun LibrarySeriesPage(
     modifier: Modifier = Modifier,
 ) {
     BoxWithConstraints(modifier.fillMaxSize()) {
-        val width = maxWidth - PAGE_GUTTER * 2
-        val columns = ((width + LIBRARY_GRID_SPACING) / (GRID_MIN_CARD_WIDTH + LIBRARY_GRID_SPACING)).toInt().coerceIn(3, 8)
+        val width = maxWidth - PAGE_GUTTER - RAIL_WIDTH - 4.dp
+        val columns = ((width + LIBRARY_GRID_SPACING) / (GRID_MIN_CARD_WIDTH + LIBRARY_GRID_SPACING)).toInt().coerceIn(2, 6)
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns),
             state = gridState,
             contentPadding = contentPadding,
             horizontalArrangement = Arrangement.spacedBy(LIBRARY_GRID_SPACING),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
+            verticalArrangement = Arrangement.spacedBy(LIBRARY_GRID_SPACING),
             modifier = Modifier.padding(start = PAGE_GUTTER, end = RAIL_WIDTH + 4.dp),
         ) {
             items(series, key = { it.browseId }) { SeriesCardView(it, Modifier.fillMaxWidth()) { onClick(it) } }
