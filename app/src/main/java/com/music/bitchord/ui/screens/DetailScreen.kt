@@ -742,8 +742,19 @@ fun DetailScreen(
                                 .padding(horizontal = ARTIST_CONTENT_GUTTER, vertical = 8.dp),
                         ) {
                             Box(contentAlignment = Alignment.BottomEnd) {
+                                // A series shows the round picture chosen for it; its page's own while there is none.
+                                val photo by remember(page.browseId) {
+                                    com.music.bitchord.data.catalog.SeriesDisplay.photoOf(page.browseId)
+                                }.collectAsStateWithLifecycle(null)
+                                var photoFailed by remember(photo) { mutableStateOf(false) }
+                                LaunchedEffect(page.browseId) {
+                                    if (com.music.bitchord.data.catalog.SeriesCatalog.isPage(page.browseId)) {
+                                        com.music.bitchord.data.catalog.SeriesDisplay.refresh()
+                                    }
+                                }
                                 AsyncImage(
-                                    model = page.thumbnailUrl ?: likedBy.firstOrNull()?.thumbnailUrl,
+                                    model = photo?.takeUnless { photoFailed } ?: page.thumbnailUrl ?: likedBy.firstOrNull()?.thumbnailUrl,
+                                    onError = { if (photo != null) photoFailed = true },
                                     contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier.size(56.dp).clip(CircleShape),

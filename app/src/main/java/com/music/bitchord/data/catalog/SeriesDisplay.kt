@@ -7,8 +7,12 @@ import com.music.bitchord.data.webdav.WebDavClient
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -78,6 +82,18 @@ object SeriesDisplay {
         val root = SeriesCatalog.rootUrl()?.removeSuffix("catalog/") ?: return null
         return root + SeriesCatalog.encodePath(icon.trimStart('/'))
     }
+
+    /** The round picture of the series whose page is [page] ("series:anime/pokemon"), as it changes; null when it has none. */
+    fun photoOf(page: String): Flow<String?> {
+        val id = idOf(page) ?: return flowOf(null)
+        return version.map { iconUrl(id) }.distinctUntilChanged()
+    }
+
+    /** "series:anime/pokemon" (or one of its albums, "…#album/x") → "pokemon"; null when it isn't a series page. */
+    internal fun idOf(page: String): String? =
+        page.takeIf { it.startsWith(SeriesCatalog.PREFIX) }
+            ?.removePrefix(SeriesCatalog.PREFIX)?.substringBefore('#')
+            ?.substringAfter('/', "")?.takeIf { it.isNotEmpty() }
 
     /** The wallpaper of [key] ("anime/pokemon") as a full address; where the Mac files it when the list lacks it. */
     fun backgroundUrl(key: String): String? =

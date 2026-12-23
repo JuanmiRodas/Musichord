@@ -139,6 +139,9 @@ interface PlayerHost {
      */
     suspend fun seriesOf(song: com.music.bitchord.data.model.Song): Pair<String, String>? = null
 
+    /** BitChord Audio: the round picture chosen for the series of [page], for its button; null: none. */
+    fun seriesPhoto(page: String): kotlinx.coroutines.flow.Flow<String?> = kotlinx.coroutines.flow.flowOf(null)
+
     /** BitChord Audio: the series button tapped: closes the player and opens [page]. */
     fun openSeries(page: String, title: String) = Unit
 

@@ -205,6 +205,8 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     // BitChord Audio: the series the song belongs to (the player's top-right button).
     override suspend fun seriesOf(song: com.music.bitchord.data.model.Song): Pair<String, String>? =
         runCatching { com.music.bitchord.data.catalog.SongSeries.of(song) }.getOrNull()?.let { it.page to it.title }
+    override fun seriesPhoto(page: String): kotlinx.coroutines.flow.Flow<String?> =
+        com.music.bitchord.data.catalog.SeriesDisplay.photoOf(page)
     override fun openSeries(page: String, title: String) {
         com.music.bitchord.data.catalog.SongSeries.open?.invoke(com.music.bitchord.data.catalog.SongSeries.Tag(page, title))
     }
