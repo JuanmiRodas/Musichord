@@ -121,10 +121,6 @@ object KeptPlaylists {
             val sameSong = if (copy == null) runCatching { Downloads.copyOfSameSong(s) }.getOrNull() else null
             if (sameSong != null && reported.add(id)) {
                 TrackLog.d(TAG, "kept downloaded: '${s.title}' · ${s.artist} ($id) is the download of $sameSong under a new id — not downloaded again")
-                com.music.bitchord.data.library.LikeHistory.add(
-                    com.music.bitchord.data.library.LikeHistory.Op.LIKE, s,
-                    com.music.bitchord.data.library.LikeHistory.From.YOUTUBE, "new id $id for $sameSong",
-                )
             }
             val have = copy != null || sameSong != null
             val active = Downloads.active.value[id]

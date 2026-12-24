@@ -208,7 +208,7 @@ object LikesImport {
             if (p.getBoolean("k:$key", false)) continue
             val file = fileSongOf(o)
             val yt = o.optString("y").takeIf { it.length == 11 }
-                ?: file?.let { LibraryLinks.youTubeIdsOf(it.videoId).firstOrNull() }
+                ?: file?.let { ownSong(it, liked) }
             when {
                 // BitChord Audio: a song you un-liked comes back from an import only when the
                 // reviewer's like is dated (`at`) later than your un-like; undated, never.
@@ -341,6 +341,12 @@ object LikesImport {
         return at.takeIf { LikedMusicCache.likedLaterAt(un, at, "likes import").size == un.size }
     }
 
+    /** The YouTube song a like of [file] goes to: one of its own already liked, else the first that can be. */
+    private suspend fun ownSong(file: Song, liked: Set<String>, except: String? = null): String? {
+        val own = LibraryLinks.youTubeIdsOf(file.videoId).filter { it != except }
+        return own.firstOrNull { it in liked } ?: own.firstNotNullOfOrNull { LocalLikes.likeableOnYouTube(file, it)?.videoId }
+    }
+
     /** What marks a «sustituir» as applied: one decided again (`decided`) is applied again. */
     private fun doneKey(key: String, o: JSONObject): String =
         "r3:$key" + (o.optLong("decided", 0L).takeIf { it > 0L }?.let { ":$it" } ?: "")
@@ -414,7 +420,7 @@ object LikesImport {
             return Outcome.KEPT
         }
         if (AppSettings.meteredConnection.value != false) return Outcome.WAIT
-        val target = own.firstOrNull { it != old }
+        val target = ownSong(file, liked, except = old)
         // The like goes back to your file as old as it was: the entry's date, else the one `y` holds.
         val since = o.optLong("at", 0L).takeIf { it > 0L } ?: LikeBook.likedAt(old)
         // BitChord Audio: the file or its own song un-liked by you stays un-liked (unless the
@@ -430,6 +436,7 @@ object LikesImport {
             if (at > 0L) LocalLikes.put(file, at) else LocalLikes.setLocal(file, true)
         }
         LikeBook.imported(if (target == null) file else file.copy(videoId = target), at)
+        if (target != null) LikeBook.link(file.videoId, target)
         if (old in liked || !LikedMusicCache.wasUnliked(old)) {
             if (YtMusicRepository.rate(old, LikeStatus.INDIFFERENT).isFailure) return Outcome.FAILED
         }

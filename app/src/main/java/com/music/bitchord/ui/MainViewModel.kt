@@ -1442,7 +1442,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val song = local.known(id) ?: return
         LikeState.set(id, status)
         viewModelScope.launch {
-            val yt = if (_signedIn.value) runCatching { tied?.let { local.sameOnYouTube(song, it) } ?: local.findOnYouTube(song) }.getOrNull() else null
+            val yt = if (_signedIn.value) runCatching { tied?.let { local.likeableOnYouTube(song, it) } ?: local.findOnYouTube(song) }.getOrNull() else null
             if (yt != null) {
                 local.link(song, yt)
                 com.music.bitchord.data.library.LikeBook.link(yt.videoId, id)

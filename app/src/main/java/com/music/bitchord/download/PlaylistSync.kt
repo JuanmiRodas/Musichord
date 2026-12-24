@@ -349,20 +349,22 @@ object PlaylistSync {
             if (listing.complete) notifications(context)?.cancel(notification)
             return
         }
-        if (fresh.size > ASK_ABOVE && !approved) {
-            post(context, notification, askNotification(context, notification, record.id, record.title, fresh.size)) // fork: + record.id
-            return
-        }
         // Already on the device for some other reason: joins the playlist
         // without being fetched again.
         // BitChord Audio: under another id too — the same recording (song-links, your file,
         // another YouTube release of it) already downloaded is not downloaded a second time.
         val saved = Downloads.saved.value
-        val (onDevice, missing) = fresh.partition { it.videoId in saved || Downloads.localCopyOf(it.videoId) != null }
+        // By its name, artist and length too: YouTube Music gives a liked song another id by itself.
+        val (onDevice, lacking) = fresh.partition { it.videoId in saved || Downloads.localCopyOf(it.videoId) != null || Downloads.copyOfSameSong(it) != null }
+        // BitChord Audio: only songs still to download are asked about: likes linked to YouTube
+        // Music at night came in as so many "new songs" with their files already here.
+        val ask = lacking.size > ASK_ABOVE && !approved
+        val missing = if (ask) emptyList() else lacking
+        if (lacking.isEmpty() && listing.complete) notifications(context)?.cancel(notification)
         val isLiked = record.id == YtMusicRepository.LIKED_MUSIC
         if (isLiked) {
             // BitChord Audio: every new id found in Liked Music, and where its like came from.
-            for (song in fresh) {
+            for (song in onDevice + missing) {
                 val from = likeOrigin(song)
                 val how = if (song.videoId in saved) "already downloaded" else if (song in onDevice) "same recording already downloaded" else "to download"
                 Log.d(TAG, "liked sync: new in Liked Music ${song.videoId} '${song.title}' · ${song.artist} — ${from?.let { "from ${it.name.lowercase()}" } ?: "liked already"}, $how")
@@ -379,6 +381,7 @@ object PlaylistSync {
 
         // Read again: the listener may have deleted this download meanwhile, and
         // writing the record back would bring it back from the dead.
+        if (ask) post(context, notification, askNotification(context, notification, record.id, record.title, lacking.size)) // fork: + record.id
         val current = Downloads.collections.value[record.id] ?: record.takeIf { create } ?: return
         val order = listingToRecord(listing.songs, current, handled)
         Downloads.rememberCollection(
@@ -417,7 +420,10 @@ object PlaylistSync {
         val since = System.currentTimeMillis() - 7L * 24 * 60 * 60 * 1000
         fun plain(x: String) = x.lowercase().filter { it.isLetterOrDigit() }
         val key = plain(song.title)
-        return LikeHistory.recent(since).firstOrNull { it.op == LikeHistory.Op.LIKE && key.isNotEmpty() && plain(it.title) == key }?.from
+        // On YouTube Music only by the list of likes: the history had old likes there as well.
+        return LikeHistory.recent(since).firstOrNull {
+            it.op == LikeHistory.Op.LIKE && it.from != LikeHistory.From.YOUTUBE && key.isNotEmpty() && plain(it.title) == key
+        }?.from
             ?: LikeHistory.From.YOUTUBE.takeIf { LikeBook.likedOutside(song.videoId, since) }
     }
 

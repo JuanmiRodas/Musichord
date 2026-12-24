@@ -711,8 +711,8 @@ object LocalLikes {
         if (!video) {
             for (id in runCatching { com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(song.videoId) }.getOrDefault(emptyList())) {
                 if (id == song.videoId) continue
-                sameOnYouTube(song, id)?.takeUnless(com.music.bitchord.data.library.LikesImport::takenAway)?.let {
-                    TrackLog.d("BitChord", "likes: '${song.title}' · ${song.artist} is $id by the song links")
+                likeableOnYouTube(song, id)?.takeUnless(com.music.bitchord.data.library.LikesImport::takenAway)?.let {
+                    TrackLog.d("BitChord", "likes: '${song.title}' · ${song.artist} is ${it.videoId} by the song links")
                     return it
                 }
             }
@@ -787,12 +787,28 @@ object LocalLikes {
         val there = YtMusicRepository.trackLinks(id).getOrNull() ?: return null
         // Compared by ear on the Mac: that recording, whatever its name or length there.
         if (com.music.bitchord.data.library.LibraryLinks.surelySame(song.videoId, id)) return there
-        val same = !com.music.bitchord.data.sources.RecordingIdentity.conflicts(
-            // Not the artist: a character's song is under its singer there, and the Mac checked it.
-            song.title, song.artist, song.albumName, seconds(song)?.toDouble(), there.copy(artist = song.artist), loneAlbum = false,
-        )
+        val same = sameByName(song, there)
         if (!same) TrackLog.d("BitChord", "likes: $id is '${there.title}' · ${there.artist} on YouTube, not '${song.title}'; not liked for it")
         return there.takeIf { same }
+    }
+
+    private fun sameByName(song: Song, there: Song): Boolean = !com.music.bitchord.data.sources.RecordingIdentity.conflicts(
+        // Not the artist: a character's song is under its singer there, and the Mac checked it.
+        song.title, song.artist, song.albumName, seconds(song)?.toDouble(), there.copy(artist = song.artist), loneAlbum = false,
+    )
+
+    /**
+     * BitChord Audio: the song to like on YouTube for [song], linked to [id] ([sameOnYouTube]). When
+     * [id] is a music video YouTube pairs with a song, its Liked Music lists that song instead: the
+     * like goes to it straight away, so it doesn't come back as a new like under an id never seen;
+     * and to neither when that song is another version (an album's, a radio edit).
+     */
+    suspend fun likeableOnYouTube(song: Song, id: String): Song? {
+        val there = sameOnYouTube(song, id) ?: return null
+        val release = YtMusicRepository.songReleaseOf(there) ?: return there
+        if (sameByName(song, release)) return release
+        TrackLog.d("BitChord", "likes: $id is a video YouTube lists as '${release.title}' (${release.videoId}), another version of '${song.title}'; not liked for it")
+        return null
     }
 
     private suspend fun findByJapaneseNames(song: Song, title: String, seconds: Int?): Song? {
