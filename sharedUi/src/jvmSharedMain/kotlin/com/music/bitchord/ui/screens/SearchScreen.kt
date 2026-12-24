@@ -359,7 +359,7 @@ fun SearchScreen(
                             }
                         }
                     }
-                    searchSections(results.data.filterNot { (it as? SearchResult.Browse)?.item == topSeries }, filter, topSeries != null).forEach { section ->
+                    searchSections(results.data, filter, topSeries).forEach { section ->
                         section.title?.let { title ->
                             item(key = "search-section:$title") {
                                 Text(
@@ -434,10 +434,14 @@ fun SearchScreen(
     }
 }
 
-private data class SearchSection(val title: String?, val rows: List<SearchResult>)
+internal data class SearchSection(val title: String?, val rows: List<SearchResult>)
 
 /** The unfiltered page is useful only when its mixed result types are readable at a glance. */
-private fun searchSections(rows: List<SearchResult>, filter: SearchFilter, topIsSeries: Boolean = false): List<SearchSection> {
+internal fun searchSections(all: List<SearchResult>, filter: SearchFilter, topSeries: BrowseItem? = null): List<SearchSection> {
+    // BitChord Audio: the series already on top isn't listed again. Only it: without one, a song
+    // (which has no item) was taken for it, and no search showed a single song or video.
+    val rows = if (topSeries == null) all else all.filterNot { it is SearchResult.Browse && it.item == topSeries }
+    val topIsSeries = topSeries != null
     if (filter != SearchFilter.ALL) return listOf(SearchSection(null, rows))
     return listOf(
         // BitChord Audio: under a series on top, YouTube's top song is listed with the others.
