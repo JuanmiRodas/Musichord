@@ -65,6 +65,8 @@ object VideoAligner {
     ) {
         var sections = 0
         var cuts = 0
+        /** How much of the song was found in the video, 0 to 1 (as measured; not kept). */
+        var matched = 1f
         fun describe() = "$sections section(s), $cuts cut(s), starts at +${if (songMs.isEmpty()) 0 else (videoMs[0] - songMs[0]) / 1000.0}s" +
             if (loopMs > 0) " (rebuilt, loops every ${loopMs / 1000}s)" else ""
 
@@ -217,6 +219,8 @@ object VideoAligner {
         headers: Map<String, String>,
         /** The video is a whole file (pCloud): its sound read in place, not fetched first. */
         ranged: Boolean = false,
+        /** Worth having only when it finds more of the song in the video than this. */
+        above: Float = -1f,
         songSound: (suspend () -> Pair<String, Map<String, String>>?)? = null,
     ) {
         val key = "${song.videoId}|$videoKey"
@@ -230,7 +234,9 @@ object VideoAligner {
                 .onFailure { TrackLog.w(TAG, "video sync for '${song.title}' failed: ${it.message}") }
                 .getOrNull()
             when (outcome) {
-                is Outcome.Aligned -> {
+                is Outcome.Aligned -> if (outcome.timeline.matched <= above) {
+                    TrackLog.d(TAG, "video sync for '${song.title}': no better than YouTube Music's own (${(above * 100).toInt()}% of the song)")
+                } else {
                     results[key] = outcome.timeline
                     runCatching { save() }
                     TrackLog.d(TAG, "video sync for '${song.title}': aligned in ${System.currentTimeMillis() - started}ms")
@@ -822,6 +828,7 @@ object VideoAligner {
         return Timeline(songMs, videoMs, cuts, (m * hopMs).toLong()).also {
             it.sections = cutCount + 1
             it.cuts = cutCount
+            it.matched = matched.toFloat() / n
         }
     }
 

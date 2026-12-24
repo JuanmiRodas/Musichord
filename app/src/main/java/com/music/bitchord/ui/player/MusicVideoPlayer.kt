@@ -505,6 +505,7 @@ object MusicVideoEngine {
         val forId = loadedFor ?: return
         com.music.bitchord.playback.smart.VideoAligner.forget(forId, ref.key)
         loadedId?.let { com.music.bitchord.playback.smart.VideoAligner.forget(forId, it) }
+        com.music.bitchord.playback.smart.VideoAligner.forget(forId, ref.key + BEYOND)
         reload()
     }
 
@@ -545,19 +546,33 @@ object MusicVideoEngine {
         val ref = loadedRef ?: return null
         val forId = loadedFor ?: return null
         if (ref.key == forId) return null
-        if (com.music.bitchord.data.video.VideoMode.timeMap(forId, ref) != null) return null
-        return com.music.bitchord.playback.smart.VideoAligner.timeline(forId, ref.key)
+        val official = com.music.bitchord.data.video.VideoMode.timeMap(forId, ref)
+            ?: return com.music.bitchord.playback.smart.VideoAligner.timeline(forId, ref.key)
+        if (official.coverage(songLength()) >= COVERED) return null
+        return com.music.bitchord.playback.smart.VideoAligner.timeline(forId, ref.key + BEYOND)
     }
+
+    /**
+     * YouTube Music's map of a video that is a short cut of the song may cover less than half of
+     * it. Under this much, the rest is measured too, and kept (as the video's key + [BEYOND]) if
+     * that finds more of the song in the video.
+     */
+    private const val COVERED = 0.75f
+    private const val BEYOND = "~whole"
+
+    /** The playing song's length in ms; 0 when it isn't known. */
+    private fun songLength(): Long = controller?.duration?.takeIf { it != C.TIME_UNSET && it > 0L } ?: 0L
 
     private fun videoPosition(audioMs: Long): Long {
         val ref = loadedRef ?: return audioMs
         val forId = loadedFor ?: return audioMs
         if (ref.key == forId) return audioMs
         val vm = com.music.bitchord.data.video.VideoMode
-        vm.timeMap(forId, ref)?.let { return it.map(audioMs) }
+        val measured = currentTimeline()
+        if (measured == null) vm.timeMap(forId, ref)?.let { return it.follow(audioMs, player?.duration?.takeIf { l -> l != C.TIME_UNSET && l > 0L }) }
         // Measured: the song's notes found in the video's own sound — a live
         // take, another cut (see [VideoAligner]).
-        com.music.bitchord.playback.smart.VideoAligner.timeline(forId, ref.key)?.let { return it.map(audioMs) }
+        measured?.let { return it.map(audioMs) }
         // No pairing from YouTube: the song runs through the video minus the
         // parts SponsorBlock marks as not music (intros, skits, dialogue).
         val plain = if (ref.site == com.music.bitchord.data.video.VideoRef.Site.YOUTUBE) vm.skipNonMusic(ref.id, audioMs) else audioMs
@@ -577,8 +592,13 @@ object MusicVideoEngine {
     private fun loops(lengthMs: Long): Boolean {
         val ref = loadedRef ?: return false
         val forId = loadedFor ?: return false
-        if (ref.key == forId || com.music.bitchord.data.video.VideoMode.timeMap(forId, ref) != null) return false
-        return currentTimeline()?.let { it.loopMs > 0 } ?: startsAgain(ref, lengthMs)
+        if (ref.key == forId) return false
+        currentTimeline()?.let { return it.loopMs > 0 }
+        com.music.bitchord.data.video.VideoMode.timeMap(forId, ref)?.let { map ->
+            // Its last seconds shown on the way round to its start are not its end.
+            return map.comesRound(controller?.currentPosition ?: 0L)
+        }
+        return startsAgain(ref, lengthMs)
     }
 
     /**
@@ -1079,12 +1099,11 @@ object MusicVideoEngine {
             val forId = loadedFor
             val itsSound = stream.audioUrl
             val ctx = appContext
-            if (forId != null && forId != videoId && itsSound != null && ctx != null &&
-                com.music.bitchord.data.video.VideoMode.timeMap(forId, ref) == null
-            ) {
+            val covered = forId?.let { com.music.bitchord.data.video.VideoMode.timeMap(it, ref) }?.coverage(songLength())
+            if (forId != null && forId != videoId && itsSound != null && ctx != null && (covered == null || covered < COVERED)) {
                 controller?.currentMediaItem?.toSong()?.takeIf { it.videoId == forId }?.let { song ->
                     pendingAlign = {
-                    com.music.bitchord.playback.smart.VideoAligner.request(ctx, song, videoId, itsSound, stream.headers) {
+                    com.music.bitchord.playback.smart.VideoAligner.request(ctx, song, if (covered == null) videoId else videoId + BEYOND, itsSound, stream.headers, above = covered ?: -1f) {
                         val yt = com.music.bitchord.data.video.VideoMode.youTubeSongOf(song) ?: return@request null
                         val got = withContext(Dispatchers.IO) { InnerTubeXResolver.extract(yt, 64) } ?: return@request null
                         got.url to got.headers

@@ -133,4 +133,35 @@ class VersionPairTest {
         assertEquals(120_000L, map.map(200_000L))    // outro
         assertEquals(120_000L, map.inverted().map(90_000L))
     }
+
+    /** "Time" (Hikaru Utada): the stretch both share begins at 2:20 of the song, 1:23 of the video. */
+    @Test
+    fun follow_neverStandsStillOutsideAStretch() {
+        val length = 231_000L
+        val maps = listOf(
+            VersionTimeMap(listOf(VersionTimeMap.Segment(140_500, 83_111, 127_500))),
+            // A song with a longer start, and one with a gap ("Stand By You", "Windy Summer").
+            VersionTimeMap(listOf(VersionTimeMap.Segment(47_741, 0, 181_742))),
+            VersionTimeMap(listOf(VersionTimeMap.Segment(37_989, 20_000, 121_000), VersionTimeMap.Segment(168_000, 141_001, 50_466))),
+        )
+        for (map in maps) {
+            var jumps = 0
+            for (at in 0L until 200_000L step 1_000L) {
+                val step = map.follow(at + 1_000, length) - map.follow(at, length)
+                if (step != 1_000L) jumps++
+            }
+            // Once round the video's end at most, and once across a gap.
+            assertTrue(jumps <= map.segments.size, "$jumps jumps")
+            for (s in map.segments) assertEquals(map.map(s.fromStartMs + 5_000), map.follow(s.fromStartMs + 5_000, length))
+        }
+        val time = maps.first()
+        assertEquals(82_111L, time.follow(139_500, length))
+        assertEquals(length + 83_111 - 140_500, time.follow(0, length))
+        assertTrue(time.comesRound(10_000))
+        assertFalse(time.comesRound(100_000))
+        // Past the last stretch it runs to the video's end, where the cover comes back.
+        assertEquals(83_111L + 127_500 + 10_000, time.follow(278_000, length))
+        assertEquals(0L, time.follow(0, null))
+        assertEquals(0.43f, time.coverage(298_200), 0.01f)
+    }
 }
