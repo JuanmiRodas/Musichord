@@ -434,7 +434,8 @@ object InnerTubeXResolver {
         maxHeight: Int,
         skipClients: Set<String> = emptySet(),
         ageRestricted: Boolean = false,
-    ): VideoStream? = inUse { extractVideoNow(videoId, maxHeight, skipClients, ageRestricted) }
+        // BitChord Audio: blocked in this country, so there is no picture of it either.
+    ): VideoStream? = if (StreamResolver.blockedHere?.invoke(videoId) != null) null else inUse { extractVideoNow(videoId, maxHeight, skipClients, ageRestricted) }
 
     private suspend fun extractVideoNow(
         videoId: String,

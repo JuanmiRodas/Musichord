@@ -109,11 +109,11 @@ object SourceResolver {
     }
 
     /** BitChord Audio: the library file [fileId] itself (a `webdav:` id), when it answers. */
-    suspend fun ownFileById(fileId: String): SourceStream? {
+    suspend fun ownFileById(fileId: String, timeoutMs: Long = 2_500): SourceStream? {
         if (!com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(fileId)) return null
         val source = SourceRegistry.activeForPlayback().firstOrNull { it.kind == SourceKind.MY_LIBRARY } ?: return null
         val stream = runCatching { source.stream(fileId, requestForNow()) }.getOrNull() ?: return null
-        if (!reachable(stream)) return null
+        if (!reachable(stream, timeoutMs)) return null
         TrackLog.d(TAG, "own file: plays the file itself at ${stream.format.summary}")
         return stream.copy(sourceConfigId = stream.sourceConfigId ?: source.configId)
     }

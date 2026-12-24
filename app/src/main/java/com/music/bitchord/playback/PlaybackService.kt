@@ -1746,7 +1746,7 @@ class PlaybackService : MediaLibraryService() {
                     // BitChord Audio: kept on YouTube by hand, but YouTube won't
                     // play it here at all — your file or another copy instead,
                     // through the ordinary path below, rather than a skip.
-                    YouTubeRefusals.record(videoId, e.message ?: "unplayable")
+                    if (e !is StreamResolver.BlockedHereException) YouTubeRefusals.record(videoId, e.message ?: "unplayable")
                     TrackLog.w("BitChord", "kept on YouTube, which refuses it here; looking for another copy", about = videoId)
                     null
                 }
@@ -1885,7 +1885,8 @@ class PlaybackService : MediaLibraryService() {
             // [raceYouTubeOrModule]. Only worth the extra lookup when
             // something actually outranks YouTube; otherwise this is the
             // plain resolve every build before this one made.
-            if (!SourceResolver.canSubstituteForYouTube()) {
+            // BitChord Audio: a song blocked here goes on to your file whatever the order of the sources.
+            if (!SourceResolver.canSubstituteForYouTube() && !com.music.bitchord.data.library.LibraryLinks.isBlocked(videoId)) {
                 val streamUrl = try {
                     runBlocking(about) {
                         withTimeout(RESOLVE_TIMEOUT_MS) { StreamResolver.resolve(videoId) }
@@ -4993,6 +4994,7 @@ class PlaybackService : MediaLibraryService() {
         val yt = com.music.bitchord.data.LocalLikes.youTubeOf(song.videoId)?.let { id -> liked.firstOrNull { it.videoId == id } }
             ?: runCatching { com.music.bitchord.data.sources.SourceMap.likedSongInQueue(song) }.getOrNull()
             ?: return null
+        if (com.music.bitchord.data.library.LibraryLinks.isBlocked(yt.videoId)) return null
         if (yt.videoId == song.videoId || yt.videoId.startsWith("webdav:") || SourceRegistry.parseTrackKey(yt.videoId) != null) return null
         return yt.copy(
             queueTier = song.queueTier,
@@ -5128,6 +5130,11 @@ class PlaybackService : MediaLibraryService() {
         val neverStarted = audibleMediaId != mediaId
         if (verdict != null) {
             TrackLog.w("BitChord", "$mediaId cannot be played: $verdict", about = mediaId)
+            // BitChord Audio: said on screen: skipped in silence, it looked like a fault.
+            if (com.music.bitchord.data.library.LibraryLinks.isBlocked(uri?.getQueryParameter("v") ?: mediaId)) {
+                val title = item.mediaMetadata.title?.toString().orEmpty()
+                Toast.makeText(applicationContext, getString(R.string.youtube_blocked_here_named, title), Toast.LENGTH_LONG).show()
+            }
         } else if (givingUp) {
             TrackLog.w("BitChord", "$mediaId has failed $attempts times; leaving it alone", about = mediaId)
         }
@@ -5296,6 +5303,8 @@ class PlaybackService : MediaLibraryService() {
         why: String,
     ): Boolean {
         val videoId = playbackUri.getQueryParameter("v")
+        // BitChord Audio: nothing to fall back to when YouTube blocks it here; the file is tried again.
+        if (com.music.bitchord.data.library.LibraryLinks.isBlocked(videoId)) return false
         val fallback = item.toYouTubeFallbackMediaItem() ?: return false
         val mediaId = item.mediaId
 
@@ -6898,8 +6907,16 @@ class PlaybackService : MediaLibraryService() {
      * recording, then bilibili/SoundCloud held to a strict match.
      */
     private suspend fun standInFor(videoId: String, target: TrackMatcher.Target, error: Throwable?): Resolved? {
-        if (error is StreamResolver.PermanentlyUnplayableException) {
+        if (error is StreamResolver.PermanentlyUnplayableException && error !is StreamResolver.BlockedHereException) {
             YouTubeRefusals.record(videoId, error.message ?: "unplayable")
+        }
+        // Blocked in this country: the very file the links tie to it, given time to answer.
+        val links = com.music.bitchord.data.library.LibraryLinks
+        if (links.isBlocked(videoId)) {
+            links.libraryFileFor(videoId)?.let { SourceResolver.ownFileById(it, OwnFirst.ONLY_COPY_WAIT_MS) }?.let {
+                TrackLog.i("BitChord", "YouTube blocks '${target.title}' in this country; playing your file", about = videoId)
+                return Resolved.Module(it)
+            }
         }
         (SourceResolver.ownFileById(videoId) ?: SourceResolver.ownFileFor(target, youTubeRefused = true))?.let {
             TrackLog.i("BitChord", "YouTube won't play '${target.title}' here; playing your file", about = videoId)

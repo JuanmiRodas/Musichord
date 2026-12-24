@@ -64,7 +64,9 @@ object LibraryLinks {
     private const val DB = "song_links.db"
     private const val DB_VERSION = 1
     private const val PREFS = "bitchord_song_links"
-    private const val STAMP = "stamp"
+    /** With another name each time the database keeps something more of the file, so it is read again once. */
+    private const val STAMP = "stamp_blk"
+    private const val BLOCKED = "blk:"
 
     class Rec(
         /** The recording's stable reference: its BITCHORD_ID. */
@@ -88,6 +90,8 @@ object LibraryLinks {
          * whatever the names, album or length say.
          */
         val sure: List<String> = emptyList(),
+        /** Those YouTube Music doesn't play in this country ("blk"): linked and liked as any other, never asked for their sound. */
+        val blocked: List<String> = emptyList(),
     )
 
     @Volatile private var dir: File? = null
@@ -205,6 +209,7 @@ object LibraryLinks {
         var multi = 0
         var withOld = 0
         var dropped = 0
+        var blocked = 0
         db.beginTransaction()
         val ok = try {
             db.execSQL("DELETE FROM recs")
@@ -230,6 +235,8 @@ object LibraryLinks {
                 fileKeyOf(rec.file)?.let { put(keyOver, it, i) }
                 rec.also.forEach { p -> fileKeyOf(p)?.let { put(keyNew, it, i) } }
                 rec.ytm.forEach { put(keyNew, it, i) }
+                rec.blocked.forEach { put(keyNew, it, i); put(keyNew, BLOCKED + it, i) }
+                blocked += rec.blocked.size
                 rec.old.forEach { put(keyNew, key(it), i) }
                 put(keyNew, "id:" + rec.id, i)
                 if (rec.ytm.isNotEmpty()) withYt++
@@ -245,9 +252,10 @@ object LibraryLinks {
             return false
         }
         cache.evictAll()
+        blockedKnown.evictAll()
         appliedFor = null
         if (dropped > 0) TrackLog.d(TAG, "song links ($from): $dropped places by another artist left out of their recording")
-        TrackLog.d(TAG, "song links ($from): $n recordings, $keys ids — $withYt with a YouTube song, $multi on more than one album, $withOld with old addresses (kept in the database, looked up per song)")
+        TrackLog.d(TAG, "song links ($from): $n recordings, $keys ids — $withYt with a YouTube song, $multi on more than one album, $withOld with old addresses, $blocked YouTube songs not played here (kept in the database, looked up per song)")
         _version.value = _version.value + 1
         runCatching { apply() }
         return true
@@ -271,6 +279,7 @@ object LibraryLinks {
             ytm = strings(s.optJSONArray("y")),
             old = strings(s.optJSONArray("o")),
             sure = strings(s.optJSONArray("v")),
+            blocked = strings(s.optJSONArray("blk")),
         )
     }
 
@@ -279,6 +288,19 @@ object LibraryLinks {
         db()?.rawQuery("SELECT r.json FROM keys k JOIN recs r ON r.n = k.n WHERE k.k = ? LIMIT 1", arrayOf(k))
             ?.use { c -> if (c.moveToFirst()) recOf(JSONObject(c.getString(0))) else null }
     }.getOrNull()
+
+    private val blockedKnown = object : android.util.LruCache<String, Boolean>(4000) {}
+
+    /** BitChord Audio: whether the links say YouTube Music doesn't play [videoId] in this country. */
+    fun isBlocked(videoId: String?): Boolean {
+        if (videoId.isNullOrBlank() || helper == null) return false
+        blockedKnown.get(videoId)?.let { return it }
+        val blocked = runCatching {
+            db()?.rawQuery("SELECT 1 FROM keys WHERE k = ? LIMIT 1", arrayOf(BLOCKED + videoId))?.use { it.moveToFirst() }
+        }.getOrNull() ?: return false
+        blockedKnown.put(videoId, blocked)
+        return blocked
+    }
 
     /** A webdav id compared by its path as text: decoded, NFC, wherever its bytes came from. */
     private fun key(id: String): String = WebDavConfig.pathKey(id)

@@ -281,6 +281,7 @@ object StreamResolver {
         // failed three times over, slowly, logging pages of stack each time.
         if (!YOUTUBE_ID.matches(videoId)) throw PermanentlyUnplayableException("not a YouTube video: ${videoId.take(40)}")
 
+        refuseBlocked(videoId)
         recent[videoId]
             ?.takeIf { MonotonicClock.nowMs() - it.at < URL_TTL_MS }
             ?.let { return it.url }
@@ -327,7 +328,17 @@ object StreamResolver {
      * [PlaybackService][com.music.bitchord.playback.PlaybackService]'s load-error
      * policy and `recoverFrom`.
      */
-    class PermanentlyUnplayableException(reason: String) : IOException(reason)
+    open class PermanentlyUnplayableException(reason: String) : IOException(reason)
+
+    /** BitChord Audio: known beforehand not to be played in this country: YouTube wasn't asked. */
+    class BlockedHereException(reason: String) : PermanentlyUnplayableException(reason)
+
+    /** Says why (for the listener) when a song is known to be blocked in this country; null for any other. Set by the app. */
+    @Volatile var blockedHere: ((videoId: String) -> String?)? = null
+
+    private fun refuseBlocked(videoId: String) {
+        blockedHere?.invoke(videoId)?.let { throw BlockedHereException(it) }
+    }
 
     /**
      * Tracks that have already failed for a reason retrying cannot fix, and
@@ -700,6 +711,7 @@ object StreamResolver {
         maxKbps: Int,
         requireM4a: Boolean = false,
     ): Stream {
+        refuseBlocked(videoId)
         val stream = downloadStream(videoId, maxKbps, requireM4a)
         val allowed = if (requireM4a) setOf("m4a") else setOf("m4a", "webm")
         check(stream.downloadExtension in allowed) {

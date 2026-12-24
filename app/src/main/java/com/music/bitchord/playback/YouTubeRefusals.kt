@@ -24,7 +24,9 @@ object YouTubeRefusals {
         ids = p.all.keys.toSet()
     }
 
-    fun has(videoId: String?): Boolean = videoId != null && videoId in ids
+    /** Refused here before, or known beforehand to be blocked in this country (the song links say so). */
+    fun has(videoId: String?): Boolean =
+        videoId != null && (videoId in ids || com.music.bitchord.data.library.LibraryLinks.isBlocked(videoId))
 
     fun record(videoId: String, reason: String) {
         if (videoId in ids) return

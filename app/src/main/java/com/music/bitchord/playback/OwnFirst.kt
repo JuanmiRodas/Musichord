@@ -82,8 +82,12 @@ internal class OwnFirst(
         val copy = bestForUnchecked(song)?.takeIf { it.videoId !in broken } ?: return null
         // BitChord Audio: a library file that won't answer (moved or renamed on pCloud since
         // it was indexed) isn't put in the song's place — it cost up to 44 s of retries.
-        if (WebDavConfig.isWebDavId(copy.videoId) && !com.music.bitchord.data.sources.SourceResolver.ownFileReachable(copy.videoId)) {
-            broken += copy.videoId
+        // For a song YouTube blocks here there is nothing else to play: it is waited for.
+        val only = com.music.bitchord.data.library.LibraryLinks.isBlocked(song.videoId)
+        if (WebDavConfig.isWebDavId(copy.videoId) &&
+            !com.music.bitchord.data.sources.SourceResolver.ownFileReachable(copy.videoId, if (only) ONLY_COPY_WAIT_MS else 2_500)
+        ) {
+            if (!only) broken += copy.videoId
             return null
         }
         return copy
@@ -202,8 +206,10 @@ internal class OwnFirst(
         if (!wants(song)) return items
         // BitChord Audio: the song is held for this at most two seconds — past that it starts as queued
         // and the copy is cross-faded in once found (see [onBecameCurrent]).
-        val file = kotlinx.coroutines.withTimeoutOrNull(START_WAIT_MS) {
-            withContext(Dispatchers.Default) { bestFor(song) }
+        // Not so for a song YouTube blocks here: it has nothing to start on but the file.
+        val file = withContext(Dispatchers.Default) {
+            val wait = if (com.music.bitchord.data.library.LibraryLinks.isBlocked(song.videoId)) ONLY_COPY_WAIT_MS else START_WAIT_MS
+            kotlinx.coroutines.withTimeoutOrNull(wait) { bestFor(song) }
         } ?: return items
         TrackLog.d(TAG, "own-first: '${song.title}' starts from your file", about = song.videoId)
         return items.toMutableList().also { it[startIndex] = file.toMediaItem().withQueueIdentityOf(it[startIndex]) }
@@ -316,5 +322,7 @@ internal class OwnFirst(
         /** How long "no file of yours for it" holds: every pause and play asked again, for each song ahead. */
         private const val DECIDED_MS = 5 * 60_000L
         private const val START_WAIT_MS = 2_000L
+        /** How long your file is waited for when YouTube blocks the song here. */
+        const val ONLY_COPY_WAIT_MS = 15_000L
     }
 }
