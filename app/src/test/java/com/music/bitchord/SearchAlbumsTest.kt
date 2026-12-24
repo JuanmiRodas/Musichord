@@ -75,6 +75,39 @@ class SearchAlbumsTest {
         assertEquals(1, OwnLibrary.compilationsNamed(name, tracks, { "Series/2006 - $name" }) { "rel1" }.size)
     }
 
+    @Test fun `who the library says an album is by goes before who sings each song`() {
+        val by = mapOf("a" to "Singer", "b" to "Singer", "c" to "Singer", "x" to "Band")
+        val tracks = listOf(song("a", "Guest, Singer"), song("b", "Other"), song("c", "Third, Fourth"), song("x", "Guest"))
+        val releases = OwnLibrary.releasesOf(tracks, { by[it.videoId] }) { null }
+        assertEquals(listOf(listOf("a", "b", "c"), listOf("x")), releases.map { r -> r.map { it.videoId } })
+        assertEquals("Singer", OwnLibrary.artistOf(listOf(song("a", "Guest, Singer"))) { by[it.videoId] })
+        assertEquals("Guest", OwnLibrary.artistOf(listOf(song("a", "Guest"))) { null })
+    }
+
+    @Test fun `a compilation the library knows is one, whatever its name`() {
+        val various = com.music.bitchord.data.library.LibraryLinks.VARIOUS
+        val folders = mapOf("a" to "x", "b" to "y", "c" to "z", "d" to "Two/2001 - Hits", "e" to "One/1999 - Hits")
+        fun ids(tracks: List<Song>, by: (Song) -> String?) = OwnLibrary.releasesNamed("Hits", tracks, by, { folders[it.videoId] }) { null }.map { r -> r.map { it.videoId } }
+        val loose = listOf(song("a", "One"), song("b", "Two"), song("c", "Three"))
+        assertEquals(listOf(listOf("a", "b", "c")), ids(loose) { various })
+        // Not said: as many as artists, as before.
+        assertEquals(3, ids(loose) { null }.size)
+        assertEquals(listOf(listOf("d"), listOf("e")), ids(listOf(song("d", "One"), song("e", "Two"))) { various })
+        assertNull(OwnLibrary.artistOf(loose.take(1)) { various })
+    }
+
+    @Test fun `a long name shared by two artists is two albums when the library says so`() {
+        val name = "The Greatest Hits Collection"
+        val releases = OwnLibrary.releasesNamed(name, listOf(song("a", "One"), song("b", "Two")), { it.artist }, { null }) { null }
+        assertEquals(2, releases.size)
+    }
+
+    @Test fun `each song finds the cover of its release`() {
+        val covers = com.music.bitchord.data.library.TrackCovers((1..500).associate { com.music.bitchord.data.library.TrackCovers.key("song-$it") to "img/${it % 7}.jpg" })
+        for (i in 1..500) assertEquals("img/${i % 7}.jpg", covers.of("song-$i"))
+        assertNull(covers.of("song-501"))
+    }
+
     @Test fun `a folder of loose songs is not the album's`() {
         assertFalse(OwnLibrary.folderNames("Club Record (DJ Mix)", listOf("Remixes")))
         assertTrue(OwnLibrary.folderNames("Record (Night Edition)", listOf("2021 - Record (Night Edition)")))

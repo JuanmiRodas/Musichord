@@ -100,7 +100,12 @@ object LibraryLinks {
         val videoMapOf: String? = null,
         /** YouTube Music was asked for that pair: with no [video], it has none ("mv": null). */
         val videoAsked: Boolean = false,
+        /** Who the release is by ("aa"), as against who sings this song: [VARIOUS] for a compilation; null, not known. */
+        val albumArtist: String? = null,
     )
+
+    /** What "aa" says of a compilation. */
+    const val VARIOUS = "Varios Artistas"
 
     @Volatile private var dir: File? = null
     @Volatile private var checkedAt = 0L
@@ -294,6 +299,7 @@ object LibraryLinks {
             videoMap = com.music.bitchord.data.video.SongVideos.mapOf(s.optJSONArray("mvt")),
             videoMapOf = s.optString("mvy").takeIf { it.isNotBlank() },
             videoAsked = s.has("mv"),
+            albumArtist = if (s.isNull("aa")) null else s.optString("aa").trim().ifEmpty { null },
         )
     }
 

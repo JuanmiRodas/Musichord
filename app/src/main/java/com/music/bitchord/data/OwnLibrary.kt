@@ -404,11 +404,12 @@ object OwnLibrary {
      * together ("Greatest Hits" is as many albums as artists have one). BitChord Audio: a song with
      * the album's artist as its guest, filed in another's folder, is on that album too.
      */
-    internal fun releasesOf(tracks: List<Song>, folder: (Song) -> String? = { releaseFolder(it.videoId) }): List<List<Song>> {
+    internal fun releasesOf(tracks: List<Song>, by: (Song) -> String? = ::albumArtistOf, folder: (Song) -> String? = { releaseFolder(it.videoId) }): List<List<Song>> {
         class Group(val by: HashSet<String>, val names: HashSet<String>, val songs: ArrayList<Song>)
         val groups = ArrayList<Group>()
         for (s in tracks) {
-            val name = mainName(s.artist)
+            // Who the library says the album is by, before who sings the song.
+            val name = by(s) ?: mainName(s.artist)
             val marks = setOfNotNull("a:" + OwnFileMatcher.key(name), folder(s)?.let { "f:$it" })
             // The same artist written otherwise too ("Shikao Suga", "スガシカオ (Suga Shikao)").
             val (same, rest) = groups.partition { g -> marks.any { it in g.by } || g.names.any { samePerson(it, name) } }
@@ -422,6 +423,16 @@ object OwnLibrary {
             groups += into
         }
         return withGuests(groups.map { it.songs })
+    }
+
+    /** BitChord Audio: who the library says the album of your file [s] is by (song-links "aa"); null when it doesn't. */
+    internal fun albumArtistOf(s: Song): String? =
+        if (isPcloud(s)) com.music.bitchord.data.library.LibraryLinks.recFor(s.videoId)?.albumArtist else null
+
+    /** Who [tracks], one album's, are by: what the library says of most that it knows, else [SearchAlbums.artistOf]. Null for a compilation. */
+    internal fun artistOf(tracks: List<Song>, by: (Song) -> String? = ::albumArtistOf): String? {
+        val said = tracks.mapNotNull(by).groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+        return if (said == null) SearchAlbums.artistOf(tracks.map { it.artist }) else said.takeIf { it != com.music.bitchord.data.library.LibraryLinks.VARIOUS }
     }
 
     /** [releases], those whose every song credits the artist of a longer one put on it. */
@@ -442,10 +453,16 @@ object OwnLibrary {
     }
 
     /** The releases among [tracks], files with the album name [name]: one when it is a compilation's. */
-    internal fun releasesNamed(name: String, tracks: List<Song>): List<List<Song>> =
-        if (tracks.size < 2) listOf(tracks).filter { it.isNotEmpty() }
-        else if (isCompilationName(name)) compilationsNamed(name, tracks, { releaseFolder(it.videoId) }) { com.music.bitchord.data.library.Releases.cachedAlbumOfFolder(it)?.id }
-        else releasesOf(tracks)
+    internal fun releasesNamed(
+        name: String, tracks: List<Song>, by: (Song) -> String? = ::albumArtistOf, folder: (Song) -> String? = { releaseFolder(it.videoId) },
+        linked: (String) -> String? = { com.music.bitchord.data.library.Releases.cachedAlbumOfFolder(it)?.id },
+    ): List<List<Song>> {
+        if (tracks.size < 2) return listOf(tracks).filter { it.isNotEmpty() }
+        val various = com.music.bitchord.data.library.LibraryLinks.VARIOUS
+        // The name only has to tell when the library doesn't say whose each song's album is.
+        if (isCompilationName(name) && tracks.any { s -> by(s).let { it == null || it == various } }) return compilationsNamed(name, tracks, folder, linked)
+        return releasesOf(tracks, by, folder).flatMap { r -> if (r.any { by(it) == various }) compilationsNamed(name, r, folder, linked) else listOf(r) }
+    }
 
     /**
      * BitChord Audio: the files of a compilation's [name] are one album wherever they are kept — but
@@ -505,7 +522,7 @@ object OwnLibrary {
         val id = (if (compilation) OWN_ALBUM + ALL_ARTISTS + SEP + name else pageOf(name, tracks)) ?: return null
         val artists = tracks.groupingBy { mainName(it.artist) }.eachCount()
         // An album with guests under a long name ("… (The Moonlight Edition)") is still its artist's.
-        val by = SearchAlbums.artistOf(tracks.map { it.artist }) ?: if (compilation) VARIOUS else artists.maxByOrNull { it.value }!!.key
+        val by = artistOf(tracks) ?: if (compilation || tracks.any { albumArtistOf(it) != null }) VARIOUS else artists.maxByOrNull { it.value }!!.key
         val mapped = com.music.bitchord.data.library.Releases.cachedAlbumFor(tracks)?.takeIf { sameAlbum(it.title, name) }
         val held = mapped?.takeIf { it.onYouTube }?.let { ArtistReleases.kept(it.id) }
         val listed = AlbumReference.knownTracks(name, tracks)?.map { it.title }?.takeIf { it.isNotEmpty() }
@@ -544,8 +561,9 @@ object OwnLibrary {
             val artists = tracks.map { OwnFileMatcher.key(mainName(it.artist)) }.distinct().size
             if (LibraryAlbums.isNoAlbum(name, artists)) return@flatMap emptyList()
             // A compilation's songs are one album, whoever sings each.
-            if (isCompilationName(name) && artists >= 2) releasesNamed(name, tracks).let { r -> r.mapNotNull { ownAlbum(name, it, compilation = r.size == 1) } }
-            else releasesOf(tracks).mapNotNull { ownAlbum(it.first().albumName!!.trim(), it, compilation = false) }
+            val releases = releasesNamed(name, tracks)
+            if (isCompilationName(name) && artists >= 2) releases.mapNotNull { ownAlbum(name, it, compilation = releases.size == 1) }
+            else releases.mapNotNull { ownAlbum(it.first().albumName!!.trim(), it, compilation = false) }
         }
             // One card for each page (two with the same one closed the app when the shelf was
             // opened whole) and for each release: the one with the most songs.
@@ -706,8 +724,8 @@ object OwnLibrary {
                 .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
             SearchAlbums.Card(
                 name = tracks.first { it.videoId in found }.albumName!!.trim(),
-                artist = SearchAlbums.artistOf(tracks.map { it.artist }),
-                credits = SearchAlbums.creditsOf(tracks),
+                artist = artistOf(tracks),
+                credits = SearchAlbums.creditsOf(tracks) + listOfNotNull(artistOf(tracks)),
                 ownId = if (own.isEmpty()) null else pageOf(name, own),
                 youTubeId = youTubeId,
                 onYouTube = youTubeId != null,
