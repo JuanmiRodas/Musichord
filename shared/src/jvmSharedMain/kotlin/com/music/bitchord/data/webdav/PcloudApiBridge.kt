@@ -335,17 +335,18 @@ object PcloudApiBridge {
         val xml = StringBuilder()
         xml.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n")
         entry(xml, selfHref, folder)
-        fun inside(at: String, of: JsonObject) {
+        fun inside(at: String, of: JsonObject, inPath: String) {
             for (child in of["contents"] as? JsonArray ?: return) {
                 val o = child.jsonObject
                 val name = o["name"]?.jsonPrimitive?.content ?: continue
                 val isFolder = o["isfolder"]?.jsonPrimitive?.booleanOrNull == true
                 val href = at + enc(name) + if (isFolder) "/" else ""
                 entry(xml, href, o)
-                if (isFolder && depth == "infinity") inside(href, o)
+                if (!isFolder) noteContents(api, "$inPath/$name", o["hash"]?.jsonPrimitive?.content)
+                if (isFolder && depth == "infinity") inside(href, o, "$inPath/$name")
             }
         }
-        if (depth != "0") inside(selfHref, folder)
+        if (depth != "0") inside(selfHref, folder, path.trimEnd('/'))
         xml.append("</D:multistatus>\n")
         com.music.bitchord.data.DebugLog.d("BitChord", "pCloud: $path listed through its API")
         return synthetic(request, 207, "Multi-Status", xml.toString(), "application/xml; charset=utf-8", base)
@@ -372,7 +373,24 @@ object PcloudApiBridge {
 
     // ---- GET / HEAD -----------------------------------------------------------------------
 
-    private class CachedLink(val url: String, val expiresAt: Long)
+    /** [hash]: which contents the link gives, as pCloud numbers them. */
+    private class CachedLink(val url: String, val expiresAt: Long, val hash: String?)
+
+    private fun linkKey(api: String, path: String) = api + "|" + Normalizer.normalize(path, Normalizer.Form.NFC)
+
+    /**
+     * BitChord Audio: a link gives the very file it was asked for, also once another has taken
+     * its place, so one kept could bring the old contents under the new date. What the Mac
+     * publishes is small and changes often: its links aren't kept.
+     */
+    private fun keepsLink(path: String) = "/.bitchord-library/" !in path
+
+    /** A listing says what the file at [path] is now: a link to what it was is let go of. */
+    private fun noteContents(api: String, path: String, hash: String?) {
+        val key = linkKey(api, path)
+        val kept = fileLinks[key] ?: return
+        if (hash != null && kept.hash != null && kept.hash != hash) fileLinks.remove(key, kept)
+    }
 
     private const val FILE_LINK_TTL_MS = 20 * 60_000L
     private const val MAX_FILE_LINKS = 500
@@ -387,7 +405,7 @@ object PcloudApiBridge {
     }
 
     private fun download(chain: Interceptor.Chain, request: Request, api: String, auth: String, path: String, bearer: String? = null): Response? {
-        val cacheKey = "$api|$path"
+        val cacheKey = linkKey(api, path)
         val now = System.currentTimeMillis()
         fileLinks[cacheKey]?.takeIf { now < it.expiresAt }?.let { cached ->
             val real = runCatching { fetchDirect(chain, request, cached.url) }.getOrNull()
@@ -409,7 +427,7 @@ object PcloudApiBridge {
             val host = hosts.firstOrNull() ?: continue
             val directUrl = "https://$host$filePath"
             if (fileLinks.size >= MAX_FILE_LINKS) fileLinks.clear()
-            fileLinks[cacheKey] = CachedLink(directUrl, System.currentTimeMillis() + FILE_LINK_TTL_MS)
+            if (keepsLink(path)) fileLinks[cacheKey] = CachedLink(directUrl, System.currentTimeMillis() + FILE_LINK_TTL_MS, result["hash"]?.jsonPrimitive?.content)
             val real = fetchDirect(chain, request, directUrl)
             // Handed back as the answer to the original address, so caches and the player
             // keep keying it by the WebDAV URL they asked for.

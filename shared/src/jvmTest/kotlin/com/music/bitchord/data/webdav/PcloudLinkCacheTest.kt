@@ -115,4 +115,38 @@ class PcloudLinkCacheTest {
         assertEquals(2, getFileLinkCalls)
         assertEquals(4, storageCalls)
     }
+
+    /** BitChord Audio: files under a path that another file takes: each listing says its contents' hash. */
+    private fun replacedFile(path: String, listAgain: Boolean): Pair<String, String> {
+        PcloudApiBridge.oauthToken = "test-token"
+        PcloudApiBridge.oauthApi = "eapi.pcloud.com"
+        var now = 1
+        val chain = fakeChain { req ->
+            val url = req.url.toString()
+            when {
+                url.contains("/getfilelink?") -> jsonResponse(req, """{"result":0,"hash":$now,"hosts":["e-pcloud.example"],"path":"/v$now"}""")
+                url.contains("/listfolder?") -> jsonResponse(
+                    req,
+                    """{"result":0,"metadata":{"name":"f","isfolder":true,"contents":[{"name":"${path.substringAfterLast('/')}","isfolder":false,"size":5,"hash":$now}]}}""",
+                )
+                // An old link still answers, with the old contents.
+                else -> jsonResponse(req, req.url.encodedPath)
+            }
+        }
+        fun read() = PcloudApiBridge.answer(chain, Request.Builder().url("https://ewebdav.pcloud.com$path").build())!!.body.string()
+        fun list() = PcloudApiBridge.answer(chain, Request.Builder().url("https://ewebdav.pcloud.com${path.substringBeforeLast('/')}/").method("PROPFIND", null).build())
+        list()
+        val first = read()
+        now = 2
+        if (listAgain) list()
+        return first to read()
+    }
+
+    @Test
+    fun `a file replaced by another is read anew once its folder is listed`() =
+        assertEquals("/v1" to "/v2", replacedFile("/Music/replaced.flac", listAgain = true))
+
+    @Test
+    fun `what the Mac publishes is never read through an old link`() =
+        assertEquals("/v1" to "/v2", replacedFile("/Lib/.bitchord-library/catalog/page.json", listAgain = false))
 }
