@@ -36,6 +36,8 @@
 -keep class org.jsoup.** { *; }
 -keep class com.metrolist.** { *; }
 -keep class com.dokar.quickjs.** { *; }
+# BitChord Audio: InnerTubeXResolver reaches the solver's engine by the names of its fields.
+-keepclassmembers class com.metrolist.innertubex.cipher.** { <fields>; }
 
 # ---- Native and crypto --------------------------------------------------------
 # ONNX Runtime and QuickJS are called from JNI, which R8 cannot see. SMBJ picks

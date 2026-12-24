@@ -91,6 +91,7 @@ object MusicVideoEngine {
 
     /** How long the picture outlives its last surface: a rotation, a sheet reopened. */
     private const val RELEASE_GRACE_MS = 4_000L
+    private const val PLAYER_KEPT_MS = 60_000L
 
     /** Bounded ranges, for the same reason as the audio — see [ChunkedDataSource]. */
     private const val CHUNK_BYTES = 1L * 1024 * 1024
@@ -406,12 +407,20 @@ object MusicVideoEngine {
                 releaseJob = scope.launch {
                     delay(RELEASE_GRACE_MS)
                     if (surfaces.isEmpty()) unload()
+                    // BitChord Audio: nobody watching for a while: the whole player goes, not
+                    // only its video. The next picture makes another.
+                    delay(PLAYER_KEPT_MS)
+                    if (surfaces.isEmpty()) {
+                        player?.release()
+                        player = null
+                    }
                 }
             }
         }
     }
 
     private fun ensurePlayer(context: Context): ExoPlayer = player ?: ExoPlayer.Builder(context)
+        .setLoadControl(pictureLoadControl(VIDEO_BYTES))
         .build()
         .apply {
             volume = 0f

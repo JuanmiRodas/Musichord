@@ -27,6 +27,10 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.serialization.kotlinx.json.json
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
@@ -115,8 +119,10 @@ object InnerTubeXResolver {
                 innerTube.cookie = Innertube.cookie
                 innerTube.visitorData = Innertube.ensureVisitorData()
                 innerTube.locale = YouTubeLocale(gl = Innertube.currentRegion, hl = Innertube.currentLanguage)
-                roomForSolver()
-                extractor.prewarm()
+                inUse {
+                    roomForSolver()
+                    extractor.prewarm()
+                }
             }.onFailure { if (it is CancellationException) throw it }
                 .onFailure { TrackLog.w(TAG, "InnerTubeX warm-up failed: ${it.message}") }
                 .onSuccess { TrackLog.d(TAG, "InnerTubeX warmed in ${MonotonicClock.nowMs() - start}ms") }
@@ -218,6 +224,59 @@ object InnerTubeXResolver {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("InnerTubeXResolver"))
 
+    /** How much works with the link decoder now, and when the last one ended. */
+    private var users = 0
+    private var release: Job? = null
+    private val useLock = Mutex()
+
+    /** For the tests. */
+    internal var idleMs = 15 * 60_000L
+
+    /**
+     * BitChord Audio: [block] with the link decoder: the solver's engine, the players it has read
+     * and the hidden web page that mints tokens (up to some 290 MB outside the app's own memory).
+     * They stayed for good after one YouTube song, though most of what plays is your own files.
+     * Now they go once nothing has asked for a link in a while; the next song that needs them
+     * makes them again (the player it had read is kept on disk).
+     */
+    private suspend fun <T> inUse(block: suspend () -> T): T {
+        useLock.withLock {
+            users++
+            release?.cancel()
+            release = null
+        }
+        try {
+            return block()
+        } finally {
+            withContext(NonCancellable) {
+                useLock.withLock {
+                    if (--users == 0) release = scope.launch {
+                        delay(idleMs)
+                        useLock.withLock { if (users == 0) letGo() }
+                    }
+                }
+            }
+        }
+    }
+
+    internal suspend fun usedForTest() = inUse { }
+
+    /** Whoever needs the decoder waits meanwhile (some milliseconds). */
+    private suspend fun letGo() = withContext(NonCancellable) {
+        runCatching { poTokens?.close() }
+        try {
+            // Looked up first: closed without this, the solver would take itself for ready.
+            val solver = cipherService.javaClass.getDeclaredField("ejs").apply { isAccessible = true }.get(cipherService)
+            val ready = solver.javaClass.getDeclaredField("bootstrapped").apply { isAccessible = true }
+            cipherService.dispose()
+            ready.setBoolean(solver, false)
+            roomy = null
+            TrackLog.d(TAG, "YouTube link decoder let go of: no link asked for in ${idleMs / 60_000} min")
+        } catch (e: Exception) {
+            TrackLog.w(TAG, "YouTube link decoder kept: $e")
+        }
+    }
+
     /** The solver's engine [roomForSolver] already gave its room to. */
     @Volatile private var roomy: Any? = null
 
@@ -287,6 +346,15 @@ object InnerTubeXResolver {
         requireM4a: Boolean = false,
         uploaded: Boolean = false,
         premium: Boolean = false,
+    ): Extracted? = inUse { extractNow(videoId, maxKbps, skipClients, requireM4a, uploaded, premium) }
+
+    private suspend fun extractNow(
+        videoId: String,
+        maxKbps: Int,
+        skipClients: Set<String>,
+        requireM4a: Boolean,
+        uploaded: Boolean,
+        premium: Boolean,
     ): Extracted? {
         innerTube.cookie = Innertube.cookie
         innerTube.visitorData = Innertube.ensureVisitorData()
@@ -366,6 +434,13 @@ object InnerTubeXResolver {
         maxHeight: Int,
         skipClients: Set<String> = emptySet(),
         ageRestricted: Boolean = false,
+    ): VideoStream? = inUse { extractVideoNow(videoId, maxHeight, skipClients, ageRestricted) }
+
+    private suspend fun extractVideoNow(
+        videoId: String,
+        maxHeight: Int,
+        skipClients: Set<String>,
+        ageRestricted: Boolean,
     ): VideoStream? {
         innerTube.cookie = Innertube.cookie
         innerTube.visitorData = Innertube.ensureVisitorData()

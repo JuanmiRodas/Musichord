@@ -1105,6 +1105,7 @@ internal fun mimeTypeOf(url: String): String? {
 /** Shared by the displayed clip and the AutoMix standby; silent and no audio focus. */
 internal fun newCanvasDecoder(context: Context): ExoPlayer {
     val player = ExoPlayer.Builder(context)
+        .setLoadControl(pictureLoadControl(CANVAS_BYTES))
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(CanvasCache.dataSourceFactory(OkHttpDataSource.Factory(Http.client))),
         )
