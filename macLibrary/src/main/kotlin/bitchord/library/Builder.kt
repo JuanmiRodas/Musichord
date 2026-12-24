@@ -56,9 +56,9 @@ object Builder {
                     val sidecars: Map<String, String> = emptyMap(),
                     /** Artist (Latin, Japanese) pairs discovered across the library, for YouTube Music naming lookup. */
                     val scriptPairs: List<Pair<String?, String?>> = emptyList(),
-                    /** Covers and scans copied alongside singles, compilations and One Piece Discografía: target path → source file path. */
+                    /** Covers and scans copied alongside singles and compilations: target path → source file path. */
                     val sidecarFiles: Map<String, String> = emptyMap(),
-                    /** macOS Finder aliases (.alias) in albums, singles, compilations and One Piece Discografía: alias path → target audio path. */
+                    /** macOS Finder aliases (.alias) in albums, singles and compilations: alias path → target audio path. */
                     val aliases: Map<String, String> = emptyMap())
 
     /** A song as the plan reads it. */
@@ -517,20 +517,7 @@ object Builder {
         loadAliases(targetRoot)
         val skipped = ArrayList<Pair<Track, String>>()
         val quarantine = Quarantine.load(targetRoot)
-        val nonQuarantined = allTracks.filter { t -> quarantine.reason(t.path)?.let { skipped += t to it; false } ?: true }
-        // Dedicated One Piece discography organizer when `One Piece OST` is present in any source.
-        val opRoot = OnePiece.sourceRoot(sources)
-        val opRootNfc = opRoot?.let { Words.nfc(it.path).trimEnd('/') + "/" }
-        fun isOnePieceTrack(t: Track): Boolean {
-            if (opRootNfc == null) return false
-            val p = Words.nfc(t.path)
-            if (p.startsWith(opRootNfc)) return true
-            if (Regex("(?iu)/(one piece|ワンピース)(/|\\s*-|\\s+ost)").containsMatchIn(p)) return true
-            if (p.contains("/Music/BitChord/") && Regex("(?iu)one piece|ワンピース").containsMatchIn(p + " " + t.album)) return true
-            if (Regex("(?iu)/(anime|varios|misc|sueltas)/").containsMatchIn(p) && Regex("(?iu)\\bone\\s*piece\\b|ワンピース").containsMatchIn(File(p).nameWithoutExtension + " " + t.album)) return true
-            return false
-        }
-        val (opTracks, tracks) = if (opRoot != null) nonQuarantined.partition(::isOnePieceTrack) else (emptyList<Track>() to nonQuarantined)
+        val tracks = allTracks.filter { t -> quarantine.reason(t.path)?.let { skipped += t to it; false } ?: true }
         val people = People()
         val bySource = sources.associateWith { s -> tracks.filter { it.path.startsWith(s.path + "/") } }
 
@@ -1134,8 +1121,7 @@ object Builder {
                 .groupBy { albumKey(it.chosen.id.album) }
                 .count { (_, al) -> al.size >= 3 || (al.mapNotNull { it.chosen.id.no }.maxOrNull() ?: 0) >= 7 }
             studioAlbums <= 4 && l.isNotEmpty() && l.all { p ->
-                val th = AnimeCatalog.matchTheme(p.best.id.title, p.best.id.artist)
-                th != null && th.series != "One Piece"
+                AnimeCatalog.matchTheme(p.best.id.title, p.best.id.artist) != null
             }
         }.keys
         val regrouped = deduped.map { p ->
@@ -1309,7 +1295,9 @@ object Builder {
         themeDupes.forEach { d -> d.p.copies.forEach { skipped += it.track to "repetida (el mismo opening o ending)" } }
         // A series' soundtrack albums keep their songs only (as Yuki Kajiura's): its composer's pieces (the artist of most
         // of the album, or none) go out of the library, to a folder beside it, until it is decided what to do with them.
-        val instrumental = draftsAll.filter { it.p.homeKind == 2 && it.folder.endsWith("/Bandas sonoras") }.groupBy { it.folder.lowercase() + "|" + albumKey(it.p.chosen.id.album) }
+        // The series named in "keepInstrumentals" keep every piece.
+        fun whole(d: Draft) = d.series != null && collections.keepsInstrumentals(d.series)
+        val instrumental = draftsAll.filter { !whole(it) && it.p.homeKind == 2 && it.folder.endsWith("/Bandas sonoras") }.groupBy { it.folder.lowercase() + "|" + albumKey(it.p.chosen.id.album) }
             .values.flatMap { l ->
                 // Only infer an instrumental composer from majority tracks on full soundtracks (>= 8 tracks); small subsets of vocal OST songs (e.g. Outlaw Star) stay intact.
                 val composer = if (l.size < 8) null else l.map { pkey(firstArtist(it.p.best.id.artist)) }.filter { it.isNotEmpty() }.groupingBy { it }.eachCount().maxByOrNull { it.value }
@@ -1324,7 +1312,7 @@ object Builder {
         // Studio album instrumentals are kept (user decision); only series' soundtracks and single/OST instrumental B-sides are excluded.
         val draftAlbumSize = draftsAll.groupingBy { it.folder.lowercase() to albumKey(it.album) }.eachCount()
         val nonAlbumInst = draftsAll.filter { d ->
-            INST_TITLE.containsMatchIn(d.p.best.id.title + " " + File(d.p.best.track.path).nameWithoutExtension) &&
+            !whole(d) && INST_TITLE.containsMatchIn(d.p.best.id.title + " " + File(d.p.best.track.path).nameWithoutExtension) &&
                 (d.p.homeKind >= 2 || OST.containsMatchIn(d.album) || d.album.isEmpty() || (draftAlbumSize[d.folder.lowercase() to albumKey(d.album)] ?: 0) < 5)
         }.toSet()
         nonAlbumInst.forEach { d -> d.p.copies.forEach { skipped += it.track to "instrumental (single / banda sonora)" } }
@@ -1593,17 +1581,13 @@ object Builder {
         }
         val unique0 = verifyAndDedupeItems(items, tracks, ids, dirtyMvPaths, targetRoot, skipped)
         val (unique, mainSidecars, mainSidecarFiles, mainAliases) = sidecarsFilesAndAliases(unique0, targetRoot, bigDiscogFolders)
-        val crossAnime = AnimeCatalog.buildCrossAliases(unique, targetRoot)
-        val opResult = if (opRoot != null && opTracks.isNotEmpty()) OnePiece.plan(opRoot, opTracks, sources, targetRoot) else null
-        val allItems = if (opResult != null) (unique + opResult.items).sortedBy { it.target } else unique
-        if (opResult != null) {
-            skipped += opResult.skipped
-            keyOf.putAll(opResult.keyOf)
-        }
-        val allSidecars = LinkedHashMap(mainSidecars).apply { putAll(crossAnime.sidecars); if (opResult != null) putAll(opResult.sidecars) }
-        val allSidecarFiles = LinkedHashMap(mainSidecarFiles).apply { if (opResult != null) putAll(opResult.sidecarFiles) }
-        val allAliases = LinkedHashMap(mainAliases).apply { putAll(crossAnime.aliases); if (opResult != null) putAll(opResult.aliases) }
-        return Plan(allItems, skipped, alternatives, keyOf, japaneseAlbums, yearless, allSidecars, people.scriptPairs(), allSidecarFiles, allAliases)
+        val crossAnime = AnimeCatalog.buildCrossAliases(
+            // The folders of artists whose source has rules of its own: theirs, though they are filed in groups.
+            unique, targetRoot, sources.filter { it.mainArtist != null }.flatMap { listOfNotNull(it.mainArtist, it.target?.substringBefore('/')) }.filter { it.isNotBlank() }.toSet(),
+        )
+        val allSidecars = LinkedHashMap(mainSidecars).apply { putAll(crossAnime.sidecars) }
+        val allAliases = LinkedHashMap(mainAliases).apply { putAll(crossAnime.aliases) }
+        return Plan(unique, skipped, alternatives, keyOf, japaneseAlbums, yearless, allSidecars, people.scriptPairs(), mainSidecarFiles, allAliases)
     }
 
     /** Assigns each song to its canonical release.

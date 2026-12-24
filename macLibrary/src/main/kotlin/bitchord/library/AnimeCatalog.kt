@@ -167,7 +167,7 @@ object AnimeCatalog {
      * artists with non-anime discography like Ayumi Hamasaki, Maaya Sakamoto, Yuki Kajiura, BUCK-TICK, Aki Okui, Aimer, ZARD).
      * Only populates series already present in the library OR franchises with >= 2 matched tracks (never 1-alias folders).
      */
-    fun buildCrossAliases(items: List<Builder.Item>, targetRoot: String): CrossResult {
+    fun buildCrossAliases(items: List<Builder.Item>, targetRoot: String, ownFolders: Set<String>): CrossResult {
         val db = loadDb()
         if (db.series.isEmpty()) return CrossResult(emptyMap(), emptyMap())
         fun rel(p: String) = Words.nfc(p).removePrefix(Words.nfc(targetRoot)).trimStart('/')
@@ -176,9 +176,6 @@ object AnimeCatalog {
             val r = rel(i.target)
             if (r.startsWith("Anime/")) r.split('/').getOrNull(1) else null
         }.toSet()
-        // Never overwrite One Piece (already managed by OnePiece.kt).
-        val skipSeries = setOf("One Piece")
-
         data class Link(val series: String, val subFolder: String, val sortNo: Int, val year: String?, val aliasName: String, val item: Builder.Item, val displayTitle: String)
         val pending = ArrayList<Link>()
         val seenPerBucket = HashSet<String>()
@@ -186,11 +183,11 @@ object AnimeCatalog {
         for (i in items) {
             val r = rel(i.target)
             val top = r.substringBefore('/')
-            val isArtistOwned = i.grouping == null || top.startsWith("Yuki Kajiura")
-            // 1. Soundtrack albums inside Yuki Kajiura/Bandas sonoras/<Series>/... -> alias into <Series>/Bandas sonoras/<Album>/
+            val isArtistOwned = i.grouping == null || ownFolders.any { top.startsWith(it) }
+            // 1. Soundtrack albums inside <Artist>/Bandas sonoras/<Series>/... -> alias into <Series>/Bandas sonoras/<Album>/
             if (isArtistOwned && r.contains("/Bandas sonoras/")) {
                 val sName = soundtrackSeriesFor(i.album, r)
-                if (sName != null && sName !in skipSeries && !top.equals(sName, ignoreCase = true) && i.album.isNotBlank()) {
+                if (sName != null && !top.equals(sName, ignoreCase = true) && i.album.isNotBlank()) {
                     val albDir = Builder.clean(listOfNotNull(i.year, i.album).joinToString(" - "))
                     val numStr = i.trackNo?.toString()?.padStart(2, '0')
                     val aliasStem = listOfNotNull(numStr, i.title, i.artist.ifBlank { null }, i.album.ifBlank { null }, i.year?.ifBlank { null }).joinToString(" - ") { Builder.clean(it) }
@@ -202,7 +199,6 @@ object AnimeCatalog {
             //    - OR from an album/compilation inside the same anime series (e.g. Tsubasa Chronicle/2006 - Best Vocal Collection/Loop -> Tsubasa Chronicle/Endings/01 - Loop.alias!)
             if (NON_MAIN.containsMatchIn(i.title) || r.contains("/Directos/") || r.contains("/Remixes/") || r.contains("/Canciones en español/")) continue
             val th = matchTheme(i.title, i.artist) ?: continue
-            if (th.series in skipSeries) continue
             val inSameSeriesAlbum = (top.equals(th.series, ignoreCase = true) || r.startsWith("Anime/${th.series}/", ignoreCase = true)) &&
                 !r.contains("/Openings/") && !r.contains("/Endings/") && !r.contains("/Películas/")
             if (!isArtistOwned && !inSameSeriesAlbum) continue
