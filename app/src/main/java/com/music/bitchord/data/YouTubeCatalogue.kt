@@ -36,7 +36,8 @@ internal object YouTubeCatalogue {
         fun likely(title: String) = OwnFileMatcher.allKeys(title).any { it in names }
         val seen = HashSet<String>()
         suspend fun among(ids: List<String>): Song? {
-            for (id in ids) if (seen.add(id)) pick(tracksOf(id))?.let { return it }
+            // A release lists a song's music video in its place when it has one: the song YouTube pairs with it.
+            for (id in ids) if (seen.add(id)) pick(tracksOf(id))?.let { return YtMusicRepository.songReleaseOf(it) ?: it }
             return null
         }
 
