@@ -132,7 +132,7 @@ object ListeningRecorder {
     /** Ids already sent for, so a track on repeat is asked about once. */
     private val asked = ConcurrentHashMap.newKeySet<String>()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("ListeningRecorder"))
 
     /**
      * [song] with whatever the lookup has found so far.

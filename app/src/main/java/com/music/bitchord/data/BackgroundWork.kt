@@ -28,7 +28,7 @@ import kotlinx.coroutines.launch
  */
 object BackgroundWork {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("BackgroundWork"))
     private var job: Job? = null
     private var started = false
 

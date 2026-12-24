@@ -18,7 +18,7 @@ import kotlinx.coroutines.launch
  */
 object MemoryWatch {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + JobCost("MemoryWatch"))
     private var started = false
 
     fun usedMb(): Long {
@@ -146,6 +146,8 @@ object MemoryWatch {
         lastTicks = HashMap(cur); lastAt = now
         if (prev.isEmpty() || since <= 0) return
         val delta = cur.mapNotNull { (k, v) -> prev[k]?.let { k to (v - it) } ?: (k to v) }.filter { it.second > 0 }
+        val main = "${android.os.Process.myPid()} "
+        runCatching { UseWatch.minute(delta.map { (k, v) -> (if (k.startsWith(main)) UseWatch.MAIN else k.substringAfter(' ')) to v * 10 }) }
         val total = delta.sumOf { it.second } * 10 // ms
         val pct = total * 100 / since
         if (pct < 25) return
@@ -166,7 +168,7 @@ object MemoryWatch {
         val screen = runCatching {
             (lastApp?.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager)?.isInteractive
         }.getOrNull()
-        TrackLog.w("BitChord", "cpu: $pct% of a core in the last ${since / 1000}s (screen ${if (screen == true) "on" else "off"}) — $lines")
+        TrackLog.w("BitChord", "cpu: $pct% of a core in the last ${since / 1000}s (screen ${if (screen == true) "on" else "off"}${FrameWatch.name()?.let { ", $it" }.orEmpty()}) — $lines")
         if (takeStacks && stacks.isNotEmpty()) {
             stacks.forEach { (t, st) ->
                 if (t == Thread.currentThread() || t.state != Thread.State.RUNNABLE) return@forEach

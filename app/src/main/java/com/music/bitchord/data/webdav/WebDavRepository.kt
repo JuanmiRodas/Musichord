@@ -61,7 +61,7 @@ object WebDavRepository {
     @Volatile
     private var startPrefs: android.content.SharedPreferences? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("WebDavRepository"))
     private var tagJob: Job? = null
 
     @Volatile

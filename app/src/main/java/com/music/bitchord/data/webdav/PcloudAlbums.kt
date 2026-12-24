@@ -148,7 +148,7 @@ object PcloudAlbums {
     }
 
     private val resolving = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Deferred<String?>>()
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO + com.music.bitchord.data.JobCost("PcloudAlbums"))
 
     private suspend fun resolveOnce(song: Song): String? {
         val album = song.albumName?.takeIf { it.isNotBlank() }

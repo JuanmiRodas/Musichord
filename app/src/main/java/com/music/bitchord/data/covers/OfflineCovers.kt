@@ -42,7 +42,7 @@ object OfflineCovers {
     private var dir: File? = null
     private val loaded = kotlinx.coroutines.CompletableDeferred<Unit>()
     private val have = ConcurrentHashMap.newKeySet<String>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("OfflineCovers"))
     @Volatile private var job: Job? = null
     private var prefs: android.content.SharedPreferences? = null
 

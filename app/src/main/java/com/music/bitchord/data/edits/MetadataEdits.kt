@@ -95,7 +95,7 @@ object MetadataEdits {
 
     @Volatile
     private var local: File? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("MetadataEdits"))
 
     fun init(context: Context) {
         if (local != null) return

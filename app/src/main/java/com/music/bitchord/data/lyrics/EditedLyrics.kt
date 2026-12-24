@@ -35,7 +35,7 @@ object EditedLyrics {
     /** BitChord Audio: on the sync server; pCloud is only asked for what was kept there before. */
     @Volatile private var cloud: CloudFiles? = null
     private val WORD_STAMP = Regex("""<\d{1,2}:\d{2}""")
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("EditedLyrics"))
     private val _version = MutableStateFlow(0)
 
     /** Bumped on a save, so the playing song's lyrics are read again. */

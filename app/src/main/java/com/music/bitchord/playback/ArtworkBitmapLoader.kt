@@ -36,7 +36,7 @@ import kotlinx.coroutines.guava.future
 @UnstableApi
 class ArtworkBitmapLoader(context: Context) : BitmapLoader {
     private val app = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("ArtworkBitmapLoader"))
 
     override fun supportsMimeType(mimeType: String): Boolean = true
 

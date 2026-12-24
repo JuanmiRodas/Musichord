@@ -48,7 +48,7 @@ object LikesImport {
     private const val PREFS = "bitchord_likes_import"
     private const val YT_PAUSE_MS = 4_000L
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LikesImport"))
     private val lock = Mutex()
     @Volatile private var prefs: android.content.SharedPreferences? = null
 

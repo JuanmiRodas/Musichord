@@ -173,7 +173,7 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
         val url = picked ?: return
         if (release != null) {
             val known = refs
-            CoroutineScope(Dispatchers.IO).launch {
+            CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("CoverPickerDialog")).launch {
                 val kept = ReleaseCovers.set(known, release.title, url)
                 withContext(Dispatchers.Main) {
                     android.widget.Toast.makeText(app, if (kept) R.string.cover_release_set else R.string.cover_release_failed, android.widget.Toast.LENGTH_LONG).show()
@@ -195,7 +195,7 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
         CoverOverrides.set((targets + copies).distinctBy { it.videoId }, url)
         if (saveToFiles && com.music.bitchord.data.settings.AppSettings.meteredConnection.value != false) {
             // On mobile data (or offline): written into the files later, on Wi-Fi.
-            CoroutineScope(Dispatchers.IO).launch {
+            CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("CoverPickerDialog")).launch {
                 val files = targets.flatMap { CoverSources.filesOf(it).take(1) }.distinctBy { it.videoId }
                 com.music.bitchord.data.covers.PendingCoverWrites.add(files.map { it.videoId }, url)
                 withContext(Dispatchers.Main) {
@@ -207,7 +207,7 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
                 }
             }
         } else if (saveToFiles) {
-            CoroutineScope(Dispatchers.IO).launch {
+            CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("CoverPickerDialog")).launch {
                 val image = CoverWriter.fetch(url)
                 val files = targets.flatMap { CoverSources.filesOf(it).take(1) }.distinctBy { it.videoId }
                 var saved = 0

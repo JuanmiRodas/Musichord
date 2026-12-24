@@ -83,7 +83,7 @@ object SeriesEdits {
     /** Every change the catalog hasn't got yet, oldest first. */
     @Volatile private var pending: List<Edit> = emptyList()
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("SeriesEdits"))
     private val syncLock = Mutex()
     private val stamps = java.util.concurrent.ConcurrentHashMap<String, String>()
     @Volatile private var checkedAt = 0L

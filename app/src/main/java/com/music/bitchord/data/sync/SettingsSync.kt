@@ -99,7 +99,7 @@ object SettingsSync {
         return k !in SKIP_EXACT && SKIP_PARTS.none { it in k }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("SettingsSync"))
     private var uploadJob: Job? = null
 
     @Volatile

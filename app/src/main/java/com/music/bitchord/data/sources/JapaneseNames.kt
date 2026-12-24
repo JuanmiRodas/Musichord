@@ -99,7 +99,7 @@ object JapaneseNames {
 
     @Volatile
     private var local: File? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("JapaneseNames"))
 
     fun init(context: Context) {
         local = File(context.filesDir, FILE)

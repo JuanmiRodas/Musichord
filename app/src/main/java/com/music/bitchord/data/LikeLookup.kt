@@ -48,7 +48,7 @@ object LikeLookup {
 
     fun isLiked(song: Song): Boolean = status(song) == LikeStatus.LIKE
 
-    private val changeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val changeScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + JobCost("LikeLookup"))
     private val changeSeq = AtomicInteger(0)
 
     /** Changes whenever any of what [status] reads changes. Shared so rows don't recompute collection hashes. */

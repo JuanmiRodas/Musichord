@@ -73,7 +73,7 @@ class ModuleManager {
      * the caller's scope, and why the losers of a race no longer cost the
      * module's server a wasted answer. See [SharedCalls].
      */
-    private val calls = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val calls = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("ModuleManager"))
 
     /**
      * A cache key from its parts, each one length-prefixed.

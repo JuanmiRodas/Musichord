@@ -46,7 +46,7 @@ class Presence(
     @Volatile private var intervalSec = DEFAULT_INTERVAL_SEC
 
     init {
-        CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("Presence")).launch {
             // collectLatest: a change of state cancels whatever the last one was
             // still doing, so a close cancels the ping loop and a quick reopen
             // cancels a pending close.

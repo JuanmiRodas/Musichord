@@ -48,7 +48,7 @@ object ListedNames {
     val version: StateFlow<Int> = _version.asStateFlow()
 
     @Volatile private var file: File? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("ListedNames"))
     private val one = Mutex()
 
     fun init(context: Context) {

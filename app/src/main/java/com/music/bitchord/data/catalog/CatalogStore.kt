@@ -229,7 +229,7 @@ object CatalogStore {
 
     private fun saveStamps() {
         if (stampsSave?.isActive == true) return
-        stampsSave = kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        stampsSave = kotlinx.coroutines.CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("CatalogStore")).launch {
             kotlinx.coroutines.delay(5_000)
             val d = dir ?: return@launch
             runCatching {

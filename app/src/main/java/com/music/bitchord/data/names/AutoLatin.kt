@@ -24,7 +24,7 @@ object AutoLatin {
 
     private val cache = ConcurrentHashMap<String, String>()
     private val working: MutableSet<String> = ConcurrentHashMap.newKeySet()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("AutoLatin"))
 
     /** Bumped when a romanization worked out aside is ready. */
     @Volatile var onReady: (() -> Unit)? = null

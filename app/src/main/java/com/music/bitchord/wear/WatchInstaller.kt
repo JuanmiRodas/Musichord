@@ -67,7 +67,7 @@ object WatchInstaller {
     private const val PAIRING_SERVICE = "_adb-tls-pairing._tcp"
     private const val CONNECT_SERVICE = "_adb-tls-connect._tcp"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("WatchInstaller"))
 
     private val _watches = MutableStateFlow<List<WatchEntry>?>(null)
 

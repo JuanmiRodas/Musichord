@@ -35,7 +35,7 @@ import kotlinx.coroutines.launch
 object CleanNow {
 
     private const val TAG = "BitChord"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("CleanNow"))
     private var app: Context? = null
 
     fun init(context: Context) { app = context.applicationContext }

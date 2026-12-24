@@ -40,7 +40,7 @@ object SeriesEditor {
     /** Set by the activity: closes the player and opens the page (its browse id, its title). */
     @Volatile var open: ((String, String) -> Unit)? = null
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + com.music.bitchord.data.JobCost("SeriesEditor"))
 
     /** The row of a series page whose menu is being opened. */
     class Held(val page: SeriesV3.Page, val track: SeriesV3.Item.Track) { val at = System.currentTimeMillis() }

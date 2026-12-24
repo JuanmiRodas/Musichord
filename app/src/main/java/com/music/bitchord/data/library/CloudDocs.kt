@@ -46,7 +46,7 @@ object CloudDocs {
         val dated: Boolean get() = false
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("CloudDocs"))
     private val stores = ConcurrentHashMap<String, Store>()
     private val files = ConcurrentHashMap<String, CloudFiles>()
     private val locks = ConcurrentHashMap<String, Mutex>()

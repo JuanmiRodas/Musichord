@@ -87,7 +87,7 @@ object DnaPeople {
         keepMetaInMemory = false,
     )
     private val inFlight = ConcurrentHashMap<String, Deferred<Person>>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("DnaPeople"))
     @Volatile private var file: File? = null
 
     private val _changes = MutableStateFlow(0)

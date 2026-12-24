@@ -127,7 +127,7 @@ object LyricsTranslation {
     @Volatile
     var mirror: Mirror? = null
 
-    private val mirrorScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val mirrorScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LyricsTranslation"))
 
     /** Where the kept translations are, for the mirror's catch-up. */
     fun keptDirectory(): File? = cacheDir?.let { File(it, CACHE_DIRECTORY) }

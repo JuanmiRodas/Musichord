@@ -88,7 +88,7 @@ object ListeningStats {
      * them so a flush and a month rollover cannot be halfway into the same file
      * at once.
      */
-    private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val writer = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("ListeningStats"))
     private val writeLock = Mutex()
 
     /**

@@ -32,7 +32,7 @@ object NightShift {
 
     private val lock = Mutex() // Fair: first come, first served.
     private val inLine = AtomicInteger()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + JobCost("NightShift"))
     @Volatile private var peak = 0L
 
     // For the tests.
@@ -54,7 +54,7 @@ object NightShift {
         val start = System.currentTimeMillis()
         if (!quiet) TrackLog.d(TAG, "night: $name starts · memory $before MB")
         try {
-            withContext(turn) { block() }
+            withContext(turn + JobCost("night: $name")) { block() }
         } finally {
             val took = (System.currentTimeMillis() - start) / 1000
             if (!quiet || took >= 60) {

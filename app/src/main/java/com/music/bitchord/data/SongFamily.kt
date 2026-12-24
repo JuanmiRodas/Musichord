@@ -152,7 +152,7 @@ object SongFamily {
         return perf to others
     }
     private var file: java.io.File? = null
-    private val bg = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val bg = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + JobCost("SongFamily"))
     @Volatile private var saveJob: kotlinx.coroutines.Job? = null
     @Volatile private var mapping: kotlinx.coroutines.Job? = null
     @Volatile private var loaded = false

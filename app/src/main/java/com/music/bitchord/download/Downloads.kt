@@ -179,7 +179,7 @@ object Downloads {
         // BitChord Audio: Artist/Album folders and tidy names, existing downloads too.
         DownloadLayout.init(context)
         DownloadSkips.init(context)
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("Downloads")).launch {
             takeCame(context.applicationContext)
             // BitChord Audio: downloads whose file was deleted outside the app (a file manager, the
             // whole Music/BitChord folder) are forgotten at once, so they can be downloaded again.
@@ -1095,7 +1095,7 @@ object Downloads {
         val meta = _savedMetadata.value[videoId] ?: return
         if (!meta.downloadFormat.isNullOrBlank() || !formatTried.add(videoId)) return
         val app = context.applicationContext
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("Downloads")).launch {
             val badge = runCatching { badgeOf(app, meta.uri.toUri()) }.getOrNull() ?: return@launch
             record(
                 saved = { it },
@@ -1475,7 +1475,7 @@ object Downloads {
 
     // ---- fork: draining without the service ----------------------------------------
 
-    private val ownScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate)
+    private val ownScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate + com.music.bitchord.data.JobCost("Downloads"))
 
     @Volatile private var inApp: Job? = null
 

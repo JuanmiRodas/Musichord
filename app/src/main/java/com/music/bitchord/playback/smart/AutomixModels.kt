@@ -80,7 +80,7 @@ object AutomixModels {
     /** After a failed fetch, how long an analysis pass waits before trying again on its own. */
     private const val RETRY_AFTER_MS = 2 * 60_000L
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("AutomixModels"))
     private val lock = Any()
     @Volatile private var filesDir: File? = null
     private var job: Job? = null

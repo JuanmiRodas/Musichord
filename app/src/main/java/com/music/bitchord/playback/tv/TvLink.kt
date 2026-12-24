@@ -84,7 +84,7 @@ object TvLink {
     val state: StateFlow<State> = _state.asStateFlow()
 
     private var prefs: SharedPreferences? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("TvLink"))
     private val main = Handler(Looper.getMainLooper())
     private var events: Job? = null
     private var discovery: Job? = null

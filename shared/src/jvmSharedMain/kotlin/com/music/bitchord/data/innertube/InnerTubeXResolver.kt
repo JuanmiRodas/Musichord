@@ -216,7 +216,7 @@ object InnerTubeXResolver {
         logger = logger,
     )
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("InnerTubeXResolver"))
 
     /** The solver's engine [roomForSolver] already gave its room to. */
     @Volatile private var roomy: Any? = null

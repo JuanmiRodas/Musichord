@@ -93,7 +93,7 @@ object AlbumReference {
 
     // ── Kept in pCloud too ──
 
-    private val syncScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val syncScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + JobCost("AlbumReference"))
     @Volatile private var pushJob: kotlinx.coroutines.Job? = null
 
     private fun cloudDir(): String? {

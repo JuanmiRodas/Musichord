@@ -103,7 +103,7 @@ fun NowPlayingSourceDialog(song: Song, controller: MediaController?, onBrowse: (
     fun alsoAlbum(picked: Song) {
         val artistToo = wholeArtist && artistMates.isNotEmpty()
         val mates = artistMates
-        if (artistToo) kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        if (artistToo) kotlinx.coroutines.CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("NowPlayingSourceDialog")).launch {
             val n = runCatching { com.music.bitchord.data.sources.AlbumSources.applyToArtist(song, picked, mates) }.getOrDefault(0)
             withContext(Dispatchers.Main) {
                 android.widget.Toast.makeText(
@@ -114,7 +114,7 @@ fun NowPlayingSourceDialog(song: Song, controller: MediaController?, onBrowse: (
             }
         }
         if (!wholeAlbum) return
-        kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch {
+        kotlinx.coroutines.CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("NowPlayingSourceDialog")).launch {
             val mates = com.music.bitchord.data.sources.AlbumSources.albumMates(song, picked)
             if (mates.isEmpty()) return@launch
             val n = runCatching { com.music.bitchord.data.sources.AlbumSources.apply(song, picked, mates) }.getOrDefault(0)

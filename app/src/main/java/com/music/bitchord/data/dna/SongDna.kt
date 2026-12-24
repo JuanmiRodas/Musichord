@@ -206,7 +206,7 @@ object SongDna {
         keepMetaInMemory = false,
     )
     private val inFlight = ConcurrentHashMap<String, Deferred<Dna>>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("SongDna"))
     @Volatile private var file: File? = null
     @Volatile private var appContext: Context? = null
     @Volatile private var filling: Job? = null

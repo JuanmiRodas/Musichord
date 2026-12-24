@@ -51,7 +51,7 @@ object SyncServer {
     private const val CONFIG = "config"
     private const val CONFIG_FILE = ".bitchord-library/server.json"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("SyncServer"))
     private val sendLock = Mutex()
     @Volatile private var prefs: android.content.SharedPreferences? = null
     @Volatile private var foreground = false
@@ -144,6 +144,7 @@ object SyncServer {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(70, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .addNetworkInterceptor(com.music.bitchord.data.DataUse.interceptor)
             .build()
     }
 
@@ -166,6 +167,7 @@ object SyncServer {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(70, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)
+            .addNetworkInterceptor(com.music.bitchord.data.DataUse.interceptor)
             .build()
     }
 

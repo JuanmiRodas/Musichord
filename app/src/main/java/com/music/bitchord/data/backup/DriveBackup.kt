@@ -131,7 +131,7 @@ object DriveBackup {
     private val CATCH_UP_MILLIS = TimeUnit.HOURS.toMillis(12)
 
     private lateinit var prefs: SharedPreferences
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("DriveBackup"))
     private val running = Mutex()
 
     private val _settings = MutableStateFlow(Settings())

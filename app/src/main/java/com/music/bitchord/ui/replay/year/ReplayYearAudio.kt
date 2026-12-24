@@ -155,7 +155,7 @@ class YearClipPlayer(private val context: Context, private val scope: CoroutineS
      * never released and still playing.
      */
     fun release() {
-        val after = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        val after = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + com.music.bitchord.data.JobCost("ReplayYearAudio"))
         decks.forEach { deck ->
             deck.fade?.cancel()
             val player = deck.player

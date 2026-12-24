@@ -57,7 +57,7 @@ object OfflinePlaylists {
 
     private lateinit var prefs: SharedPreferences
     private val lock = Any()
-    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val io = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("OfflinePlaylists"))
 
     /** Set by [init] to the app's own wording for the built-in playlist. */
     private var likedTitle = "Liked songs"

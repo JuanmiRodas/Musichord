@@ -73,7 +73,7 @@ object PrefsDocs {
     /** Whether [name] is on the server, so pCloud needn't have it. */
     fun has(name: String): Boolean = name in PREFS && CloudDocs.active(docOf(name))
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("PrefsDocs"))
     private val stores = ArrayList<Kept>()
 
     /** What came for the next start is put in place. Before anything reads its settings. */

@@ -47,7 +47,7 @@ object CrashLog {
 
     private var dir: File? = null
     private var app: Context? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("CrashLog"))
     private val stamp = SimpleDateFormat("yyyy-MM-dd_HH-mm-ss", Locale.ROOT)
 
     private val _reports = MutableStateFlow(0)

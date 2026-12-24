@@ -58,7 +58,7 @@ object LikeHistory {
 
     data class Entry(val at: Long, val op: Op, val title: String, val artist: String, val from: From, val detail: String?)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LikeHistory"))
     @Volatile private var file: File? = null
     private val _entries = MutableStateFlow<List<Entry>>(emptyList())
     @Volatile private var loaded = false

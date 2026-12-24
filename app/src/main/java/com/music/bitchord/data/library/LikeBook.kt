@@ -53,8 +53,8 @@ object LikeBook {
 
     // One at a time and in order: what is done here is written as it was done.
     private val line = Dispatchers.IO.limitedParallelism(1)
-    private val scope = CoroutineScope(SupervisorJob() + line)
-    private val outside = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + line + com.music.bitchord.data.JobCost("LikeBook"))
+    private val outside = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LikeBook"))
     @Volatile private var book: LikeLedger? = null
     @Volatile private var prefs: android.content.SharedPreferences? = null
 

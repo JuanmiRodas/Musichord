@@ -56,7 +56,7 @@ object ArtistPicker {
 
     val choices = MutableStateFlow<List<Choice>?>(null)
     @Volatile var open: ((String) -> Unit)? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + com.music.bitchord.data.JobCost("ArtistPicker"))
     private val SPLIT = Regex("""\s*(?:,|&|/|;|、|\bfeat\.?|\bft\.?|\bfeaturing\b|\bwith\b|\bcon\b|\bx\b|×)\s*""", RegexOption.IGNORE_CASE)
 
     fun names(song: Song): List<Pair<String, String?>> {

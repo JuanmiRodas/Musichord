@@ -42,7 +42,7 @@ object KeptPlaylists {
 
     private var prefs: SharedPreferences? = null
     private var app: Context? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("KeptPlaylists"))
 
     private val _on = MutableStateFlow<Set<String>>(emptySet())
     /** The lists kept downloaded, by [key]. */

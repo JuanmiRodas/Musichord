@@ -80,7 +80,7 @@ object PlaylistExchange {
     // was written. Jobs run here instead, for the app's lifetime, and each
     // playlist is written as soon as it has been read.
 
-    private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val jobScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("PlaylistExchange"))
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
     private val _progress = MutableStateFlow<String?>(null)

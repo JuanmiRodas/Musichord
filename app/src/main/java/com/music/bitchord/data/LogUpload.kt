@@ -35,7 +35,7 @@ object LogUpload {
 
     private const val PREFS = "bitchord_log_upload"
     private const val EVERY_MS = 5 * 60_000L
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("LogUpload"))
     private val lock = Mutex()
 
     private var app: Context? = null

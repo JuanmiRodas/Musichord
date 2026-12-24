@@ -61,7 +61,7 @@ object ReleaseCovers {
     val version: StateFlow<Int> = _version.asStateFlow()
 
     @Volatile private var dir: File? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("ReleaseCovers"))
     private val syncing = Mutex()
 
     fun init(context: Context) {

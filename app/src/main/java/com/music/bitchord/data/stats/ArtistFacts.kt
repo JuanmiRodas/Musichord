@@ -87,7 +87,7 @@ object ArtistFacts {
 
     private val requests = Channel<String>(Channel.UNLIMITED)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("ArtistFacts"))
 
     private var dirty = false
 

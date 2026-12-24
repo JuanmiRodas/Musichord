@@ -146,7 +146,7 @@ object SourceMap {
     /** BitChord Audio: the liked track ↔ your file links the current matcher made. */
     fun fileLinks(): Map<String, String> =
         entries.filterValues { it.file != null && it.gen % 100 == MATCHER_VERSION }.mapValues { it.value.file!! }
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("SourceMap"))
     private var job: Job? = null
 
     @Volatile

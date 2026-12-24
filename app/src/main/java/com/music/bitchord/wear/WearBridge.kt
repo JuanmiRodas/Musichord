@@ -123,7 +123,7 @@ object WearBridge {
     /** One row of Up Next, read off the session by [WearCommandService]. */
     internal class QueueRow(val index: Int, val title: String, val artist: String, val artworkUrl: String?)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("WearBridge"))
     private val lock = Any()
 
     @Volatile private var last: Playing? = null

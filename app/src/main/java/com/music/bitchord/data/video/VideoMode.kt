@@ -73,7 +73,7 @@ object VideoMode {
     private const val LINK = "link:"
     private const val WRONG = "wrong:"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("VideoMode"))
     private var prefs: SharedPreferences? = null
     private var app: Context? = null
     /** The videos found by themselves, for good — see [remember]. */

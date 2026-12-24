@@ -430,6 +430,7 @@ internal fun inPageOrder(shown: List<String>, page: List<String>): Boolean {
 class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.music.bitchord.data.FrameWatch.follow(this)
         enableEdgeToEdge()
         // Before the composition, so a cold launch from a widget's artwork has
         // the request already standing by the time BitChordApp first reads it.
@@ -873,6 +874,25 @@ private fun BitChordApp(
     val topDetail = detailStack.lastOrNull()
     /** The release page on screen, or null when a route or a tab is. */
     val detail = topDetail?.takeIf { visibleEntry == null }
+    // BitChord Audio: what each screen costs, in the log. Kinds of page, not which one.
+    val screenName = when {
+        !appForeground -> null
+        showNowPlaying -> "player"
+        route != null -> route.javaClass.simpleName
+        detail != null -> when {
+            detail.browseId.startsWith("series:") -> "series page"
+            detail.browseId.startsWith("UC") -> "artist page"
+            else -> "album or list"
+        }
+        else -> when (selectedTab) {
+            TAB_HOME -> "Home"
+            TAB_EXPLORE -> "Explore"
+            TAB_RADIO -> "Radio"
+            TAB_LIBRARY -> "Library"
+            else -> "Search"
+        }
+    }
+    LaunchedEffect(screenName) { com.music.bitchord.data.FrameWatch.screen(screenName) }
     // The reorder list lives on its playlist's page; leaving that page by any
     // route — Back, a tab, another page over it — puts the list away with it.
     LaunchedEffect(detail?.browseId) {

@@ -41,7 +41,7 @@ object CoverOverrides {
 
     @Volatile
     private var local: File? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("CoverOverrides"))
 
     fun init(context: Context) {
         local = File(context.filesDir, FILE)

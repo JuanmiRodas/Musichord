@@ -37,7 +37,7 @@ import kotlinx.coroutines.launch
  */
 class DownloadService : Service() {
 
-    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob())
+    private val scope = CoroutineScope(Dispatchers.Main.immediate + SupervisorJob() + com.music.bitchord.data.JobCost("DownloadService"))
 
     private var drain: Job? = null
 

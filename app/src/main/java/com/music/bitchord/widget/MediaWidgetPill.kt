@@ -242,7 +242,7 @@ class MediaWidgetPill : AppWidgetProvider() {
             R.id.widget_shuffle to MediaWidgetActions.ACTION_SHUFFLE,
         )
 
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("MediaWidgetPill"))
 
         /** The disc all instances currently show. @see render */
         @Volatile

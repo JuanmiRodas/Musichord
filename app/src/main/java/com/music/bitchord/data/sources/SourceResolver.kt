@@ -472,7 +472,7 @@ object SourceResolver {
         return stream.copy(sourceConfigId = stream.sourceConfigId ?: configId)
     }
 
-    private val mappedScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val mappedScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO + com.music.bitchord.data.JobCost("SourceResolver"))
 
     /**
      * BitChord Audio: the last rung for a YouTube-queued track YouTube won't

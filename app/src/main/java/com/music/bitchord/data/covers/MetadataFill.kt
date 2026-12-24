@@ -29,7 +29,7 @@ import kotlinx.coroutines.launch
 object MetadataFill {
 
     private const val TAG = "BitChord"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("MetadataFill"))
     @Volatile private var job: Job? = null
     private var prefs: android.content.SharedPreferences? = null
 

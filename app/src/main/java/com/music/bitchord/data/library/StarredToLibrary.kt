@@ -111,7 +111,7 @@ object StarredToLibrary {
         data class Later(val why: Why, val detail: String, val counts: Boolean = true) : Outcome
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("StarredToLibrary"))
     private val running = Mutex()
     @Volatile private var app: Context? = null
     @Volatile private var prefs: android.content.SharedPreferences? = null

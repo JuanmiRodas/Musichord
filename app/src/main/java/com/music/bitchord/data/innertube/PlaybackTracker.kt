@@ -83,7 +83,7 @@ object PlaybackTracker {
         var atrSent = false
     }
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + com.music.bitchord.data.JobCost("PlaybackTracker"))
 
     private val _registeredPlays = MutableStateFlow(0)
 

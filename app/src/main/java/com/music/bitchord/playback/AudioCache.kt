@@ -202,7 +202,7 @@ object AudioCache {
 
     private lateinit var appContext: Context
 
-    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob() + com.music.bitchord.data.JobCost("AudioCache"))
 
     /**
      * Kept in the app's no-backup files directory, not its cache directory.

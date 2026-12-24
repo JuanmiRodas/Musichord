@@ -40,7 +40,7 @@ object DownloadUpgrader {
     private const val PAUSE_MS = 4_000L
     private const val SAVE_TIMEOUT_MS = 10L * 60 * 1000
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("DownloadUpgrader"))
     private var job: Job? = null
     private var prefs: SharedPreferences? = null
 

@@ -65,7 +65,7 @@ object OwnLibrary {
     private val _uploads = MutableStateFlow<List<Song>>(emptyList())
     val uploads: StateFlow<List<Song>> = _uploads.asStateFlow()
     private var file: File? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("OwnLibrary"))
     @Volatile private var refreshedAt = 0L
     @Volatile private var reading: kotlinx.coroutines.Job? = null
     private val refreshing = java.util.concurrent.atomic.AtomicBoolean(false)

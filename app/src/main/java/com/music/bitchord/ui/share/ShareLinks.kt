@@ -38,7 +38,7 @@ object ShareLinks {
     /** The song whose links sheet is up (a long press on Share). */
     val sheet = MutableStateFlow<Song?>(null)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + com.music.bitchord.data.JobCost("ShareLinks"))
     private val known = ConcurrentHashMap<String, Links>()
     private val client by lazy { Http.client.newBuilder().callTimeout(12, TimeUnit.SECONDS).build() }
     private val json = Json { ignoreUnknownKeys = true }

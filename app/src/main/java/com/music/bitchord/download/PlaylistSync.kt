@@ -114,7 +114,7 @@ object PlaylistSync {
      * that reason: switches that default to off should cost a launch nothing.
      */
     fun init(app: Application) {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("PlaylistSync"))
         scope.launch {
             var was: Pair<Boolean, Boolean>? = null
             AppSettings.syncDownloadedPlaylists

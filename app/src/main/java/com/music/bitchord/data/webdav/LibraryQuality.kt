@@ -36,7 +36,7 @@ object LibraryQuality {
     private const val TAG = "BitChord"
     private const val PREFS = "bitchord_library_quality"
     private val GOOD_EXT = setOf("mp3", "flac", "wav", "aiff", "aif", "alac")
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LibraryQuality"))
     @Volatile private var job: Job? = null
     @Volatile private var app: Context? = null
 

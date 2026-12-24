@@ -143,7 +143,7 @@ fun MetadataEditorDialog(songs: List<Song>, onDismiss: () -> Unit) {
             onDismiss()
             return
         }
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("MetadataEditorDialog")).launch {
             var saved = 0
             var tried = 0
             val notes = ArrayList<String>()

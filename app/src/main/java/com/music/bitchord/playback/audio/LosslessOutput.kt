@@ -83,7 +83,7 @@ object LosslessOutput {
         tracker = bluetooth
         // Made here, not as a field: plain-JVM tests read [capable] through
         // the source registry, and have no main dispatcher to build one on.
-        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+        CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate + com.music.bitchord.data.JobCost("LosslessOutput"))
             .launch { bluetooth.telemetry.collect { recompute() } }
         recompute()
     }

@@ -47,7 +47,7 @@ object LyricOffsets {
     private var prefs: SharedPreferences? = null
     private val flows = ConcurrentHashMap<String, MutableStateFlow<Long>>()
     private val pending = ConcurrentHashMap<String, Job>()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LyricOffsets"))
 
     fun init(context: Context) {
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

@@ -74,6 +74,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         com.music.bitchord.playback.tv.TvLink.init(this)
         com.music.bitchord.data.MemoryWatch.start(this)
         com.music.bitchord.data.MotionWatch.start(this)
+        com.music.bitchord.data.JobCost.clock = android.os.Debug::threadCpuTimeNanos
         com.music.bitchord.data.CrashLog.context = {
             val cast = com.music.bitchord.playback.cast.CastController.state.value
             listOf("Cast: $cast")
@@ -203,7 +204,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             // first would restore it into the value about to be wiped.
             restoredSession.profiles.firstOrNull { it.profileId == restoredSession.activeProfileId }
                 ?.let { Innertube.selectChannel(it.pageId, it.dataSyncId, it.authUser) }
-            CoroutineScope(Dispatchers.IO).launch { Innertube.ensureSessionScope() }
+            CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("BitChordApplication")).launch { Innertube.ensureSessionScope() }
         }
         AppSettings.init(this, authStore)
         com.music.bitchord.data.LikedMusicCache.init(this)
@@ -273,7 +274,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         com.music.bitchord.data.catalog.SeriesShelf.init(this)
         com.music.bitchord.data.catalog.ListedNames.init(this)
         // BitChord Audio: the catalog v3's manifest asked for as the app opens (then every 30 min on Wi-Fi).
-        CoroutineScope(Dispatchers.IO).launch {
+        CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("BitChordApplication")).launch {
             kotlinx.coroutines.delay(20_000)
             runCatching { com.music.bitchord.data.catalog.SeriesCatalog.refresh() }
         }
@@ -351,6 +352,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                         .build(),
                 )
             }
+            .addNetworkInterceptor(com.music.bitchord.data.DataUse.interceptor)
             .build()
     }
 

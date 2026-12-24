@@ -39,7 +39,7 @@ object BitChordLikes {
     private const val PREFS = "bitchord_likes_master"
     private const val PENDING = "pending"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("BitChordLikes"))
     private val lock = Mutex()
     @Volatile private var prefs: android.content.SharedPreferences? = null
     private var soon: Job? = null

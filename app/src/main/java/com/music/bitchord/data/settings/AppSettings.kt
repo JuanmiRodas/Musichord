@@ -894,7 +894,7 @@ object AppSettings {
         kotlinx.coroutines.flow.combine(animatedCanvas, com.music.bitchord.ui.player.PowerSaving.on) { a, p ->
             a && p[com.music.bitchord.ui.player.PowerSaving.Feature.ANIMATED_COVERS.id] != false
         }.stateIn(
-            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default),
+            kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default + com.music.bitchord.data.JobCost("AppSettings")),
             kotlinx.coroutines.flow.SharingStarted.Eagerly,
             animatedCanvas.value,
         )
@@ -2048,7 +2048,7 @@ object AppSettings {
         val motion = com.music.bitchord.ui.player.PowerSaving.Feature.UI_ANIMATIONS
         if (ps.isOn(covers) != animatedCanvas.value) ps.set(covers, animatedCanvas.value)
         if (ps.isOn(motion) == reduceAnimation.value) ps.set(motion, !reduceAnimation.value)
-        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate)
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Main.immediate + com.music.bitchord.data.JobCost("AppSettings"))
         with(scope) { launch {
             ps.on.collect { m ->
                 m[covers.id]?.let { if (it != animatedCanvas.value) setAnimatedCanvas(it) }

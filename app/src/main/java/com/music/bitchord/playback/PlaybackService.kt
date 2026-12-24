@@ -784,7 +784,7 @@ class PlaybackService : MediaLibraryService() {
      */
     private var discordPresenceUp = false
 
-    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
+    private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob() + com.music.bitchord.data.JobCost("PlaybackService"))
 
     /** BitChord Audio: music videos play as their audio release, never loading the video. */
     /** BitChord Audio: your own files in the queue in place of YouTube's copies. */
@@ -9351,7 +9351,7 @@ class PlaybackService : MediaLibraryService() {
             if (lbEnabled && lbToken.isNotBlank()) {
                 val lastStart = listenBrainzStartMs
                 val lastDuration = player?.duration?.takeIf { it > 0 }
-                CoroutineScope(Dispatchers.IO).launch {
+                CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("PlaybackService")).launch {
                     ListenBrainzManager.submitFinished(
                         lbToken, lastSong, lastStart, System.currentTimeMillis(), lastDuration,
                         AppSettings.listenBrainzPrimaryArtistOnly.value,
@@ -9372,7 +9372,7 @@ class PlaybackService : MediaLibraryService() {
             discordRpc = null
             val wasUp = discordPresenceUp
             discordPresenceUp = false
-            CoroutineScope(Dispatchers.IO).launch {
+            CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("PlaybackService")).launch {
                 withTimeoutOrNull(DISCORD_TEARDOWN_TIMEOUT_MS) {
                     if (wasUp) runCatching { rpc.close() }
                 }

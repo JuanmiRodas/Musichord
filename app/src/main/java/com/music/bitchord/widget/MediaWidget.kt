@@ -427,7 +427,7 @@ abstract class MediaWidget : AppWidgetProvider() {
          * a provider instance lives only for the duration of one `onReceive`, and
          * [refresh] is not called from a receiver at all.
          */
-        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+        private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("MediaWidget"))
 
         /** How long any one widget's artwork may take before it is given up on. */
         private const val RENDER_TIMEOUT_MS = 8_000L

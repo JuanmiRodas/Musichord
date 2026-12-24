@@ -238,7 +238,7 @@ object LikedMusicCache {
     @Volatile private var indexed: Pair<List<Song>, Map<String, Song>>? = null
 
     private val unlikedAgain = java.util.Collections.synchronizedSet(HashSet<String>())
-    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO)
+    private val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.IO + JobCost("LikedMusicCache"))
 
     /**
      * BitChord Audio: songs un-liked here that YouTube still lists: un-liked there again, once

@@ -83,7 +83,7 @@ object OfficialNames {
     val version: StateFlow<Int> = _version.asStateFlow()
 
     @Volatile private var app: Context? = null
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("OfficialNames"))
     private var saveJob: Job? = null
 
     /** Called whenever the database changes (the app redraws names and syncs). */

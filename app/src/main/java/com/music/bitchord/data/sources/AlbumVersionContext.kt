@@ -60,7 +60,7 @@ object AlbumVersionContext {
     private val DASH_SUFFIX_RE = Regex("""\s+[-–—/／|｜]\s+.*$""")
     private val UNCLOSED_RE = Regex("""\s*[(\[（【][^)\]）】]*$""")
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("AlbumVersionContext"))
     private val cache = ConcurrentHashMap<String, ArtistAlbumProfile>()
     private val testOverrides = ConcurrentHashMap<String, ArtistAlbumProfile>()
     private val inFlight = ConcurrentHashMap.newKeySet<String>()

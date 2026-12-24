@@ -107,7 +107,7 @@ object VideoAligner {
         }
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("VideoAligner"))
     private val results = ConcurrentHashMap<String, Timeline>()
     /** Pairs being aligned, or settled (aligned, or not the same music). */
     private val settled = ConcurrentHashMap.newKeySet<String>()

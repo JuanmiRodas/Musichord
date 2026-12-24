@@ -40,7 +40,7 @@ object PhoneBackup {
 
     data class State(val running: Boolean = false, val sent: Int = 0, val waiting: Int = 0, val current: String? = null)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("PhoneBackup"))
     private val running = Mutex()
     private var app: Context? = null
     private var prefs: android.content.SharedPreferences? = null

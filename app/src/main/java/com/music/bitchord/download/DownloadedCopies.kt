@@ -23,7 +23,7 @@ import kotlinx.coroutines.launch
  */
 object DownloadedCopies {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("DownloadedCopies"))
     private val _ids = MutableStateFlow<Set<String>>(emptySet())
     val ids: StateFlow<Set<String>> = _ids.asStateFlow()
     private val refresh = MutableStateFlow(0)

@@ -84,7 +84,7 @@ class WaveCircularWidgetProvider : WaveWidgetProvider() { override val kind = Wa
 
 object WaveWidgetUpdater {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("WaveWidgets"))
     @Volatile private var state = WaveWidgetState()
     private var ticker: Job? = null
 

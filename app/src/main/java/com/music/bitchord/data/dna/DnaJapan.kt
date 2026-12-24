@@ -267,7 +267,7 @@ internal object DnaJapan {
 
     // ── pocketmonsters.net (Pokémon CDs) ──────────────────────────────────
 
-    private val buildScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO)
+    private val buildScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("DnaJapan"))
     private val building = ConcurrentHashMap<String, kotlinx.coroutines.Deferred<List<Pair<String, String>>>>()
 
     private fun readIndex(f: File?): Pair<Long, List<Pair<String, String>>>? = runCatching {

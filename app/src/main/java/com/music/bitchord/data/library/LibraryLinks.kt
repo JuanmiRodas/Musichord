@@ -93,7 +93,7 @@ object LibraryLinks {
     @Volatile private var dir: File? = null
     @Volatile private var checkedAt = 0L
     private val lock = Mutex()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LibraryLinks"))
 
     private val _version = MutableStateFlow(0)
     /** Bumped each time the links are written anew (a new song-links.json from the Mac). */

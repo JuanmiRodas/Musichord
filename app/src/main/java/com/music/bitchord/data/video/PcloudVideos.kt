@@ -81,7 +81,7 @@ object PcloudVideos {
         app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.edit()?.putStringSet(KEY_FOLDERS, clean.toSet())?.apply()
         // Other folders: listed again now, once, so your videos can be matched to songs.
         indexedAt = 0L
-        if (clean.isNotEmpty()) kotlinx.coroutines.CoroutineScope(Dispatchers.IO).launch { runCatching { scan(force = true) } }
+        if (clean.isNotEmpty()) kotlinx.coroutines.CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("PcloudVideos")).launch { runCatching { scan(force = true) } }
     }
 
     fun nameOf(url: String): String =

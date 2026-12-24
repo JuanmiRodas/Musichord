@@ -22,7 +22,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 object CloudCopies {
 
     private const val TAG = "BitChord"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("CloudCopies"))
 
     // ── BitChord Audio: Wi-Fi only (the default) — asked on mobile data, a copy waits for Wi-Fi ──
     private var prefs: android.content.SharedPreferences? = null

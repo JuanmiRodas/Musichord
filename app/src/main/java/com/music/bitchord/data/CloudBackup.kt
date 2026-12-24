@@ -124,7 +124,7 @@ object CloudBackup {
         return n
     }
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("CloudBackup"))
 
     @Volatile private var appContext: Context? = null
     private val pending = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()

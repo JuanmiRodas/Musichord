@@ -45,7 +45,7 @@ object SeriesNews {
     /** Between searches of YouTube Music. */
     private const val PAUSE_MS = 4_000L
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("SeriesNews"))
     private val lock = Mutex()
     private val going = ConcurrentHashMap.newKeySet<String>()
 

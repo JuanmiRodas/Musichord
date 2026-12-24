@@ -29,7 +29,7 @@ object ThemeFiles {
     /** [file] when it is here; else the server's [status] (null: the connection failed). */
     class Got(val file: File?, val status: Int? = null)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("ThemeFiles"))
     private val going = ConcurrentHashMap<String, Deferred<Got>>()
 
     private fun dir(context: Context) = File(context.cacheDir, "animethemes")

@@ -48,7 +48,7 @@ class AddonClient(rawBaseUrl: String, private val pickedQuality: String? = null)
         coerceInputValues = true
     }
 
-    private val calls = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val calls = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("AddonClient"))
 
     private val manifests = SharedCalls<AddonManifest>(MANIFEST_TTL_MS, calls, ::logReuse)
     private val searches = SharedCalls<AddonSearchResponse>(SEARCH_TTL_MS, calls, ::logReuse)

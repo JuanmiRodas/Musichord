@@ -49,7 +49,7 @@ object LibraryCovers {
     @Volatile private var dir: File? = null
     @Volatile private var checkedAt = 0L
     private val lock = Mutex()
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LibraryCovers"))
 
     private val _version = MutableStateFlow(0)
     val version: StateFlow<Int> = _version.asStateFlow()

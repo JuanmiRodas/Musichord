@@ -40,7 +40,7 @@ import java.util.UUID
  */
 object SmartShuffle {
     private const val TAG = "SmartShuffle"
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + com.music.bitchord.data.JobCost("SmartShuffle"))
     private var prefs: android.content.SharedPreferences? = null
 
     private val _enabled = MutableStateFlow(false)

@@ -23,7 +23,7 @@ object QuickActionBridge {
     /** The player's buttons editor is up (opened from a long press on ⋯). */
     val editorOpen = MutableStateFlow(false)
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("QuickActionBridge"))
 
     /** The album's covers found for a song, the best few: what a tap on the cover button goes through. */
     private val covers = ConcurrentHashMap<String, List<String>>()

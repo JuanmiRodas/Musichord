@@ -37,7 +37,7 @@ object MergeProposal {
     }
 
     fun check(song: Song, copy: Song) {
-        CoroutineScope(Dispatchers.Default).launch {
+        CoroutineScope(Dispatchers.Default + com.music.bitchord.data.JobCost("MergeProposal")).launch {
             runCatching {
                 val items = LikedCleaner.items()
                 if (items.none { it.id == song.videoId }) return@launch // not a liked song

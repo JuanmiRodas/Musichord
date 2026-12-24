@@ -67,7 +67,7 @@ object OtherAppsScrobble {
 /** The listener Android binds once notification access is granted. */
 class OtherAppsListener : NotificationListenerService() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main + com.music.bitchord.data.JobCost("OtherAppsScrobbler"))
     private var sessions: MediaSessionManager? = null
     private val watched = HashMap<MediaSession.Token, Watch>()
 

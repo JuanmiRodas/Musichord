@@ -58,7 +58,7 @@ import kotlin.math.roundToInt
  */
 class AndroidPlayerHost(context: Context) : PlayerHost {
     private val app = context.applicationContext
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("AndroidPlayerHost"))
     private val main = Handler(Looper.getMainLooper())
 
     override val autoMixVisualState get() = AutoMixVisualFeed.state
@@ -253,7 +253,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
             com.music.bitchord.data.settings.AppSettings.animatedCanvas,
             com.music.bitchord.data.settings.AppSettings.disableSpotifyCanvas,
         ) { on, spotifyOff -> if (!on) 0 else if (spotifyOff) 2 else 1 }
-            .stateIn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default), kotlinx.coroutines.flow.SharingStarted.Eagerly, 1)
+            .stateIn(kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.Dispatchers.Default + com.music.bitchord.data.JobCost("AndroidPlayerHost")), kotlinx.coroutines.flow.SharingStarted.Eagerly, 1)
     }
     override val roundedEdgeVideo: StateFlow<Boolean> get() = com.music.bitchord.data.settings.AppSettings.roundedEdgeVideo
     override fun videoThumbFor(mediaId: String): String? {

@@ -32,7 +32,7 @@ object TranslationMirror : LyricsTranslation.Mirror {
     private const val REMOTE_DIR = ".bitchord-audio/lyrics-translations/"
     private const val SENT = ".sent"
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("TranslationMirror"))
     @Volatile private var dirReady = false
     private val sent = java.util.Collections.synchronizedSet(HashSet<String>())
     @Volatile private var sentFile: File? = null
