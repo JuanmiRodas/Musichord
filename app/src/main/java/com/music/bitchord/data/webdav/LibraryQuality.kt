@@ -14,6 +14,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -96,28 +97,93 @@ object LibraryQuality {
         // else ever listens to ('風 - Kaze' took back the Digimon ending under its name).
         val adopted = runCatching { Downloads.adoptedToHear() }.getOrDefault(emptySet())
         var heardAdopted = 0
+        var tried = 0
         var adoptedWrong = 0
         for (s in Downloads.savedMetadataSongs()) {
             val takenBack = s.videoId in adopted
-            if (!AudioCheck.doubted(s.videoId) && !(takenBack && heardAdopted < ADOPTED_A_NIGHT)) continue
+            if (!AudioCheck.doubted(s.videoId) && !(takenBack && tried < ADOPTED_A_NIGHT)) continue
             if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) break
-            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-            val before = prefs.getString("heard:" + s.videoId, null)
-            val old = Downloads.savedEntry(s.videoId)?.first
-            val putRight = runCatching { correct(ctx, s, takenBack) }.getOrDefault(false)
-            if (putRight) n++
-            if (takenBack && (putRight || prefs.getString("heard:" + s.videoId, null) != before)) {
-                heardAdopted++
-                Downloads.heardAdopted(s.videoId)
-                if (putRight && old != null) {
-                    adoptedWrong++
-                    Downloads.refuse(s.videoId, old)
-                }
+            if (!takenBack) {
+                if (runCatching { correct(ctx, s) }.getOrDefault(false)) n++
+                continue
             }
+            tried++
+            val putRight = hearAdopted(ctx, s) ?: continue
+            heardAdopted++
+            if (putRight) { n++; adoptedWrong++ }
         }
         if (n > 0) TrackLog.d(TAG, "library quality: $n downloads that were another recording put right")
         if (heardAdopted > 0) TrackLog.d(TAG, "taken back by name: $heardAdopted heard tonight, $adoptedWrong were another song (their files left where they are, no longer used); ${adopted.size - heardAdopted} still to hear")
     }
+
+    private val hearing = kotlinx.coroutines.sync.Mutex()
+
+    /**
+     * The download of [s], taken back by its file's name, heard against the song and off the list
+     * of those to hear. True: it was another song, and has been put right. Null: it couldn't be
+     * heard, or it is another song and nothing took its place: it stays on the list.
+     */
+    private suspend fun hearAdopted(ctx: Context, s: Song): Boolean? = hearing.withLock {
+        if (s.videoId !in Downloads.adoptedToHear()) return null
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val old = Downloads.savedEntry(s.videoId)?.first ?: return null
+        val times = Downloads.timesTakenBack(s.videoId)
+        // Heard for what it is now, whatever was heard under this id before.
+        prefs.edit().remove("heard:" + s.videoId).apply()
+        val putRight = try {
+            correct(ctx, s, takenBack = true)
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            TrackLog.w(TAG, "download check: '${s.title}' failed: ${e.message}")
+            false
+        }
+        if (!putRight && prefs.getString("heard:" + s.videoId, null) == null) return null
+        // Downloaded again, and another file taken back by its name: that one is still to be heard.
+        if (Downloads.timesTakenBack(s.videoId) == times) Downloads.heardAdopted(s.videoId)
+        if (putRight) Downloads.refuse(s.videoId, old)
+        putRight
+    }
+
+    /**
+     * BitChord Audio: the download [uri] as it may go to pCloud. One taken back by its file's name
+     * is heard first, now rather than at night, and what took its place is given when it was
+     * another song. Null: not known to be the song.
+     */
+    suspend fun heard(context: Context, uri: String): String? {
+        val id = Downloads.unheard(uri) ?: return uri.takeUnless(Downloads::refused)
+        if (AppSettings.meteredConnection.value != false) return null
+        val s = Downloads.savedMetadataSongs().firstOrNull { it.videoId == id } ?: return null
+        hearAdopted(context.applicationContext, s)
+        return Downloads.savedEntry(id)?.first?.takeIf { Downloads.unheard(it) == null && !Downloads.refused(it) }
+    }
+
+    /**
+     * BitChord Audio: the library's file of [s], whose sound is in [uri], that its length alone
+     * leaves out: a release with some seconds more of silence is the same recording ('イデア' went up
+     * twice beside its own file, two seconds shorter). Its names must agree, and then its sound.
+     */
+    suspend fun alreadyThere(context: Context, s: Song, uri: String): Song? {
+        val sec = seconds(s) ?: return null
+        val close = OwnFileMatcher.matches(s.title, s.artist, null)
+            .filter { f -> WebDavConfig.isWebDavId(f.videoId) && seconds(f)?.let { kotlin.math.abs(it - sec) in 1..OTHER_SILENCE_SEC } == true }.take(3)
+        for (f in close) {
+            val url = WebDavConfig.fileUrlOf(f.videoId) ?: continue
+            val head = java.io.File(context.cacheDir, "library-there-${s.videoId}.audio")
+            try {
+                head.writeBytes(WebDavClient.readHead(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, HEAD_BYTES).getOrThrow())
+                val apart = AudioCheck.berBetween(context, android.net.Uri.parse(uri), head) ?: continue
+                TrackLog.d(TAG, "in the library? '${s.title}' and ${url.substringAfterLast('/')}: bit error ${"%.2f".format(apart)}")
+                if (apart <= AudioCheck.REPLACE_BELOW) return f
+            } finally {
+                head.delete()
+            }
+        }
+        return null
+    }
+
+    /** The most two releases of a recording differ in length. */
+    private const val OTHER_SILENCE_SEC = 10
 
     private val correcting = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
@@ -150,12 +216,12 @@ object LibraryQuality {
         val (current, _) = Downloads.savedEntry(s.videoId) ?: return false
         val id = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s) ?: return downloadAgain(ctx, s, current, takenBack)
         val url = WebDavConfig.fileUrlOf(id) ?: return false
-        if (losslessName(id)) return false // No FLAC onto the phone.
+        if (losslessName(id)) return takenBack && downloadAgain(ctx, s, current, takenBack = true) // No FLAC onto the phone.
         val user = AppSettings.webdavUsername.value
         val pass = AppSettings.webdavPassword.value
         val name = java.net.URLDecoder.decode(url.substringAfterLast('/').replace("+", "%2B"), "UTF-8")
-        val listed = WebDavClient.listFiles(url.substringBeforeLast('/') + "/", user, pass).getOrNull()
-            ?.firstOrNull { nfc(it.displayName) == nfc(name) } ?: return false
+        val listed = (WebDavClient.listFiles(url.substringBeforeLast('/') + "/", user, pass).getOrNull() ?: return false)
+            .firstOrNull { nfc(it.displayName) == nfc(name) } ?: return takenBack && downloadAgain(ctx, s, current, takenBack = true)
         val done = "heard:" + s.videoId
         val version = "$current|${listed.size}|${listed.modified}"
         if (prefs.getString(done, null) == version) return false
@@ -174,6 +240,8 @@ object LibraryQuality {
             if (!AudioCheck.fetchYouTube(s.videoId, youTube)) return false
             val toSong = AudioCheck.berBetween(head, youTube) ?: return false
             if (toSong >= AudioCheck.SAME_BELOW) {
+                // The library's file says nothing of this one: heard against the song itself.
+                if (takenBack) return downloadAgain(ctx, s, current, takenBack = true)
                 prefs.edit().putString(done, version).apply()
                 TrackLog.d(TAG, "download check: '${s.title}' — the library's file isn't the song either (bit error ${"%.2f".format(toSong)}); kept")
                 return false
@@ -221,7 +289,10 @@ object LibraryQuality {
         prefs.edit().putString(done, current).apply()
         if (apart <= AudioCheck.OTHER_ABOVE) return false
         TrackLog.d(TAG, "download check: '${s.title}' is another recording (bit error ${"%.2f".format(apart)}) and the library has none: downloaded again")
-        return com.music.bitchord.download.DownloadUpgrader.again(ctx, s, keepOld = takenBack)
+        val again = com.music.bitchord.download.DownloadUpgrader.again(ctx, s, keepOld = takenBack)
+        // Still the wrong song: not one that has been heard and is right.
+        if (!again && takenBack) prefs.edit().remove(done).apply()
+        return again
     }
 
     /** BitChord Audio: downloads taken back by name heard in one night, at most. */

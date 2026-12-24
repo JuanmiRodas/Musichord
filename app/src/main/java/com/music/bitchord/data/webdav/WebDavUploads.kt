@@ -186,6 +186,12 @@ object WebDavUploads {
         toLibrary: Boolean,
         resolve: suspend (ConflictRequest) -> Resolution,
     ): Outcome {
+        if (toLibrary) {
+            // BitChord Audio: never a download taken back by its file's name that hasn't been heard.
+            val sure = song.localUri?.let { LibraryQuality.heard(context, it) }
+                ?: throw WebDavException(context.getString(com.music.bitchord.R.string.starred_library_why_hear))
+            if (sure != song.localUri) return uploadOne(context, song.copy(localUri = sure, localPath = null), root, username, password, taken, remaining, true, resolve)
+        }
         val ext = extensionFor(context, song)
         var dir = root
         var name: String? = null

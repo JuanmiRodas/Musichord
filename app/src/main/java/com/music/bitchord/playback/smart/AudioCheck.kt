@@ -126,7 +126,7 @@ object AudioCheck {
 
     private fun print(source: MediaDataSource): IntArray? = try {
         val pcm = AudioDecoder.decodeDownsampled(source, 0.0, SECONDS, RATE)?.first
-        pcm?.takeIf { it.samples.size > it.sampleRate * 20 }?.let { fingerprint(it.samples, it.sampleRate) }
+        pcm?.takeIf { it.samples.size > it.sampleRate * 20 }?.let { fingerprint(atRate(it.samples, it.sampleRate, PRINT_RATE), PRINT_RATE) }
     } finally {
         runCatching { source.close() }
     }
@@ -180,6 +180,27 @@ object AudioCheck {
      */
     const val REPLACE_BELOW = 0.20
     const val OTHER_ABOVE = 0.42
+
+    /** 44.1 kHz by 8. Every fingerprint is made at this rate, whatever the file's. */
+    internal const val PRINT_RATE = 44_100.0 / 8
+
+    /**
+     * BitChord Audio: [samples] at the rate [to]. The decoder only divides a file's rate by a whole
+     * number: 44.1 kHz came out at 5512 Hz and 48 kHz (YouTube's Opus) at 6000, so the steps of
+     * their fingerprints lasted 23 and 21 ms and drifted apart: the very same recording at both
+     * rates was heard as another one (bit error 0.49).
+     */
+    internal fun atRate(samples: FloatArray, from: Double, to: Double): FloatArray {
+        if (kotlin.math.abs(from - to) < 0.01 || samples.size < 2) return samples
+        val out = FloatArray(((samples.size - 1) * to / from).toInt())
+        for (i in out.indices) {
+            val at = i * from / to
+            val k = at.toInt().coerceAtMost(samples.size - 2)
+            val f = (at - k).toFloat()
+            out[i] = samples[k] * (1 - f) + samples[k + 1] * f
+        }
+        return out
+    }
 
     /** 32 bits a frame: the sign of each band's energy step, against the frame before. */
     internal fun fingerprint(samples: FloatArray, rate: Double): IntArray {

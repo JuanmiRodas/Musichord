@@ -2422,7 +2422,12 @@ object Downloads {
         return p.getStringSet(KEY_ADOPTED, emptySet()).orEmpty().filterTo(HashSet()) { it in _saved.value }
     }
 
+    /** How many times each song's download was taken back by name since the app started. */
+    private val takenBack = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    fun timesTakenBack(videoId: String): Int = takenBack[videoId] ?: 0
+
     private fun markAdopted(videoId: String) {
+        takenBack.merge(videoId, 1, Int::plus)
         val p = adoptedPrefs() ?: return
         p.edit().putStringSet(KEY_ADOPTED, p.getStringSet(KEY_ADOPTED, emptySet()).orEmpty() + videoId).apply()
     }
@@ -2442,6 +2447,19 @@ object Downloads {
         val p = adoptedPrefs() ?: return
         p.edit().putStringSet(KEY_REFUSED, p.getStringSet(KEY_REFUSED, emptySet()).orEmpty() + "$videoId|$uri").apply()
     }
+
+    /** BitChord Audio: the song the file [uri] was taken back for by its name, still to be heard. */
+    fun unheard(uri: String): String? = unheardFiles()[uri]
+
+    /** BitChord Audio: every file still to be heard, with its song: asked once for a whole list of songs. */
+    fun unheardFiles(): Map<String, String> {
+        val saved = _saved.value
+        return adoptedToHear().mapNotNull { id -> saved[id]?.let { it to id } }.toMap()
+    }
+
+    /** BitChord Audio: the file [uri] was heard not to be the song its name says. */
+    fun refused(uri: String): Boolean =
+        adoptedPrefs()?.getStringSet(KEY_REFUSED, emptySet()).orEmpty().any { it.substringAfter('|') == uri }
 
     private fun refusedFor(videoId: String, uri: String): Boolean =
         adoptedPrefs()?.getStringSet(KEY_REFUSED, emptySet())?.contains("$videoId|$uri") == true

@@ -158,6 +158,15 @@ object SongSeries {
         return tag("${kindOf(o.optString("type")) ?: return null}/$id")
     }
 
+    /** The folders of Biblioteca that hold the series page [page]'s music, the uppermost first. */
+    suspend fun foldersOf(page: String): List<String> = withContext(Dispatchers.IO) {
+        val folders = shard("folders.json")?.optJSONObject("folders") ?: return@withContext emptyList()
+        folders.keys().asSequence().filter { f ->
+            val o = folders.optJSONObject(f)
+            o != null && SeriesCatalog.PREFIX + kindOf(o.optString("type")) + "/" + o.optString("id") == page
+        }.map { nfc(it).trim('/') }.sortedBy { f -> f.count { it == '/' } }.toList()
+    }
+
     private fun tag(key: String, section: String? = null, show: String? = null, slot: String? = null, rec: String? = null): Tag {
         val page = SeriesCatalog.PREFIX + key
         return Tag(page, SeriesCatalog.entryOf(page)?.title ?: key.substringAfter('/'), section, show, slot, rec)

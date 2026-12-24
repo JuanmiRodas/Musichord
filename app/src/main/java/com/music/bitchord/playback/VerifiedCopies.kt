@@ -18,10 +18,19 @@ import com.music.bitchord.data.sources.SourceStream
  */
 object VerifiedCopies {
     private const val PREFS = "bitchord_verified_copies"
+    private const val ONE_RATE = "heard_at_one_rate"
     private var prefs: SharedPreferences? = null
 
     fun init(context: Context) {
-        prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val p = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs = p
+        // BitChord Audio: a copy at another sample rate than YouTube's was always heard as another
+        // recording (AudioCheck.atRate): every "not the same" from then is asked again, once.
+        if (!p.contains(ONE_RATE)) {
+            val e = p.edit()
+            p.all.forEach { (k, same) -> if (same == false) e.remove(k) }
+            e.putBoolean(ONE_RATE, true).apply()
+        }
     }
 
     private fun key(videoId: String, configId: String) = "$videoId|$configId"

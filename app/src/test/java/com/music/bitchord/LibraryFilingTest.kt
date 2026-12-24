@@ -4,6 +4,7 @@ import com.music.bitchord.data.cleanup.FilingAssistant
 import com.music.bitchord.data.library.LibraryFiling
 import com.music.bitchord.data.library.LibraryFiling.Found
 import com.music.bitchord.data.library.LibraryFiling.Release
+import com.music.bitchord.playback.smart.AudioCheck
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -108,5 +109,39 @@ class LibraryFilingTest {
         assertNull(say(sawano, 0.4))
         val none = say(null, 0.9)
         assertTrue(none != null && none.path == null)
+    }
+
+    @Test
+    fun `a folder under another name needs a second look that is surer`() {
+        // «イデア», Tsukiko Amano: said to go in VAGRANCY, another artist's circle.
+        assertEquals(true, FilingAssistant.sure(true, 0.9))
+        assertNull(FilingAssistant.sure(true, 0.7))
+        assertEquals(false, FilingAssistant.sure(false, 0.8))
+        assertNull(FilingAssistant.sure(null, 0.95))
+        assertNull(FilingAssistant.sure(true, Double.NaN))
+    }
+
+    @Test
+    fun `a series' song goes among its singles, by its own name`() {
+        val dirs = listOf("Naruto/Openings", "Naruto/Singles")
+        val album = Release("Kaze Album", 2014, single = false)
+        assertEquals("Naruto/Singles/2014 - Kaze (風) - Yamazaru", LibraryFiling.seriesFolder("Naruto", dirs, "openings", "Kaze (風)", "Yamazaru", album))
+        assertEquals("Naruto/2014 - Kaze Album", LibraryFiling.seriesFolder("Naruto", dirs, "album", "Kaze (風)", "Yamazaru", album))
+    }
+
+    @Test
+    fun `the same sound at 44,1 and 48 kHz is the same recording`() {
+        fun sound(rate: Double, seed: Int): FloatArray {
+            // A new chord every fifth of a second, 40 s of it.
+            val r = java.util.Random(seed.toLong())
+            val notes = List(200) { DoubleArray(6) { 300 + r.nextDouble() * 1700 } }
+            return FloatArray((40 * rate).toInt()) { i -> val t = i / rate; notes[(t * 5).toInt().coerceAtMost(199)].sumOf { kotlin.math.sin(2 * Math.PI * it * t) }.toFloat() }
+        }
+        fun print(rate: Double, seed: Int) = AudioCheck.fingerprint(AudioCheck.atRate(sound(rate, seed), rate, AudioCheck.PRINT_RATE), AudioCheck.PRINT_RATE)
+        val mine = print(44_100.0 / 8, 1)
+        assertTrue(AudioCheck.bestBer(mine, print(6_000.0, 1))!! < AudioCheck.REPLACE_BELOW)
+        assertTrue(AudioCheck.bestBer(mine, print(6_000.0, 2))!! > AudioCheck.SAME_BELOW)
+        // As it was.
+        assertTrue(AudioCheck.bestBer(mine, AudioCheck.fingerprint(sound(6_000.0, 1), 6_000.0))!! > AudioCheck.SAME_BELOW)
     }
 }

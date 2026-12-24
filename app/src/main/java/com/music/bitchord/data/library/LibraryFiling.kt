@@ -143,6 +143,16 @@ object LibraryFiling {
         return "${singles ?: root}/$name"
     }
 
+    private val THEMES = setOf("openings", "endings", "movies", "inserts")
+
+    /**
+     * Where a song of a series goes in its folder [root], when it isn't there: a theme among the
+     * singles, by its own name and artist as the others there; anything else by its release.
+     */
+    fun seriesFolder(root: String, folders: Collection<String>, section: String?, title: String, artist: String, release: Release): String =
+        if (release.single || section in THEMES) newReleaseFolder(root, folders, Release("$title - $artist", release.year, single = true))
+        else newReleaseFolder(root, folders, release)
+
     // ── The file ───────────────────────────────────────────────────────────
 
     /** "01 - Title - Artist - Album - 2026.m4a". */

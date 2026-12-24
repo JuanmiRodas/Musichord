@@ -1912,6 +1912,7 @@
     <string name="starred_library_why_no_folder">Su artista principal no tiene carpeta en la Biblioteca</string>
     <string name="starred_library_why_artist">No está claro en qué carpeta de artista va</string>
     <string name="starred_library_why_release">No está claro de qué álbum o single es</string>
+    <string name="starred_library_why_hear">Espera a comprobar que su descarga es la canción</string>
     <string name="starred_library_why_failed">No se ha podido subir. La app lo intentará de nuevo</string>
     <string name="phone_backup_title">Copia espejo de la música del móvil en pCloud (carpeta Music, con WiFi)</string>
     <string name="phone_backup_running">Subiendo %1$s, faltan %2$d</string>

@@ -138,16 +138,36 @@ object CloudCopies {
                 }
                 uri?.let { s.copy(localUri = it) }
             }
+            // BitChord Audio: a download taken back by its file's name may be another song: heard
+            // first, one after another, and kept for later when it can't be told yet.
+            val held = ArrayList<Song>()
+            val unheard = Downloads.unheardFiles()
+            val heard = readyAll.mapNotNull { s ->
+                val uri = s.localUri!!
+                if (uri !in unheard) return@mapNotNull s
+                val sure = LibraryQuality.heard(app, uri)
+                kotlinx.coroutines.delay(4_000)
+                if (sure == null) held += s
+                sure?.let { s.copy(localUri = it) }
+            }.filterNot { s ->
+                // There already, some seconds longer or shorter.
+                !auto && runCatching { LibraryQuality.alreadyThere(app, s, s.localUri!!) }
+                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull() != null
+            }
+            if (held.isNotEmpty()) {
+                TrackLog.d(TAG, "cloud copy: '$title' — ${held.size} not sent: taken back by name and not known to be the song yet (${held.take(5).joinToString { "'${it.title}'" }})")
+                if (!auto) keepForLater(songs, artist, title, playlist)
+            }
             // BitChord Audio: every file goes up as it is — m4a, opus and webm too (the Mac's clean
             // library takes them from pCloud and decides there).
             val refused = emptyList<Song>()
-            val ready = readyAll - refused.toSet()
+            val ready = heard - refused.toSet()
             if (ready.isEmpty()) return already
             // Tagged first — title, artist, album, track number and the cover — so the files are
             // whole wherever they go (a JioSaavn copy is saved without tags).
-            ready.forEachIndexed { i, s ->
+            ready.forEach { s ->
                 // Only the app's own downloads are tagged: your other music files stay untouched.
-                if (auto && Downloads.localCopyOf(s.videoId) == null) return@forEachIndexed
+                if (auto && Downloads.localCopyOf(s.videoId) == null) return@forEach
                 runCatching {
                     val cover = (com.music.bitchord.data.covers.OfflineCovers.localFor(s.thumbnailUrl ?: "")?.let { android.net.Uri.fromFile(it).toString() }
                         ?: Downloads.savedArtwork(s.videoId)
@@ -162,7 +182,7 @@ object CloudCopies {
                                 artist = s.artist,
                                 album = if (playlist) s.albumName else (s.albumName ?: title),
                                 albumArtist = if (playlist) null else artist,
-                                track = if (playlist || auto) null else (i + 1).toString(),
+                                track = if (playlist || auto) null else (songs.indexOfFirst { it.videoId == s.videoId } + 1).toString(),
                             ),
                             cover = cover,
                         ),

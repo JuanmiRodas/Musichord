@@ -1,7 +1,9 @@
 # Canciones que la app añade a Biblioteca (`library-adds/`)
 
 Cuando Juanmi da una estrella a una canción, la app (`StarredToLibrary`) sube su descarga a la carpeta del
-artista principal en `Biblioteca`. No escribe en `catalog/`, `releases/`, `covers/covers.json` ni
+artista principal en `Biblioteca`. Si el catálogo dice que es de una serie con carpeta en `Biblioteca`, manda la
+serie: va a esa carpeta (los temas, en `Singles/<año> - <título> - <artista>`, sin el número de opening o ending)
+y el artista principal también puede salir en `alias`. No escribe en `catalog/`, `releases/`, `covers/covers.json` ni
 `song-links.json`, y Android no puede crear alias de Finder. Lo que falta lo hace el Mac con este archivo:
 
 `Biblioteca/.bitchord-library/library-adds/<dispositivo>.jsonl`, una línea por canción (solo se añade):

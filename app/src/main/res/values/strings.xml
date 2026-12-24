@@ -1845,6 +1845,7 @@
     <string name="starred_library_why_no_folder">Its main artist has no folder in the library</string>
     <string name="starred_library_why_artist">Not clear which artist folder it goes in</string>
     <string name="starred_library_why_release">Not clear which album or single it is on</string>
+    <string name="starred_library_why_hear">Waiting until its download is known to be the song</string>
     <string name="starred_library_why_failed">It could not be uploaded. The app will try again</string>
     <string name="phone_backup_title">Mirror the music on this phone in pCloud (Music folder, on Wi-Fi)</string>
     <string name="phone_backup_running">Sending %1$s, %2$d left</string>

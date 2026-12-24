@@ -17,6 +17,7 @@ import com.music.bitchord.data.SongListStore
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.catalog.SeriesCatalog
+import com.music.bitchord.data.catalog.SongSeries
 import com.music.bitchord.data.cleanup.FilingAssistant
 import com.music.bitchord.data.cleanup.Transcoder
 import com.music.bitchord.data.covers.CoverTags
@@ -32,6 +33,7 @@ import com.music.bitchord.data.sources.JapaneseReading
 import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.data.webdav.CloudCopies
 import com.music.bitchord.data.webdav.LibraryIndex
+import com.music.bitchord.data.webdav.LibraryQuality
 import com.music.bitchord.data.webdav.PcloudPreset
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
@@ -92,6 +94,8 @@ object StarredToLibrary {
         NO_FOLDER(R.string.starred_library_why_no_folder, stuck = true),
         ARTIST(R.string.starred_library_why_artist, stuck = true),
         RELEASE(R.string.starred_library_why_release, stuck = true),
+        /** Its download was taken back by its file's name, and hasn't been heard yet. */
+        HEAR(R.string.starred_library_why_hear),
         FAILED(R.string.starred_library_why_failed),
     }
 
@@ -291,7 +295,7 @@ object StarredToLibrary {
 
     private suspend fun file(ctx: Context, starred: Song): Outcome {
         inLibrary(starred)?.let { return Outcome.There(it) }
-        val local = Downloads.localCopyOf(starred.videoId) ?: return Outcome.Later(Why.DOWNLOAD, "not downloaded yet", counts = false)
+        val saved = Downloads.localCopyOf(starred.videoId) ?: return Outcome.Later(Why.DOWNLOAD, "not downloaded yet", counts = false)
         if (LibraryIndex.count() == 0) return Outcome.Later(Why.TURN, "the library isn't listed yet", counts = false)
         val base = SeriesCatalog.libraryUrl() ?: return Outcome.Later(Why.FAILED, "no library in pCloud")
         if (PcloudPreset.hostOf(base) == null) return Outcome.Later(Why.FAILED, "no library in pCloud")
@@ -300,6 +304,19 @@ object StarredToLibrary {
         if (song.title.isBlank() || song.artist.isBlank()) return Outcome.Later(Why.FAILED, "YouTube Music doesn't say what it is")
         if (UploadCredits.isNobody(song.artist)) return Outcome.Later(Why.FAILED, "only the channel that put it up is known, not who sings it")
         if (song !== starred) inLibrary(song)?.let { return Outcome.There(it) }
+        // A file taken back by its name may have another song in it: only once it has been heard.
+        val local = LibraryQuality.heard(ctx, saved) ?: return Outcome.Later(Why.HEAR, "its download was taken back by its name and isn't known to be the song yet")
+        // The series it is of comes before its artist: its song there, or its folder.
+        val series = runCatching { SongSeries.of(song) }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        series?.rec?.takeIf(SongSeries::isLibraryRec)?.let { SongSeries.songOfRec(it) }?.let { f ->
+            if (LibraryIndex.has(f.videoId)) LibraryNames.pathOf(f.videoId)?.let { return Outcome.There(it) }
+        }
+        LibraryQuality.alreadyThere(ctx, song, local)?.let { f ->
+            LibraryNames.pathOf(f.videoId)?.let { p ->
+                LibraryAdds.add(song.videoId, p, DownloadLayout.display(song.title), song.artist, namedBy(p.substringBeforeLast('/')), seconds(song), emptyList())
+                return Outcome.There(p)
+            }
+        }
         val release = releaseOf(song)
         val drive = Drive(base, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
         val folders = folders(drive)
@@ -307,22 +324,33 @@ object StarredToLibrary {
         val names = folders.keys.toList()
         val credits = LibraryFiling.credited(song.artist, song.artists.map { it.name })
 
+        val seriesRoot = series?.let { t -> SongSeries.foldersOf(t.page).firstNotNullOfOrNull { f -> drive.address(f)?.let { f to it } } }
+
         // 1. The main artist's folder. A group's name may read like a list ("Simon & Garfunkel"): whole first.
         var fresh: String? = null
-        val root = when (val f = LibraryFiling.folderOf(song.artist, names, OwnLibrary::samePerson, ::filesIn).takeIf { it is Found.One } ?: artistFolder(credits.first(), names)) {
+        val root = seriesRoot?.first ?: when (val f = LibraryFiling.folderOf(song.artist, names, OwnLibrary::samePerson, ::filesIn).takeIf { it is Found.One } ?: artistFolder(credits.first(), names)) {
             is Found.One -> f.path
-            is Found.Several -> FilingAssistant.artistFolder(song, credits, f.paths)?.path
-                ?: return Outcome.Later(Why.ARTIST, "which folder of ${f.paths} isn't clear")
+            is Found.Several -> {
+                val path = FilingAssistant.artistFolder(song, credits, f.paths)?.path
+                    ?: return Outcome.Later(Why.ARTIST, "which folder of ${f.paths} isn't clear")
+                if (theirs(song, credits, path) != true) return Outcome.Later(Why.ARTIST, "'$path' isn't surely the folder of '${credits.first()}'")
+                path
+            }
             Found.None -> {
                 // BitChord Audio: from a list of some hours ago: they may have a folder by now.
                 if (System.currentTimeMillis() - foldersAt > FOLDERS_SURE_MS) { foldersAt = 0L; return file(ctx, starred) }
                 val said = FilingAssistant.artistFolder(song, credits, names) ?: return Outcome.Later(Why.ARTIST, "no folder found for '${credits.first()}', and the assistant doesn't say")
-                said.path ?: newArtistFolder(drive, song, credits)?.also { fresh = it } ?: return Outcome.Later(Why.NO_FOLDER, "'${credits.first()}' has no folder in the library")
+                val own = said.path?.let { p ->
+                    val sure = theirs(song, credits, p) ?: return Outcome.Later(Why.ARTIST, "'$p' isn't surely the folder of '${credits.first()}'")
+                    if (!sure) TrackLog.d(TAG, "starred to pCloud: '$p' isn't the folder of '${credits.first()}', looked at twice")
+                    p.takeIf { sure }
+                }
+                own ?: newArtistFolder(drive, song, credits)?.also { fresh = it } ?: return Outcome.Later(Why.NO_FOLDER, "'${credits.first()}' has no folder in the library")
             }
         }
 
         // 2. The album or single in it.
-        val tree = if (fresh != null) emptyList() else drive.tree(folders.getValue(root))
+        val tree = if (fresh != null) emptyList() else drive.tree(seriesRoot?.second ?: folders.getValue(root))
         val files = tree.filterNot { it.isCollection }.mapNotNull { drive.pathOf(it.url) }.filter { "/." !in it }
         val dirs = tree.filter { it.isCollection }.mapNotNull { e -> drive.pathOf(e.url)?.let { it to e.url } }.toMap()
         val releases = LibraryFiling.releaseFolders(root, files)
@@ -332,11 +360,18 @@ object StarredToLibrary {
         val mapped = song.albumId?.let { id -> Releases.albumsById(listOf(id))[id]?.folders?.map { nfc(it.trim('/')) }?.filter { it in releases } }.orEmpty()
         when (val f = if (mapped.size == 1) Found.One(mapped[0]) else release?.let { LibraryFiling.releaseFolder(releases, it) }) {
             is Found.One -> { target = f.path; on = release ?: namedBy(f.path) }
-            Found.None -> { on = release!!; target = LibraryFiling.newReleaseFolder(root, dirs.keys, on.copy(title = DownloadLayout.display(on.title))) }
+            Found.None -> if (seriesRoot != null) {
+                on = release!!
+                target = LibraryFiling.seriesFolder(root, dirs.keys, series.section, title, DownloadLayout.display(song.artist), on.copy(title = DownloadLayout.display(on.title)))
+            } else { on = release!!; target = LibraryFiling.newReleaseFolder(root, dirs.keys, on.copy(title = DownloadLayout.display(on.title))) }
             is Found.Several, null -> {
                 val offered = (f as? Found.Several)?.paths ?: releases
                 val said = if (offered.isEmpty()) null else FilingAssistant.releaseFolder(song, credits, release, offered)
                 val path = said?.path
+                // Nothing to compare its name with: what is in it has to agree too.
+                if (path != null && release == null &&
+                    FilingAssistant.sameRelease(song, credits, path, files.filter { it.startsWith("$path/") }.map { it.substringAfterLast('/') }.take(40)) != true
+                ) return Outcome.Later(Why.RELEASE, "'$path' isn't surely the release it is on")
                 when {
                     path != null -> { target = path; on = release ?: namedBy(path) }
                     // It is none of them, and what it came out on is known.
@@ -347,7 +382,8 @@ object StarredToLibrary {
         }
 
         // 3. The other artists who have a folder: an alias there, made by the Mac.
-        val aliases = credits.drop(1).mapNotNull { (artistFolder(it, names) as? Found.One)?.path }.filter { it != root }.distinct()
+        // In a series' folder, the main one's too.
+        val aliases = credits.drop(if (seriesRoot != null) 0 else 1).mapNotNull { (artistFolder(it, names) as? Found.One)?.path }.filter { it != root }.distinct()
 
         // 4. The file, unless that very song is in the folder under some other name.
         val here = files.filter { it.substringBeforeLast('/') == target }
@@ -361,7 +397,7 @@ object StarredToLibrary {
             val name = LibraryFiling.fileName(number, title, DownloadLayout.display(song.artist), on, ready.extension)
             val path = "$target/$name"
             // Before a new artist's folder is made: whatever happens next, theirs is found, not made again in another kind.
-            val known = dirs + folders + kinds
+            val known = dirs + folders + kinds + listOfNotNull(seriesRoot)
             if (fresh != null) forgetFolders()
             val dir = drive.folder(target, known)
             val url = WebDavClient.joinUrl(dir, name)
@@ -439,6 +475,14 @@ object StarredToLibrary {
 
         suspend fun inside(url: String): Map<String, String> =
             WebDavClient.listFolders(url.trimEnd('/') + "/", user, pass).getOrThrow().mapNotNull { e -> pathOf(e.url)?.let { it to e.url } }.toMap()
+
+        /** The address pCloud gives the folder [path]; null when there is none. */
+        suspend fun address(path: String): String? {
+            var url = base
+            val p = path.split('/')
+            for (depth in 1..p.size) url = inside(url)[p.take(depth).joinToString("/")] ?: return null
+            return url
+        }
 
         suspend fun tree(url: String): List<WebDavClient.Entry> = WebDavClient.tree(url.trimEnd('/') + "/", user, pass).getOrThrow()
 
@@ -547,6 +591,15 @@ object StarredToLibrary {
         val maybe = runCatching { JapaneseNames.ofArtist(artist) }.onFailure { if (it is CancellationException) throw it }.getOrDefault(emptyList())
             .flatMap { other -> names.filter { same(other, it.substringAfterLast('/')) } }.distinct()
         return if (maybe.isEmpty()) Found.None else Found.Several(maybe)
+    }
+
+    /** Whether the folder [path] the assistant chose is the main artist's: by its name, else by a second look at whose music is in it. Null: not clear. */
+    private suspend fun theirs(song: Song, credits: List<String>, path: String): Boolean? {
+        if (OwnLibrary.samePerson(credits.first(), path.substringAfterLast('/'))) return true
+        val inside = LibraryIndex.under(LibraryRoot.name + "/" + path).values.asSequence().take(400)
+            .mapNotNull { WebDavRepository.song(it)?.artist?.takeIf(String::isNotBlank) }
+            .groupingBy { it }.eachCount().entries.sortedByDescending { it.value }.take(15).map { it.key }
+        return FilingAssistant.sameArtist(song, credits, path, inside)
     }
 
     /** A folder for a main artist who has none, unless you turned it off: among the other artists, in the kind it belongs to. */

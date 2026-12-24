@@ -14,6 +14,8 @@ import org.json.JSONObject
 object FilingAssistant {
     private const val TAG = "BitChord"
     private const val SURE = 0.7
+    /** For a folder under another name. */
+    private const val SURER = 0.8
 
     val ready: Boolean get() = Gemini.ready
 
@@ -55,6 +57,46 @@ Answer ONLY a JSON object: {"folder": "the folder exactly as written above, or n
 """.trim(),
         ) ?: return null
         return answer(o, folders)
+    }
+
+    /**
+     * The second look at a [folder] it chose whose name isn't the main artist's, now with whose
+     * music is in it ([inside]): the first answer goes by the names alone, and took the folder of
+     * a label or a circle for the artist's. Null: no clear answer.
+     */
+    suspend fun sameArtist(song: Song, credits: List<String>, folder: String, inside: List<String>): Boolean? = sure(
+        """
+In a music library kept as one folder per artist, somebody proposes to file a song in a folder that has another name. Check it: be sceptical.
+${about(song, credits, null)}
+Proposed folder: $folder
+Artists credited on the music already in it: ${inside.ifEmpty { listOf("unknown") }.joinToString(" | ")}
+Is that folder the main artist's OWN: the very same person or group, under another spelling, script, former name or solo project? A label, a circle, a producer, a series, a band they were once in or an artist they worked with is NOT the same.
+Answer ONLY a JSON object: {"same": true or false, "confidence": 0.0-1.0}
+""".trim(),
+    )
+
+    /** The second look at a release's [folder] it chose when nothing says what the song came out on, with the [files] in it. */
+    suspend fun sameRelease(song: Song, credits: List<String>, folder: String, files: List<String>): Boolean? = sure(
+        """
+In a music library, somebody proposes to file a song in the folder of one release, though nothing says what the song came out on. Check it: be sceptical.
+${about(song, credits, null)}
+Proposed folder: $folder
+Files in it:
+${files.joinToString("\n") { "- $it" }}
+Did this very recording come out on that release? One that merely looks alike, or is by the same artist, is NOT enough.
+Answer ONLY a JSON object: {"same": true or false, "confidence": 0.0-1.0}
+""".trim(),
+    )
+
+    private suspend fun sure(prompt: String): Boolean? {
+        val o = ask(prompt) ?: return null
+        return sure(o.opt("same") as? Boolean, o.optDouble("confidence", 0.0))
+    }
+
+    internal fun sure(same: Boolean?, confidence: Double): Boolean? = when {
+        same == true && confidence >= SURER -> true
+        same == false && confidence >= SURE -> false
+        else -> null
     }
 
     /** Which of [kinds] ("Otros artistas/JPOP", …) a new artist goes in. */
