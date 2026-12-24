@@ -317,7 +317,9 @@ class DownloadService : Service() {
          * moments. Workers that spun up in that gap and took an empty queue for
          * a finished one would leave the whole batch to whoever won the race.
          */
-        const val IDLE_GRACE_MS = 2_000L
+        // BitChord Audio: longer than the few seconds the night's jobs leave between one song and the
+        // next (4 s), so a run of them is one notification, not "Downloading · Starting" per song.
+        const val IDLE_GRACE_MS = 15_000L
 
         const val IDLE_POLL_MS = 400L
     }

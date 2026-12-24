@@ -182,13 +182,16 @@ object LibraryQuality {
     /**
      * BitChord Audio: a doubted download of a song the library has no file of (its file was another
      * song, and is no longer linked): when it doesn't sound like the song on YouTube Music, the
-     * song is downloaded again, and the old file goes once the new one is saved. Heard once a file.
+     * song is downloaded again, and the old file goes once the new one is saved. Heard once a song.
      */
     private suspend fun downloadAgain(ctx: Context, s: Song, current: String): Boolean {
         if (!com.music.bitchord.data.LocalLikes.isYouTubeId(s.videoId) || com.music.bitchord.data.YouTubeLimit.active()) return false
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val done = "heard:" + s.videoId
-        if (prefs.getString(done, null) == current) return false
+        // BitChord Audio: heard once a song, not once a file — the file downloaded again is what the
+        // sources give for the song, and hearing that one too only downloaded it again (4 songs,
+        // twice a night, on 24 Dec).
+        if (prefs.getString(done, null) != null) return false
         val youTube = java.io.File(ctx.cacheDir, "library-correct-${s.videoId}.audio")
         val apart = try {
             if (!AudioCheck.fetchYouTube(s.videoId, youTube)) return false
