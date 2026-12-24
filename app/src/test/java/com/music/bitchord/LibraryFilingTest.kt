@@ -4,6 +4,7 @@ import com.music.bitchord.data.cleanup.FilingAssistant
 import com.music.bitchord.data.library.LibraryFiling
 import com.music.bitchord.data.library.LibraryFiling.Found
 import com.music.bitchord.data.library.LibraryFiling.Release
+import com.music.bitchord.data.webdav.LibraryQuality
 import com.music.bitchord.playback.smart.AudioCheck
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -143,5 +144,14 @@ class LibraryFilingTest {
         assertTrue(AudioCheck.bestBer(mine, print(6_000.0, 2))!! > AudioCheck.SAME_BELOW)
         // As it was.
         assertTrue(AudioCheck.bestBer(mine, AudioCheck.fingerprint(sound(6_000.0, 1), 6_000.0))!! > AudioCheck.SAME_BELOW)
+    }
+
+    @Test
+    fun `a karaoke is neither the song nor another one`() {
+        // Measured on the library: the same recording, its karaoke, a live take.
+        assertFalse(LibraryQuality.isUnsure(0.12))
+        assertTrue(LibraryQuality.isUnsure(0.23))
+        assertTrue(LibraryQuality.isUnsure(0.32))
+        assertFalse(LibraryQuality.isUnsure(0.45))
     }
 }

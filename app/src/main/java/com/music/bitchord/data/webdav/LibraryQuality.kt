@@ -151,11 +151,31 @@ object LibraryQuality {
      * another song. Null: not known to be the song.
      */
     suspend fun heard(context: Context, uri: String): String? {
+        if (unsure(uri)) return null
         val id = Downloads.unheard(uri) ?: return uri.takeUnless(Downloads::refused)
         if (AppSettings.meteredConnection.value != false) return null
         val s = Downloads.savedMetadataSongs().firstOrNull { it.videoId == id } ?: return null
         hearAdopted(context.applicationContext, s)
-        return Downloads.savedEntry(id)?.first?.takeIf { Downloads.unheard(it) == null && !Downloads.refused(it) }
+        return Downloads.savedEntry(id)?.first?.takeIf { Downloads.unheard(it) == null && !Downloads.refused(it) && !unsure(it) }
+    }
+
+    private const val UNSURE = "unsure"
+
+    /**
+     * BitChord Audio: the download [uri] was heard, and is neither clearly the song nor clearly
+     * another: a karaoke of it (0.19–0.32 in the library's own), or another mix or master (up to
+     * 0.35). It is left as it is: not downloaded again, not sent to pCloud.
+     */
+    fun unsure(uri: String): Boolean =
+        app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)?.getStringSet(UNSURE, emptySet()).orEmpty().contains(uri)
+
+    internal fun isUnsure(ber: Double): Boolean = ber > AudioCheck.REPLACE_BELOW && ber <= AudioCheck.OTHER_ABOVE
+
+    private fun noteUnsure(ctx: Context, s: Song, uri: String, ber: Double) {
+        if (!isUnsure(ber)) return
+        val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        prefs.edit().putStringSet(UNSURE, prefs.getStringSet(UNSURE, emptySet()).orEmpty() + uri).apply()
+        TrackLog.d(TAG, "download check: '${s.title}' may be another version of the song (bit error ${"%.2f".format(ber)}): left as it is, not sent to pCloud")
     }
 
     /**
@@ -241,6 +261,7 @@ object LibraryQuality {
             val apart = AudioCheck.berBetween(ctx, android.net.Uri.parse(current), head) ?: return false
             if (apart <= AudioCheck.OTHER_ABOVE) {
                 // The download is the library's file, right or wrong: nothing better to put there.
+                if (takenBack) noteUnsure(ctx, s, current, apart)
                 prefs.edit().putString(done, version).apply()
                 return false
             }
@@ -296,7 +317,10 @@ object LibraryQuality {
             youTube.delete()
         }
         prefs.edit().putString(done, current).apply()
-        if (apart <= AudioCheck.OTHER_ABOVE) return false
+        if (apart <= AudioCheck.OTHER_ABOVE) {
+            if (takenBack) noteUnsure(ctx, s, current, apart)
+            return false
+        }
         TrackLog.d(TAG, "download check: '${s.title}' is another recording (bit error ${"%.2f".format(apart)}) and the library has none: downloaded again")
         val again = com.music.bitchord.download.DownloadUpgrader.again(ctx, s, keepOld = takenBack)
         // Still the wrong song: not one that has been heard and is right.

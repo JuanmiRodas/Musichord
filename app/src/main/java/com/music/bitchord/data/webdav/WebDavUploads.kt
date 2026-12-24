@@ -193,7 +193,10 @@ object WebDavUploads {
         if (toLibrary) {
             // BitChord Audio: never a download taken back by its file's name that hasn't been heard.
             val sure = song.localUri?.let { LibraryQuality.heard(context, it) }
-                ?: throw WebDavException(context.getString(com.music.bitchord.R.string.starred_library_why_hear))
+                ?: throw WebDavException(context.getString(
+                    if (song.localUri?.let(LibraryQuality::unsure) == true) com.music.bitchord.R.string.starred_library_why_unsure
+                    else com.music.bitchord.R.string.starred_library_why_hear,
+                ))
             if (sure != song.localUri) return uploadOne(context, song.copy(localUri = sure, localPath = null), root, username, password, taken, remaining, true, albumArtist, resolve)
         }
         // BitChord Audio: a song of YouTube's you downloaded goes where a star would put it: one rule

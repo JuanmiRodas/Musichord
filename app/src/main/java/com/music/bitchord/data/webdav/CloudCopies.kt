@@ -144,9 +144,12 @@ object CloudCopies {
             val unheard = Downloads.unheardFiles()
             val heard = readyAll.mapNotNull { s ->
                 val uri = s.localUri!!
+                // Not clearly the song, and hearing it again won't tell: the upload says so.
                 if (uri !in unheard) return@mapNotNull s
                 val sure = LibraryQuality.heard(app, uri)
                 kotlinx.coroutines.delay(4_000)
+                val now = Downloads.localCopyOf(s.videoId) ?: uri
+                if (sure == null && LibraryQuality.unsure(now)) return@mapNotNull s.copy(localUri = now)
                 if (sure == null) held += s
                 sure?.let { s.copy(localUri = it) }
             }

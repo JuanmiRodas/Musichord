@@ -97,6 +97,8 @@ object StarredToLibrary {
         RELEASE(R.string.starred_library_why_release, stuck = true),
         /** Its download was taken back by its file's name, and hasn't been heard yet. */
         HEAR(R.string.starred_library_why_hear),
+        /** Heard, and maybe a karaoke or another mix of it. */
+        UNSURE(R.string.starred_library_why_unsure, stuck = true),
         FAILED(R.string.starred_library_why_failed),
     }
 
@@ -333,7 +335,11 @@ object StarredToLibrary {
         if (UploadCredits.isNobody(song.artist)) return Outcome.Later(Why.FAILED, "only the channel that put it up is known, not who sings it")
         if (song !== starred) inLibrary(song)?.let { return Outcome.There(it) }
         // A file taken back by its name may have another song in it: only once it has been heard.
-        val local = LibraryQuality.heard(ctx, saved) ?: return Outcome.Later(Why.HEAR, "its download was taken back by its name and isn't known to be the song yet")
+        val local = LibraryQuality.heard(ctx, saved) ?: return if (LibraryQuality.unsure(Downloads.localCopyOf(starred.videoId) ?: saved)) {
+            Outcome.Later(Why.UNSURE, "its download may be another version of the song")
+        } else {
+            Outcome.Later(Why.HEAR, "its download was taken back by its name and isn't known to be the song yet")
+        }
         // The series it is of comes before its artist: its song there, or its folder.
         val series = runCatching { SongSeries.of(song) }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         series?.rec?.takeIf(SongSeries::isLibraryRec)?.let { SongSeries.songOfRec(it) }?.let { f ->
