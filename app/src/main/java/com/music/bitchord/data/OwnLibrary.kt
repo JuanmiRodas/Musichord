@@ -222,7 +222,7 @@ object OwnLibrary {
 
     private const val OWN_ALBUM = "own:album:"
     private const val ALL_ARTISTS = "*"
-    private const val VARIOUS = "Varios artistas"
+    internal const val VARIOUS = "Varios artistas"
 
     /**
      * BitChord Audio: whether [name] reads as a compilation's — a long, particular title
@@ -238,9 +238,25 @@ object OwnLibrary {
     fun albumCover(name: String, tracks: List<Song>): String? {
         com.music.bitchord.data.covers.ReleaseCovers.folderRef(name, tracks)?.let { com.music.bitchord.data.covers.ReleaseCovers.urlOf(listOf(it)) }?.let { return it }
         tracks.firstOrNull()?.let { com.music.bitchord.data.covers.CoverOverrides.get(it) }?.let { return it }
-        // BitChord Audio: the cover the library chose for the album (covers.json), not a file's.
-        tracks.firstNotNullOfOrNull { t -> if (isPcloud(t)) com.music.bitchord.data.library.LibraryCovers.coverFor(t.videoId) else null }?.let { return it }
-        return com.music.bitchord.data.AlbumReference.coverOf(name, tracks) ?: tracks.firstNotNullOfOrNull { it.thumbnailUrl }
+        // BitChord Audio: the cover the library chose for the album (covers.json), not a file's —
+        // when the folder is the album's: a loose song's ("Remixes") has another record's cover.
+        val (theirs, loose) = tracks.filter(::isPcloud).partition { t -> releaseFolder(t.videoId)?.let { isFolderOf(name, it) } != false }
+        val covers = com.music.bitchord.data.library.LibraryCovers
+        theirs.firstNotNullOfOrNull { covers.coverFor(it.videoId) }?.let { return it }
+        com.music.bitchord.data.AlbumReference.coverOf(name, tracks)?.let { return it }
+        return (tracks - loose.toSet()).firstNotNullOfOrNull { it.thumbnailUrl } ?: loose.firstNotNullOfOrNull { covers.ownFirst(it) }
+    }
+
+    /** Whether the library's [folder] holds the album [name], by the album it is linked to or its own name. */
+    private fun isFolderOf(name: String, folder: String): Boolean =
+        folderNames(name, listOfNotNull(com.music.bitchord.data.library.Releases.cachedAlbumOfFolder(folder)?.title, folder.substringAfterLast('/')))
+
+    internal fun folderNames(name: String, titles: List<String>): Boolean {
+        val k = OwnFileMatcher.key(name)
+        return k.isEmpty() || titles.any { t ->
+            val of = OwnFileMatcher.key(t)
+            k in of || (of.length >= 4 && of in k) || sameAlbum(name, t)
+        }
     }
 
     fun isCompilationName(name: String): Boolean {
@@ -285,7 +301,7 @@ object OwnLibrary {
     private fun pageOf(name: String, songs: List<Song>): String? {
         val pcloudOnly = songs.all(::isPcloud)
         if (pcloudOnly) return LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, songs.first().albumName ?: name, creditOf(songs))
-        return OWN_ALBUM + songs.first().artist + SEP + name
+        return OWN_ALBUM + (creditOf(songs) ?: songs.first().artist) + SEP + name
     }
 
     /**
@@ -378,9 +394,13 @@ object OwnLibrary {
     /** The first name of a credit. */
     internal fun mainName(credit: String): String = credit.split(PARTS).first().trim()
 
+    /** Every name of a credit. */
+    internal fun namesIn(credit: String): List<String> = credit.split(PARTS).map { it.trim() }.filter { it.isNotEmpty() }
+
     /**
      * The files of one album name as the releases they are: those of one artist or one folder
-     * together ("Greatest Hits" is as many albums as artists have one).
+     * together ("Greatest Hits" is as many albums as artists have one). BitChord Audio: a song with
+     * the album's artist as its guest, filed in another's folder, is on that album too.
      */
     internal fun releasesOf(tracks: List<Song>, folder: (Song) -> String? = { releaseFolder(it.videoId) }): List<List<Song>> {
         class Group(val by: HashSet<String>, val names: HashSet<String>, val songs: ArrayList<Song>)
@@ -399,7 +419,24 @@ object OwnLibrary {
             groups += rest
             groups += into
         }
-        return groups.map { it.songs }
+        return withGuests(groups.map { it.songs })
+    }
+
+    /** [releases], those whose every song credits the artist of a longer one put on it. */
+    private fun withGuests(releases: List<List<Song>>): List<List<Song>> {
+        if (releases.size < 2) return releases
+        val out = releases.sortedByDescending { it.size }.map { it.toMutableList() }.toMutableList()
+        for (r in out.toList().asReversed()) {
+            val home = out.firstOrNull { o ->
+                o !== r && o.size > r.size && SearchAlbums.artistOf(o.map { it.artist })?.let { by ->
+                    r.all { s -> namesIn(s.artist).any { samePerson(it, by) } }
+                } == true
+            } ?: continue
+            home += r
+            out -= r
+        }
+        // In the order they came.
+        return if (out.size == releases.size) releases else releases.mapNotNull { r -> out.firstOrNull { it.first() === r.first() } }
     }
 
     /** The releases among [tracks], files with the album name [name]: one when it is a compilation's. */
@@ -433,7 +470,8 @@ object OwnLibrary {
     private fun ownAlbum(name: String, tracks: List<Song>, compilation: Boolean): LibraryAlbums.Own? {
         val id = (if (compilation) OWN_ALBUM + ALL_ARTISTS + SEP + name else pageOf(name, tracks)) ?: return null
         val artists = tracks.groupingBy { mainName(it.artist) }.eachCount()
-        val by = if (compilation) VARIOUS else artists.maxByOrNull { it.value }!!.key
+        // An album with guests under a long name ("… (The Moonlight Edition)") is still its artist's.
+        val by = if (compilation) SearchAlbums.artistOf(tracks.map { it.artist }) ?: VARIOUS else artists.maxByOrNull { it.value }!!.key
         val mapped = com.music.bitchord.data.library.Releases.cachedAlbumFor(tracks)?.takeIf { sameAlbum(it.title, name) }
         val held = mapped?.takeIf { it.onYouTube }?.let { ArtistReleases.kept(it.id) }
         val listed = AlbumReference.knownTracks(name, tracks)?.map { it.title }?.takeIf { it.isNotEmpty() }
@@ -548,7 +586,7 @@ object OwnLibrary {
 
     // ── BitChord Audio: search over your own music ────────────────────────────────────
 
-    data class Found(val songs: List<Song>, val albums: List<ShelfItem>)
+    data class Found(val songs: List<Song>, val albums: List<SearchAlbums.Card>)
 
     /**
      * Your songs and albums answering [query] (pCloud, uploads, downloads), each word of
@@ -604,19 +642,38 @@ object OwnLibrary {
         val songs = hits.distinctBy { OwnFileMatcher.key(it.title) + "|" + OwnFileMatcher.key(it.artist) + "|" + ((seconds(it) ?: 0) / 3) }.take(40)
         val albums = hits.filter { !it.albumName.isNullOrBlank() && !isRole(it) }
             .filter { s -> words.all { w -> w in OwnFileMatcher.key(s.albumName!!) + " " + OwnFileMatcher.key(s.artist) } }
-            .groupBy { it.albumName!!.trim() + "|" + OwnFileMatcher.key(it.artist.split(PARTS).first()) }
-            .values.mapNotNull { tracks ->
-                val name = tracks.first().albumName!!.trim()
-                val id = pageOf(name, tracks) ?: return@mapNotNull null
-                ShelfItem(
-                    title = name,
-                    subtitle = "$CLOUD " + tracks.first().artist + " · " + if (tracks.any(::isPcloud)) "pCloud" else "YouTube Music",
-                    thumbnailUrl = albumCover(name, tracks),
-                    videoId = null,
-                    browseId = id,
-                )
-            }.take(12)
+            .groupBy { OwnFileMatcher.key(it.albumName!!).ifEmpty { it.albumName!!.trim() } }
+            .values.asSequence().flatMap(::albumCards).take(12).toList()
         return Found(songs, albums)
+    }
+
+    /**
+     * BitChord Audio: the albums the songs [hits] are on, all of one album name. Each is one card
+     * with all your files of it, so it is its artist's and not that of the one song that answered.
+     */
+    internal fun albumCards(hits: List<Song>): List<SearchAlbums.Card> {
+        val name = hits.first().albumName!!.trim()
+        val found = hits.mapTo(HashSet()) { it.videoId }
+        val all = if (hits.none(::isPcloud)) hits
+        else (hits + com.music.bitchord.data.webdav.LibraryIndex.album(name).filter { !isRole(it) }).distinctBy { it.videoId }
+        val uploaded = _uploads.value.mapTo(HashSet()) { it.videoId }
+        return releasesNamed(name, all).filter { r -> r.any { it.videoId in found } }.map { tracks ->
+            val own = tracks.filter { isPcloud(it) || it.videoId in uploaded }
+            val linked = own.takeIf { it.isNotEmpty() }?.let { com.music.bitchord.data.library.Releases.cachedAlbumFor(it) }
+                ?.takeIf { it.onYouTube && folderNames(name, listOf(it.title)) }?.id
+            val youTubeId = linked ?: tracks.mapNotNull { t -> t.albumId?.takeIf { it.startsWith("MPREb") } }
+                .groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+            SearchAlbums.Card(
+                name = tracks.first { it.videoId in found }.albumName!!.trim(),
+                artist = SearchAlbums.artistOf(tracks.map { it.artist }),
+                credits = SearchAlbums.creditsOf(tracks),
+                ownId = if (own.isEmpty()) null else pageOf(name, own),
+                youTubeId = youTubeId,
+                onYouTube = youTubeId != null,
+                source = if (own.any(::isPcloud)) "pCloud" else SearchAlbums.YOUTUBE_MUSIC,
+                cover = albumCover(name, own.ifEmpty { tracks }),
+            )
+        }
     }
 
     /**

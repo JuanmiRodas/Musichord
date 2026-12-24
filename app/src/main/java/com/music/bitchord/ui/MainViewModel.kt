@@ -3893,27 +3893,30 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     kotlinx.coroutines.withTimeoutOrNull(2_500) { seriesAsync.await() }.orEmpty()
                 } else emptyList()
                 val seriesRows = series.map(::seriesRow)
-                fun ownRows(yt: List<SearchResult>): List<SearchResult> {
+                // YouTube Music's albums that are yours too are one row, among yours.
+                fun ownAlbums(yt: List<SearchResult>) = com.music.bitchord.data.SearchAlbums.merge(
+                    own?.albums.orEmpty().takeIf { request.filter == SearchFilter.ALL || request.filter == SearchFilter.ALBUMS }.orEmpty(),
+                    yt.mapNotNull { (it as? SearchResult.Browse)?.item },
+                )
+                fun ownRows(albums: List<com.music.bitchord.data.model.BrowseItem>): List<SearchResult> {
                     if (own == null) return seriesRows
                     // BitChord Audio: "All" is SearchFilter.ALL, not null — your music was left out of it.
                     val all = request.filter == SearchFilter.ALL
                     val wantSongs = all || request.filter == SearchFilter.SONGS
-                    val wantAlbums = all || request.filter == SearchFilter.ALBUMS
                     val songs = if (wantSongs) own.songs.take(if (all) 8 else 40).map { SearchResult.Track(it) } else emptyList()
-                    val albums = if (wantAlbums) own.albums.map {
-                        SearchResult.Browse(com.music.bitchord.data.model.BrowseItem(it.browseId!!, it.title, it.subtitle, it.thumbnailUrl, BrowseType.ALBUM))
-                    } else emptyList()
-                    return seriesRows + albums + songs
+                    return seriesRows + albums.map { SearchResult.Browse(it) } + songs
                 }
                 _results.value = result.fold(
                     onSuccess = { page ->
-                        val extra = ownRows(page.rows)
+                        val albums = withContext(Dispatchers.Default) { ownAlbums(page.rows) }
+                        val extra = ownRows(albums.mine)
                         if (extra.isEmpty()) {
                             published(page, key, request.requestId)
                         } else {
                             // Yours first; YouTube's copies of the same songs left out below.
                             val mine = extra.mapNotNull { (it as? SearchResult.Track)?.song }
                             val rest = page.rows.filter { r ->
+                                if (r is SearchResult.Browse) return@filter r.item.browseId !in albums.taken
                                 val s = (r as? SearchResult.Track)?.song ?: (r as? SearchResult.TopTrack)?.song
                                 s == null || mine.none { m -> m.videoId == s.videoId || com.music.bitchord.data.OwnLibrary.sameSong(m, s) }
                             }.map { r ->
@@ -3924,7 +3927,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     },
                     onFailure = { failure ->
-                        val extra = ownRows(emptyList())
+                        val extra = ownRows(ownAlbums(emptyList()).mine)
                         if (extra.isNotEmpty()) UiState.Success(extra) else UiState.Error(failure.friendly())
                     },
                 )
