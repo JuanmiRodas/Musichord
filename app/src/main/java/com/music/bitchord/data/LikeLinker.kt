@@ -13,15 +13,15 @@ import kotlinx.coroutines.delay
  * pCloud file, a JioSaavn copy, a song whose name is spelt differently there)
  * is liked only on the phone. In the background, on Wi-Fi, each one is looked
  * for on YouTube Music again ([LocalLikes.findOnYouTube]: the Mac's song links
- * first, a search only for those without one), and once found it is
+ * first; for those without one a search, then its artist's releases), and once found it is
  * liked there, so the YouTube Music app has it too, and the copy here is linked to it (its heart is that song's heart).
  * Each song is tried again once a week until found.
  */
 object LikeLinker {
 
     private const val TAG = "BitChord"
-    // "_2": those not found before the song links were asked are tried again at once.
-    private const val PREFS = "bitchord_like_linker_2"
+    // "_3": those not found before the song links and the artists' releases were asked are tried again at once.
+    private const val PREFS = "bitchord_like_linker_3"
     private const val RETRY_AFTER_MS = 7L * 24 * 60 * 60 * 1000
 
     private var prefs: SharedPreferences? = null
@@ -47,7 +47,7 @@ object LikeLinker {
             var linked = 0
             for (song in local) {
                 if (AppSettings.meteredConnection.value != false) break
-                val yt = runCatching { LocalLikes.findOnYouTube(song) }.getOrNull()
+                val yt = runCatching { LocalLikes.findOnYouTube(song, thorough = true) }.getOrNull()
                 if (yt == null) {
                     TrackLog.d(TAG, "likes: '${song.title}' · ${song.artist} (${song.durationText ?: "?"}) still not found on YouTube Music")
                     prefs?.edit()?.putLong(song.videoId, System.currentTimeMillis())?.apply()
@@ -63,6 +63,7 @@ object LikeLinker {
             }
             TrackLog.d(TAG, "likes: $linked songs now liked on YouTube Music too")
         } finally {
+            YouTubeCatalogue.forget()
             running = false
         }
     }

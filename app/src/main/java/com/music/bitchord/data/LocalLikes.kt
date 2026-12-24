@@ -701,8 +701,9 @@ object LocalLikes {
      * The YouTube song [song] is, or null: the one the Mac's song links give it, else by its name,
      * then its Japanese names; the same artist, kind of version and length. The one search for it, whoever asks: a like made here, the
      * weekly look for the likes YouTube lacked ([LikeLinker]), and the song of a music video.
+     * [thorough]: when the search doesn't give it, its artist's releases too ([YouTubeCatalogue], slow).
      */
-    suspend fun findOnYouTube(song: Song): Song? {
+    suspend fun findOnYouTube(song: Song, thorough: Boolean = false): Song? {
         // A video's length is its own (an intro, a longer end): it says nothing of the song's.
         val video = song.isVideo || SongVersions.looksLikeVideo(song)
         // Linked already: nothing to search for. (A file liked only here is its own heart, so
@@ -719,24 +720,29 @@ object LocalLikes {
         val seconds = if (video) null else seconds(song)
         val title = if (video) SongVersions.songTitle(song.title) else song.title
         val artists = song.artist.split(',', '&', '·').map { it.trim() }.filter { it.isNotEmpty() }.ifEmpty { listOf(song.artist) }
-        val results = songsFor("$title ${song.artist}").filter { r ->
+        // "Artist - Title": the artist's name alone is no title.
+        val keys = OwnFileMatcher.titleKeys(title).let { k -> if (video && k.size > 1) k - artists.map(OwnFileMatcher::key).toSet() else k }
+        fun fitting(rows: List<Song>) = rows.filter { r ->
             r.videoId != song.videoId && !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId) &&
                 OwnFileMatcher.kindsOf(title, song.albumName) == OwnFileMatcher.kindsOf(r.title, r.albumName) &&
                 !com.music.bitchord.data.sources.RecordingIdentity.otherNumber(title, r.title) &&
                 seconds(r).let { seconds == null || it == null || kotlin.math.abs(seconds - it) <= 4 }
         }
-        // "Artist - Title": the artist's name alone is no title.
-        val keys = OwnFileMatcher.titleKeys(title).let { k -> if (video && k.size > 1) k - artists.map(OwnFileMatcher::key).toSet() else k }
+        fun named(rows: List<Song>, wanted: Set<String> = keys, keysOf: (String) -> Set<String> = OwnFileMatcher::titleKeys) = rows.firstOrNull { r ->
+            keysOf(r.title).any { it in wanted } && artists.any { OwnFileMatcher.sameArtist(it, r.artist) }
+        }
+        val rows = songsFor("$title ${song.artist}")
+        val results = fitting(rows)
         // A video becomes a song only by its very name and artist, never by likeness.
         val found = (if (video) null else TrackMatcher.ranked(results, TrackMatcher.Target(title = title, artist = song.artist, album = song.albumName, durationSec = seconds))
             // The matcher lets an equal length stand in for the artist: enough to play a song, not
             // to like one. Another band's song of that name, or a cover as long, took the like.
             .firstOrNull { credits(song.artist, it.artist) })
-            ?: results.firstOrNull { r ->
-                OwnFileMatcher.titleKeys(r.title).any { it in keys } && artists.any { OwnFileMatcher.sameArtist(it, r.artist) }
-            }
+            ?: named(results)
             ?: findByJapaneseNames(song, title, seconds)
-        if (found == null) TrackLog.d("BitChord", "likes: no YouTube match for '${song.title}' among " +
+            ?: if (thorough && !video && seconds != null) YouTubeCatalogue.find(song) { tracks -> named(fitting(tracks), OwnFileMatcher.allKeys(title), OwnFileMatcher::allKeys) }
+                ?.also { TrackLog.d("BitChord", "likes: '${song.title}' · ${song.artist} is ${it.videoId}, on its artist's releases (the search didn't give it)") } else null
+        if (found == null) TrackLog.d("BitChord", "likes: no YouTube match for '${song.title}' among ${rows.size} rows, ${results.size} as long: " +
             results.take(4).joinToString { "'${it.title}' · ${it.artist} ${it.durationText}" })
         return found
     }
@@ -779,6 +785,8 @@ object LocalLikes {
      */
     suspend fun sameOnYouTube(song: Song, id: String): Song? {
         val there = YtMusicRepository.trackLinks(id).getOrNull() ?: return null
+        // Compared by ear on the Mac: that recording, whatever its name or length there.
+        if (com.music.bitchord.data.library.LibraryLinks.surelySame(song.videoId, id)) return there
         val same = !com.music.bitchord.data.sources.RecordingIdentity.conflicts(
             // Not the artist: a character's song is under its singer there, and the Mac checked it.
             song.title, song.artist, song.albumName, seconds(song)?.toDouble(), there.copy(artist = song.artist), loneAlbum = false,
@@ -807,7 +815,7 @@ object LocalLikes {
     }
 
     private suspend fun songsFor(query: String): List<Song> =
-        YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull().orEmpty()
+        YouTubeCatalogue.search(query, SearchFilter.SONGS)
             .mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
             .filterNot { it.isVideo }
 
