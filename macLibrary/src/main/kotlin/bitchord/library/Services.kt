@@ -311,8 +311,6 @@ object Fingerprint {
     fun same(a: String, b: String): Boolean? = similarity(a, b)?.let { it >= SAME }
     /** At or above: the same recording (measured: same recording 0.97+, live/acoustic version ≈ 0.58, another song ≈ 0.50). */
     const val SAME = 0.80
-    /** Strict threshold for deduplicating distinct versions/covers in large discographies like One Piece. */
-    const val STRICT = 0.85
 }
 
 /**

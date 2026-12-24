@@ -504,7 +504,7 @@ object Engine {
             record.writeText(org.json.JSONArray(now.keys.toList()).toString())
             ops.log("app", "track lists for singles and compilations: $written written, ${before.count { it !in now }} removed")
         }
-        // Covers and scans copied alongside singles, compilations and One Piece Discografía (copied to a temp file first so read-only sources are never touched).
+        // Covers and scans copied alongside singles and compilations (copied to a temp file first so read-only sources are never touched).
         if (!Live.stop && plan.sidecarFiles.isNotEmpty()) runCatching {
             val recordF = File(Live.dir, "sidecar-files.json")
             val beforeF = runCatching { org.json.JSONArray(recordF.readText()).let { a -> (0 until a.length()).map { a.getString(it) } } }.getOrDefault(emptyList()).toSet()
@@ -529,7 +529,7 @@ object Engine {
             recordF.writeText(org.json.JSONArray(nowF.keys.toList()).toString())
             ops.log("app", "sidecar covers/scans: $copiedImg copied, ${removedImg.size} removed")
         }
-        // macOS Finder Aliases for linked songs in albums, singles, compilations, and One Piece Discografía (0-space pointers on pCloud.fs / APFS).
+        // macOS Finder Aliases for linked songs in albums, singles and compilations (0-space pointers on pCloud.fs / APFS).
         if (!Live.stop && System.getProperty("os.name").lowercase().contains("mac")) runCatching {
             val recordA = File(Live.dir, "aliases.json")
             val beforeA = runCatching { org.json.JSONArray(recordA.readText()).let { a -> (0 until a.length()).map { a.getString(it) } } }.getOrDefault(emptyList()).toSet()

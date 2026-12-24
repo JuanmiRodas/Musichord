@@ -22,6 +22,7 @@ import java.io.File
  *   "videoNoise": ["bleach"],                 // series whose brackets are left out of a video's title
  *   "composers": ["kajiura"],                 // album artists who write for other singers
  *   "gameTitles": ["street fighter"],         // names that tell a game from an anime
+ *   "keepInstrumentals": ["One Piece"],       // series whose instrumental pieces stay in the library
  *   "coverSites": {"pokemon": "pocketmonsters.net"}                   // folder → the site with its covers
  * }
  * ```
@@ -45,6 +46,7 @@ class Collections private constructor(o: JSONObject) {
         fun re(key: String) = Regex("(?i)" + s.getString(key))
         Singers(s.getString("series"), re("credit"), re("singer"), re("place"), re("songs"))
     }
+    private val keepInstrumentals = strings(o.optJSONArray("keepInstrumentals")).map { Words.plain(it) }.toSet()
     private val composers = strings(o.optJSONArray("composers"))
     private val gameTitles = strings(o.optJSONArray("gameTitles")).takeIf { it.isNotEmpty() }?.let { l -> Regex("(?i)\\b(${l.joinToString("|", transform = Regex::escape)})\\b") }
 
@@ -61,6 +63,7 @@ class Collections private constructor(o: JSONObject) {
         s.credit.containsMatchIn(credit) || s.singer.containsMatchIn(credit) && (s.place.containsMatchIn(place) || s.songs.containsMatchIn(title))
     }?.series
 
+    fun keepsInstrumentals(series: String): Boolean = Words.plain(series) in keepInstrumentals
     fun composer(s: String): Boolean = composers.any { s.contains(it, ignoreCase = true) }
     fun gameTitle(s: String): Boolean = gameTitles?.containsMatchIn(s) == true
 
