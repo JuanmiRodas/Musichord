@@ -460,7 +460,30 @@ object Downloads {
         runCatching { ids += com.music.bitchord.data.sources.SourceMap.idsForFile(videoId) }
         ids.remove(videoId)
         ids.removeAll { com.music.bitchord.data.sources.NotSame.blocked(videoId, it) }
-        return ids.firstOrNull { it in saved }?.let(::verifiedSavedUri)
+        // BitChord Audio: another id's download is this song's only when it lasts as long as the
+        // song (±[LENGTH_SLACK_S]) — a link made by the title alone joined 'ココロオドル' by M.Y.O
+        // (3:50, downloaded under its YouTube id) to nobodyknows+'s original in Biblioteca (4:12),
+        // and the phone played the one for the other. Unknown lengths change nothing.
+        val expected = expectedSeconds(videoId)
+        return ids.firstOrNull { it in saved && sameLength(videoId, it, expected) }?.let(::verifiedSavedUri)
+    }
+
+    /** BitChord Audio: how long the song [videoId] is, from the song links (Biblioteca's file) or Liked Music. */
+    private fun expectedSeconds(videoId: String): Int? =
+        runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(videoId)?.seconds }.getOrNull()
+            ?.takeIf { it > 0 }?.let { kotlin.math.round(it).toInt() }
+            ?: runCatching { com.music.bitchord.data.LikedMusicCache.songOf(videoId)?.durationText }.getOrNull()?.let(::secondsOf)
+
+    private val otherLength = java.util.Collections.synchronizedSet(HashSet<String>())
+
+    private fun sameLength(videoId: String, other: String, expected: Int?): Boolean {
+        if (expected == null) return true
+        val own = _savedMetadata.value[other]?.durationText?.let(::secondsOf) ?: return true
+        if (kotlin.math.abs(own - expected) <= LENGTH_SLACK_S) return true
+        if (otherLength.add("$videoId/$other")) {
+            Log.d(TAG, "$videoId: the download of $other ('${_savedMetadata.value[other]?.title}', ${own}s) is not this song (${expected}s); not played for it")
+        }
+        return false
     }
 
     /**
