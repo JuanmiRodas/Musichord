@@ -194,7 +194,7 @@ object LikesImport {
                 // Entries without `y` (the reviewer named the YouTube song by title and artist
                 // only) were once taken as plain likes: they are looked up in Liked Music now.
                 // r3: once more for all, now that a cover song-links tied to your file is replaced too.
-                val done = "r3:$key"
+                val done = doneKey(key, o)
                 if (p.getBoolean(done, false)) continue
                 when (replace(o, liked, key.removePrefix(REPLACE))) {
                     Outcome.WAIT -> return@withLock
@@ -284,7 +284,7 @@ object LikesImport {
                 val p = prefs
                 val tries = p?.getInt("t:$key", 0) ?: 2
                 if (tries < 2 && (y == null || !LikedMusicCache.wasUnliked(y))) {
-                    p?.edit()?.putInt("t:$key", tries + 1)?.remove("k:$key")?.remove("r3:$key")?.putBoolean("done", false)?.apply()
+                    p?.edit()?.putInt("t:$key", tries + 1)?.remove("k:$key")?.remove(doneKey(key, o))?.putBoolean("done", false)?.apply()
                     retry++
                 }
             }
@@ -298,7 +298,7 @@ object LikesImport {
                         val p = prefs
                         val tries = p?.getInt("t:$key", 0) ?: 2
                         if (tries < 2) {
-                            p?.edit()?.putInt("t:$key", tries + 1)?.remove("k:$key")?.remove("r3:$key")?.putBoolean("done", false)?.apply()
+                            p?.edit()?.putInt("t:$key", tries + 1)?.remove("k:$key")?.remove(doneKey(key, o))?.putBoolean("done", false)?.apply()
                             retry++
                         }
                     }
@@ -328,6 +328,22 @@ object LikesImport {
         val at = o.optLong("at", 0L).takeIf { it > 0L } ?: return false
         return LikedMusicCache.likedLaterAt(un, at, "likes import").size == un.size
     }
+
+    /**
+     * BitChord Audio: when the like a «sustituir» gives back to [ids] is dated: [since], or right
+     * after their last un-like when that is later and you [decided] on it later still (moving a like
+     * to a YouTube song left its file as un-liked). Null when the un-like stands.
+     */
+    private fun putBackAt(ids: Collection<String>, since: Long, decided: Long): Long? {
+        val un = ids.filter(LikedMusicCache::wasUnliked)
+        val last = un.maxOfOrNull { LikedMusicCache.unlikedAt(it) ?: 0L } ?: return since
+        val at = if (since > last) since else if (decided > last) last + 1 else return null
+        return at.takeIf { LikedMusicCache.likedLaterAt(un, at, "likes import").size == un.size }
+    }
+
+    /** What marks a «sustituir» as applied: one decided again (`decided`) is applied again. */
+    private fun doneKey(key: String, o: JSONObject): String =
+        "r3:$key" + (o.optLong("decided", 0L).takeIf { it > 0L }?.let { ":$it" } ?: "")
 
     private const val REPLACE = "reviewer:sustituir:"
     private const val REMOVE = "reviewer:quitar:"
@@ -400,10 +416,13 @@ object LikesImport {
         if (AppSettings.meteredConnection.value != false) return Outcome.WAIT
         val target = own.firstOrNull { it != old }
         // The like goes back to your file as old as it was: the entry's date, else the one `y` holds.
-        val at = o.optLong("at", 0L).takeIf { it > 0L } ?: LikeBook.likedAt(old)
-        // BitChord Audio: the file's own song un-liked by you stays un-liked (unless the
-        // reviewer's decision is dated later than your un-like).
-        if (target != null && !mayLikeAgain(listOf(target, file.videoId), o)) return Outcome.KEPT
+        val since = o.optLong("at", 0L).takeIf { it > 0L } ?: LikeBook.likedAt(old)
+        // BitChord Audio: the file or its own song un-liked by you stays un-liked (unless the
+        // reviewer's decision is later than your un-like), and then `y` keeps its like: none is lost.
+        val at = putBackAt(listOfNotNull(target, file.videoId), since, o.optLong("decided", 0L)) ?: run {
+            TrackLog.d(TAG, "likes import: '${o.optString("t")}' ($old) left as it is — your file '${file.title}' was un-liked later")
+            return Outcome.KEPT
+        }
         if (target != null) {
             if (target !in liked && YtMusicRepository.rate(target, LikeStatus.LIKE).isFailure) return Outcome.FAILED
             LocalLikes.link(file, Song(videoId = target, title = file.title, artist = file.artist, thumbnailUrl = "https://i.ytimg.com/vi/$target/hqdefault.jpg", albumName = file.albumName))
