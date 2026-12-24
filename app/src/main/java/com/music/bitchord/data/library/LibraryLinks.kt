@@ -96,6 +96,8 @@ object LibraryLinks {
         /** The music video YouTube Music pairs with the song ("mv"), and how the two line up ("mvt"). */
         val video: String? = null,
         val videoMap: VersionTimeMap? = null,
+        /** Which of [ytm] the times of [videoMap] are of ("mvy"); null, not said. */
+        val videoMapOf: String? = null,
         /** YouTube Music was asked for that pair: with no [video], it has none ("mv": null). */
         val videoAsked: Boolean = false,
     )
@@ -290,6 +292,7 @@ object LibraryLinks {
             blocked = strings(s.optJSONArray("blk")),
             video = if (s.isNull("mv")) null else s.optString("mv").takeIf { it.isNotBlank() },
             videoMap = com.music.bitchord.data.video.SongVideos.mapOf(s.optJSONArray("mvt")),
+            videoMapOf = s.optString("mvy").takeIf { it.isNotBlank() },
             videoAsked = s.has("mv"),
         )
     }

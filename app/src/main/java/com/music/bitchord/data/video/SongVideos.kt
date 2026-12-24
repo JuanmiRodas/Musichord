@@ -81,6 +81,28 @@ object SongVideos {
         }.getOrNull()
     }
 
+    /**
+     * The time map YouTube Music gave of the video [videoId] with its song, whichever song that is:
+     * for a file of yours, known only by that video. An empty [Pair] when it was asked and has none.
+     */
+    suspend fun ofVideo(videoId: String): Pair? {
+        waitFor?.join()
+        return runCatching {
+            helper?.readableDatabase?.rawQuery("SELECT mvt FROM pairs WHERE mv = ? ORDER BY mvt IS NULL LIMIT 1", arrayOf(videoId))?.use { c ->
+                if (c.moveToFirst()) Pair(videoId, mapOf(c.getString(0)?.let(::JSONArray))) else null
+            }
+        }.getOrNull()
+    }
+
+    /** [videoId] was asked about and is a video with no song: kept as its own video, and not sent to the Mac. */
+    fun noteAlone(videoId: String) {
+        runCatching {
+            helper?.writableDatabase?.insertWithOnConflict("pairs", null, ContentValues().apply {
+                put("y", videoId); put("mv", videoId); put("at", System.currentTimeMillis()); put("sent", 1)
+            }, SQLiteDatabase.CONFLICT_IGNORE)
+        }
+    }
+
     /** "mvt" as it is written: `[[ms in the song, ms in the video, length in ms], …]`. */
     fun mapOf(a: JSONArray?): VersionTimeMap? {
         if (a == null) return null
@@ -166,7 +188,7 @@ object SongVideos {
             val upTo = System.currentTimeMillis()
             var all = 0
             tmp.bufferedWriter().use { out ->
-                db.rawQuery("SELECT y, mv, mvt, at FROM pairs WHERE at <= ? ORDER BY at", arrayOf(upTo.toString())).use { c ->
+                db.rawQuery("SELECT y, mv, mvt, at FROM pairs WHERE at <= ? AND (mv IS NULL OR mv <> y) ORDER BY at", arrayOf(upTo.toString())).use { c ->
                     while (c.moveToNext()) {
                         out.write(line(c.getString(0), c.getString(1), c.getString(2), c.getLong(3)))
                         out.write("\n")

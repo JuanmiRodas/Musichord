@@ -353,6 +353,7 @@ object VideoMode {
     /** YouTube's song→video time map for what [mediaId] shows, when it paired them. */
     fun timeMap(mediaId: String, ref: VideoRef): VersionTimeMap? {
         if (ref.site != VideoRef.Site.YOUTUBE) return null
+        if (mediaId == ref.id) return null
         linkedMaps[mediaId]?.takeIf { it.first == ref.id }?.let { return it.second }
         val from = pairedFrom[mediaId] ?: return null
         return YtMusicRepository.versionTimeMap(from, ref.id)
@@ -475,27 +476,44 @@ object VideoMode {
         // of yours by the YouTube song the links tie to it). With it nothing is searched.
         var pair: SongVideos.Pair? = null
         if (linked == null) {
-            val asId = base?.videoId
-                ?: runCatching { com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(song.videoId).firstOrNull() }.getOrNull()
-            pair = rec?.takeIf { it.videoAsked }?.let { SongVideos.Pair(it.video, it.videoMap) } ?: asId?.let { SongVideos.of(it) }
-            // The Mac's have no time map: YouTube Music's own answer brings it, instead of measuring the sync.
-            if (asId != null && (pair == null || pair.video != null && pair.map == null)) {
-                val told = SongVideos.of(asId) ?: run {
-                    runCatching { YtMusicRepository.askSongVideo(asId) }
-                    SongVideos.of(asId)
+            val ids = runCatching { com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(song.videoId) }.getOrDefault(emptyList())
+            // The song's own id; for a file, the one the times are of, or a song's before the video's.
+            val asId = base?.videoId ?: rec?.videoMapOf ?: ids.firstOrNull { it != rec?.video } ?: ids.firstOrNull()
+            pair = rec?.takeIf { it.videoAsked }?.let { r ->
+                // Times of another release of it are kept only for want of its own.
+                SongVideos.Pair(r.video, r.videoMap.takeIf { base == null || r.videoMapOf == null || r.videoMapOf == asId })
+            }
+            when {
+                asId == null -> Unit
+                // What plays is the video itself: there is nothing to pair or to line up.
+                base != null && (pair?.video == asId || pair == null && SongVideos.of(asId) == null && SongVideos.ofVideo(asId) != null) ->
+                    pair = SongVideos.Pair(asId, null)
+                // The Mac's may have no time map: YouTube Music's own answer brings it, instead of measuring the sync.
+                pair == null || pair.video != null && pair.map == null -> {
+                    suspend fun known() = SongVideos.of(asId) ?: SongVideos.ofVideo(asId)
+                    val told = known() ?: run {
+                        val asked = runCatching { YtMusicRepository.askSongVideo(asId) }.getOrDefault(false)
+                        known() ?: run {
+                            // Nothing said of it: no song, so a video on its own.
+                            if (asked && pair?.video == asId) SongVideos.noteAlone(asId)
+                            null
+                        }
+                    }
+                    if (pair == null) pair = told
+                    else if (told != null && told.video == pair.video && told.map != null) pair = told
+                    else if (rec?.videoMap != null) pair = SongVideos.Pair(pair.video, rec.videoMap)
                 }
-                if (pair == null || told?.video == pair.video) pair = told
             }
             val official = pair?.video?.let { VideoRef(VideoRef.Site.YOUTUBE, it) }?.takeIf(::usable)
             if (official != null) {
-                pair?.map?.let { map -> idsOf(song).forEach { linkedMaps[it] = official.id to map } }
+                pair.map?.let { map -> idsOf(song).filter { it != official.id }.forEach { linkedMaps[it] = official.id to map } }
                 // A TV-size opening or ending: AnimeThemes' video of it still goes first.
                 val cut = if (known?.site != VideoRef.Site.ANIMETHEMES && (ofAnime || saysTheme(song)) && isThemeCut(song) && !AnimeThemes.resting()) {
                     runCatching { AnimeThemes.bestFor(song) }.getOrNull()
                         ?.let { VideoRef(VideoRef.Site.ANIMETHEMES, AnimeThemes.encode(it)) }?.takeIf(::usable)
                 } else null
                 alternatives[song.videoId] = listOfNotNull(official.takeIf { cut != null }, known?.takeIf { it.key != official.key }).toMutableList()
-                TrackLog.d(TAG, "video for '${song.title}': YouTube Music's own, ${official.id}" + (if (pair?.map != null) " with its time map" else "") + (if (cut != null) ", behind AnimeThemes'" else ""))
+                TrackLog.d(TAG, "video for '${song.title}': YouTube Music's own, ${official.id}" + (if (pair.map != null) " with its time map" else "") + (if (cut != null) ", behind AnimeThemes'" else ""))
                 if (cut != null) remember(song, cut)
                 return cut ?: official
             }
