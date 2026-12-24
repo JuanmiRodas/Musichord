@@ -647,6 +647,13 @@ object OwnLibrary {
         return Found(songs, albums)
     }
 
+    /** BitChord Audio: your albums called [name], [liked] being your liked songs of that name. */
+    internal fun albumsNamed(name: String, liked: List<Song>): List<SearchAlbums.Card> {
+        val songs = (liked + com.music.bitchord.data.webdav.LibraryIndex.album(name)).distinctBy { it.videoId }.filter { !it.albumName.isNullOrBlank() && !isRole(it) }
+        if (songs.isEmpty() || LibraryAlbums.isNoAlbum(name, songs.map { OwnFileMatcher.key(mainName(it.artist)) }.distinct().size)) return emptyList()
+        return albumCards(songs)
+    }
+
     /**
      * BitChord Audio: the albums the songs [hits] are on, all of one album name. Each is one card
      * with all your files of it, so it is its artist's and not that of the one song that answered.

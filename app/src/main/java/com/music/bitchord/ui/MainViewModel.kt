@@ -257,8 +257,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     /** BitChord Audio: the library's series named like what is being typed, above YouTube's rows. */
     private val _typeaheadSeries = MutableStateFlow<List<SearchResult>>(emptyList())
+
+    /** BitChord Audio: your liked songs, and your library's artists, albums and songs, named like it. */
+    private val _typeaheadOwn = MutableStateFlow<com.music.bitchord.data.TypedSearch.Found?>(null)
     val typeaheadResults: StateFlow<List<SearchResult>> =
-        combine(_typeaheadSeries, _typeaheadResults) { series, media -> series + media }
+        combine(_typeaheadOwn, _typeaheadSeries, _typeaheadResults) { own, series, media ->
+            com.music.bitchord.data.TypedSearch.rows(own, series, media)
+        }.flowOn(Dispatchers.Default)
             .stateIn(viewModelScope, SharingStarted.Eagerly, emptyList())
 
     /** Where the Search tab looks — see [setSearchSource]. */
@@ -2761,6 +2766,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         startSearchPipeline()
         startSuggestPipeline()
         startTypeaheadSeriesPipeline()
+        startTypeaheadOwnPipeline()
         startTypeaheadMediaPipeline()
         // BitChord Audio: YouTube Music's home page once the music is playing (4 s at most),
         // not in the same seconds as everything the song needs to start.
@@ -3616,6 +3622,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
         _typeaheadSeries.value = emptyList()
+        _typeaheadOwn.value = null
         // Signed in, like any search the user commits to: an anonymous search
         // ranks by what is popular, not by what this account listens to. A
         // term picked here is a whole query, the same one YouTube Music's own
@@ -3634,6 +3641,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             _suggestions.value = emptyList()
             _typeaheadResults.value = emptyList()
             _typeaheadSeries.value = emptyList()
+            _typeaheadOwn.value = null
             _results.value = null
             addonSearchJob?.cancel()
             _addonResults.value = null
@@ -3665,6 +3673,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
         _typeaheadSeries.value = emptyList()
+        _typeaheadOwn.value = null
         if (_searchSource.value == SearchSource.ADDONS) {
             runAddonSearch(q)
             return
@@ -3721,6 +3730,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         _suggestions.value = emptyList()
         _typeaheadResults.value = emptyList()
         _typeaheadSeries.value = emptyList()
+        _typeaheadOwn.value = null
         _searchScrollReset.value += 1
         when (source) {
             SearchSource.LIBRARY -> loadLibrarySongs()
@@ -4057,6 +4067,31 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     ?: viewModelScope.launch(Dispatchers.IO) { com.music.bitchord.data.catalog.SeriesCatalog.warmUp() }
                         .also { warmUp = it }
                 warming.join()
+                show()
+            }
+    }
+
+    /**
+     * BitChord Audio: your own music, listed while its name is typed: all of it is on the phone, so
+     * it doesn't wait for YouTube. The library's names first, then your likes as soon as they are ready.
+     */
+    @OptIn(FlowPreview::class)
+    private fun startTypeaheadOwnPipeline() = viewModelScope.launch {
+        suggestRequests
+            .debounce(TYPEAHEAD_SERIES_DEBOUNCE_MS)
+            .collectLatest { input ->
+                suspend fun show() {
+                    val found = withContext(Dispatchers.IO) {
+                        runCatching { com.music.bitchord.data.TypedSearch.find(input, text(R.string.series_kind_artist)) }
+                            .onFailure { com.music.bitchord.data.TrackLog.w("BitChord", "typed '$input': $it") }.getOrNull()
+                    }
+                    if (_query.value != input || searchSubmitted) return
+                    _typeaheadOwn.value = found
+                    if (found != null && _suggestions.value.isEmpty()) _suggestions.value = listOf(input)
+                }
+                val ready = com.music.bitchord.data.TypedSearch.ready
+                if (!ready) show()
+                withContext(Dispatchers.Default) { com.music.bitchord.data.TypedSearch.warmUp() }
                 show()
             }
     }

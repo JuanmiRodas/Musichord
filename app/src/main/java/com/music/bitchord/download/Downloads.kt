@@ -1152,6 +1152,9 @@ object Downloads {
     }
 
     /** BitChord Audio: what is downloaded, as songs (from the records alone — no disk reads). */
+    /** BitChord Audio: how many [savedMetadataSongs] there are. */
+    fun savedCount(): Int = _savedMetadata.value.size
+
     fun savedMetadataSongs(): List<Song> = _savedMetadata.value.values.map { m ->
         Song(
             videoId = m.videoId,

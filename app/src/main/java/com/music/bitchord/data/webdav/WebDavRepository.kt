@@ -137,11 +137,15 @@ object WebDavRepository {
         // BitChord Audio: one reference per recording across likes, downloads and the Mac's library.
         // BitChord Audio: which folder at the top of pCloud is the Mac's library.
         LibraryRoot.init(context)
+        TypedNames.init(context)
         // What earlier listings took from other folders of pCloud, out of it.
         scope.launch {
             if (LibraryIndex.removeAll(LibraryRoot::outside) > 0) heldList = null
             LibraryIndex.fillWords()
             dropOldCopy()
+            // The names the search lists while you type, if the library changed since they were made.
+            kotlinx.coroutines.delay(15_000)
+            TypedNames.refresh()
         }
         com.music.bitchord.data.library.LibraryLinks.init(context)
         // BitChord Audio: the albums the song links give, on the library kept here as soon as they
