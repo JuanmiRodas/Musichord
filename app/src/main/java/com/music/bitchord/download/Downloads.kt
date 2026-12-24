@@ -164,6 +164,7 @@ object Downloads {
     private val batchClaims = HashSet<String>()
 
     fun init(context: Context) {
+        appContext = context.applicationContext
         prefs = context.getSharedPreferences("bitchord_settings", Context.MODE_PRIVATE)
         _saved.value = runCatching {
             json.decodeFromString(serializer, prefs.getString(KEY_SAVED, null) ?: "{}")
@@ -1239,7 +1240,7 @@ object Downloads {
      * the same recording, and better). The new file is put in place and recorded first;
      * the old one is deleted only after that, so the song is never left without a copy.
      */
-    internal suspend fun replaceWith(context: Context, videoId: String, file: File, format: String): Boolean = withContext(Dispatchers.IO) {
+    internal suspend fun replaceWith(context: Context, videoId: String, file: File, format: String, keepOld: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val old = _saved.value[videoId] ?: return@withContext false
         // BitChord Audio: saved where every download goes — Music/BitChord/<Artist>/<Album>/,
         // named as Biblioteca names it — checked before the old file goes. Only when that can't
@@ -1254,7 +1255,7 @@ object Downloads {
                 saved = { m -> m.mapValues { (_, v) -> if (v == old) published.toString() else v } },
                 meta = { m -> m.mapValues { (_, v) -> if (v.uri == old) v.copy(uri = published.toString(), downloadFormat = format) else v } },
             )
-            runCatching { DownloadStore.delete(context, old.toUri()) }
+            if (!keepOld) runCatching { DownloadStore.delete(context, old.toUri()) }
             return@withContext true
         }
         val dir = File(context.filesDir, "downloads-library").apply { mkdirs() }
@@ -1272,7 +1273,7 @@ object Downloads {
             meta = { m -> m.mapValues { (_, v) -> if (v.uri == old) v.copy(uri = newUri, downloadFormat = format) else v } },
         )
         // Recorded: the old file can go now.
-        runCatching { DownloadStore.delete(context, old.toUri()) }
+        if (!keepOld) runCatching { DownloadStore.delete(context, old.toUri()) }
         true
     }
 
@@ -1807,6 +1808,7 @@ object Downloads {
         // rather than writing a second copy beside it.
         plan.alreadyAt?.let { uri ->
             remember(song, track, uri)
+            markAdopted(song.videoId)
             DownloadSession.done(id)
             clear(id)
             return
@@ -1851,6 +1853,7 @@ object Downloads {
                 if (alreadyThere != null) {
                     Log.d(TAG, "$name is already in Music; adopting it")
                     remember(song, track, alreadyThere, artworkUri = MediaTagger.persistArtwork(context, track.thumbnailUrl, artwork?.await()))
+                    markAdopted(song.videoId)
                     DownloadSession.done(id)
                     clear(id)
                     return@coroutineScope
@@ -2388,7 +2391,60 @@ object Downloads {
      * made again (a changed file in Biblioteca, another version), and taking it back would
      * leave the old copy in place and report the new one as never saved.
      */
-    private fun notTheOld(videoId: String, uri: Uri): Boolean = _saved.value[videoId] != uri.toString()
+    private fun notTheOld(videoId: String, uri: Uri): Boolean =
+        _saved.value[videoId] != uri.toString() && !refusedFor(videoId, uri.toString())
+
+    // ---- Taken back by name, to be heard -------------------------------------------------------
+
+    private const val ADOPTED = "bitchord_adopted"
+    private const val KEY_ADOPTED = "ids"
+    private const val KEY_REFUSED = "refused"
+    private const val KEY_SINCE = "since_done"
+    /** 23 Dec 2026, 21:00 UTC: the version that began taking files back by their name (1.9.546). */
+    private const val ADOPTING_SINCE = 1_798_059_600L
+
+    private fun adoptedPrefs(): SharedPreferences? = if (::prefs.isInitialized) appContext?.getSharedPreferences(ADOPTED, Context.MODE_PRIVATE) else null
+    @Volatile private var appContext: Context? = null
+
+    /**
+     * BitChord Audio: the downloads taken back by their file's name ([prepare]), still to be heard
+     * against the song ([com.music.bitchord.data.webdav.LibraryQuality]) — a name says nothing of
+     * the sound: '風 - Kaze' took back a file with the Digimon ending in it. The first time, every
+     * download recorded since taking back began is in it (nothing says which were taken back).
+     */
+    fun adoptedToHear(): Set<String> {
+        val p = adoptedPrefs() ?: return emptySet()
+        if (!p.getBoolean(KEY_SINCE, false)) {
+            val since = _savedMetadata.value.values.filter { (it.dateAddedSeconds ?: 0) >= ADOPTING_SINCE }.map { it.videoId }
+            p.edit().putStringSet(KEY_ADOPTED, p.getStringSet(KEY_ADOPTED, emptySet()).orEmpty() + since).putBoolean(KEY_SINCE, true).apply()
+            Log.d(TAG, "taken back by name: ${since.size} downloads since 23 Dec to be heard, a few each night")
+        }
+        return p.getStringSet(KEY_ADOPTED, emptySet()).orEmpty().filterTo(HashSet()) { it in _saved.value }
+    }
+
+    private fun markAdopted(videoId: String) {
+        val p = adoptedPrefs() ?: return
+        p.edit().putStringSet(KEY_ADOPTED, p.getStringSet(KEY_ADOPTED, emptySet()).orEmpty() + videoId).apply()
+    }
+
+    /** BitChord Audio: [videoId]'s download, taken back by name, was heard: off the list. */
+    fun heardAdopted(videoId: String) {
+        val p = adoptedPrefs() ?: return
+        val now = p.getStringSet(KEY_ADOPTED, emptySet()).orEmpty()
+        if (videoId in now) p.edit().putStringSet(KEY_ADOPTED, now - videoId).apply()
+    }
+
+    /**
+     * BitChord Audio: the file [uri] was heard not to be [videoId]'s song: never taken back for
+     * it again by its name. The file itself stays where it is.
+     */
+    fun refuse(videoId: String, uri: String) {
+        val p = adoptedPrefs() ?: return
+        p.edit().putStringSet(KEY_REFUSED, p.getStringSet(KEY_REFUSED, emptySet()).orEmpty() + "$videoId|$uri").apply()
+    }
+
+    private fun refusedFor(videoId: String, uri: String): Boolean =
+        adoptedPrefs()?.getStringSet(KEY_REFUSED, emptySet())?.contains("$videoId|$uri") == true
 
     /** BitChord Audio: what a download is saved as, lossy only — see [prepare]. */
     private val ADOPTABLE_EXTENSIONS = listOf("mp3", "m4a", "opus", "ogg", "webm", "aac")

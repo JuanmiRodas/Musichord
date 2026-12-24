@@ -92,12 +92,31 @@ object LibraryQuality {
     private suspend fun correctNight() {
         val ctx = app ?: return
         var n = 0
+        // BitChord Audio: and those taken back by their file's name, a few a night, which nothing
+        // else ever listens to ('風 - Kaze' took back the Digimon ending under its name).
+        val adopted = runCatching { Downloads.adoptedToHear() }.getOrDefault(emptySet())
+        var heardAdopted = 0
+        var adoptedWrong = 0
         for (s in Downloads.savedMetadataSongs()) {
-            if (!AudioCheck.doubted(s.videoId)) continue
+            val takenBack = s.videoId in adopted
+            if (!AudioCheck.doubted(s.videoId) && !(takenBack && heardAdopted < ADOPTED_A_NIGHT)) continue
             if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) break
-            if (runCatching { correct(ctx, s) }.getOrDefault(false)) n++
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val before = prefs.getString("heard:" + s.videoId, null)
+            val old = Downloads.savedEntry(s.videoId)?.first
+            val putRight = runCatching { correct(ctx, s, takenBack) }.getOrDefault(false)
+            if (putRight) n++
+            if (takenBack && (putRight || prefs.getString("heard:" + s.videoId, null) != before)) {
+                heardAdopted++
+                Downloads.heardAdopted(s.videoId)
+                if (putRight && old != null) {
+                    adoptedWrong++
+                    Downloads.refuse(s.videoId, old)
+                }
+            }
         }
         if (n > 0) TrackLog.d(TAG, "library quality: $n downloads that were another recording put right")
+        if (heardAdopted > 0) TrackLog.d(TAG, "taken back by name: $heardAdopted heard tonight, $adoptedWrong were another song (their files left where they are, no longer used); ${adopted.size - heardAdopted} still to hear")
     }
 
     private val correcting = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -126,10 +145,10 @@ object LibraryQuality {
      * like the library's file, and the library's file does sound like the song on YouTube Music.
      * Once per version of the library's file.
      */
-    private suspend fun correct(ctx: Context, s: Song): Boolean {
+    private suspend fun correct(ctx: Context, s: Song, takenBack: Boolean = false): Boolean {
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val (current, _) = Downloads.savedEntry(s.videoId) ?: return false
-        val id = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s) ?: return downloadAgain(ctx, s, current)
+        val id = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s) ?: return downloadAgain(ctx, s, current, takenBack)
         val url = WebDavConfig.fileUrlOf(id) ?: return false
         if (losslessName(id)) return false // No FLAC onto the phone.
         val user = AppSettings.webdavUsername.value
@@ -168,7 +187,7 @@ object LibraryQuality {
             // Never under the music.
             while (com.music.bitchord.download.DownloadUpgrader.playing == s.videoId) delay(5_000)
             if (Downloads.savedEntry(s.videoId)?.first != current) return false
-            if (!Downloads.replaceWith(ctx, s.videoId, whole, format)) return false
+            if (!Downloads.replaceWith(ctx, s.videoId, whole, format, keepOld = takenBack)) return false
             com.music.bitchord.download.DownloadUpgrader.refreshQueued?.let { refresh ->
                 kotlinx.coroutines.withContext(Dispatchers.Main) { runCatching { refresh(s.videoId) } }
             }
@@ -184,14 +203,14 @@ object LibraryQuality {
      * song, and is no longer linked): when it doesn't sound like the song on YouTube Music, the
      * song is downloaded again, and the old file goes once the new one is saved. Heard once a song.
      */
-    private suspend fun downloadAgain(ctx: Context, s: Song, current: String): Boolean {
+    private suspend fun downloadAgain(ctx: Context, s: Song, current: String, takenBack: Boolean = false): Boolean {
         if (!com.music.bitchord.data.LocalLikes.isYouTubeId(s.videoId) || com.music.bitchord.data.YouTubeLimit.active()) return false
         val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val done = "heard:" + s.videoId
         // BitChord Audio: heard once a song, not once a file — the file downloaded again is what the
         // sources give for the song, and hearing that one too only downloaded it again (4 songs,
         // twice a night, on 24 Dec).
-        if (prefs.getString(done, null) != null) return false
+        if (prefs.getString(done, null).let { it != null && (!takenBack || it == current) }) return false
         val youTube = java.io.File(ctx.cacheDir, "library-correct-${s.videoId}.audio")
         val apart = try {
             if (!AudioCheck.fetchYouTube(s.videoId, youTube)) return false
@@ -202,8 +221,11 @@ object LibraryQuality {
         prefs.edit().putString(done, current).apply()
         if (apart <= AudioCheck.OTHER_ABOVE) return false
         TrackLog.d(TAG, "download check: '${s.title}' is another recording (bit error ${"%.2f".format(apart)}) and the library has none: downloaded again")
-        return com.music.bitchord.download.DownloadUpgrader.again(ctx, s)
+        return com.music.bitchord.download.DownloadUpgrader.again(ctx, s, keepOld = takenBack)
     }
+
+    /** BitChord Audio: downloads taken back by name heard in one night, at most. */
+    private const val ADOPTED_A_NIGHT = 40
 
     private fun losslessName(id: String): Boolean =
         java.net.URLDecoder.decode(id.substringBefore('?').replace("+", "%2B"), "UTF-8").substringAfterLast('.').lowercase() in setOf("flac", "wav", "aiff", "aif", "alac")
