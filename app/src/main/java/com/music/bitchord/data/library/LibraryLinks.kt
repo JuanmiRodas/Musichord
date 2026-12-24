@@ -419,6 +419,8 @@ object LibraryLinks {
         return buildString { n.lowercase().forEach { if (it.isLetterOrDigit()) append(it) } }
     }
 
+    private fun nameWords(s: String): Set<String> = s.split(' ', '.').map(::letters).filter { it.isNotEmpty() }.toSet()
+
     /**
      * BitChord Audio: whether [path] names [artist] (or one of its names: the part before a
      * bracket, the part inside it, any one of several credited). Library paths always carry
@@ -432,7 +434,10 @@ object LibraryLinks {
         names += artist.substringBefore('(').substringBefore('（')
         Regex("""[(（]([^)）]+)[)）]""").findAll(artist).forEach { names += it.groupValues[1] }
         artist.split(',', '&', '、', '/', '×').forEach { names += it.substringBefore('(').substringBefore('（') }
-        return names.map(::letters).filter { it.length >= 2 }.any { it in p }
+        if (names.map(::letters).filter { it.length >= 2 }.any { it in p }) return true
+        // Surname first or last: "Suga Shikao" is in the folder "Shikao Suga".
+        val credits = path.split('/', '(', ')', '（', '）').flatMap { it.split(" - ") }.map(::nameWords)
+        return names.map(::nameWords).any { it.size == 2 && it in credits }
     }
 
     /** Whether [songArtist] names a different artist than [recArtist] (a cover). */

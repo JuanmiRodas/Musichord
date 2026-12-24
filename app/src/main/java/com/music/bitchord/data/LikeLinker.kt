@@ -45,6 +45,7 @@ object LikeLinker {
             if (local.isEmpty()) return
             TrackLog.d(TAG, "likes: looking for ${local.size} songs liked only here on YouTube Music")
             var linked = 0
+            var refused = 0
             for (song in local) {
                 if (AppSettings.meteredConnection.value != false) break
                 val yt = runCatching { LocalLikes.findOnYouTube(song, thorough = true) }.getOrNull()
@@ -56,8 +57,11 @@ object LikeLinker {
                     com.music.bitchord.data.library.LikeBook.move(song.videoId, yt)
                     LocalLikes.setLocal(song, false, share = false)
                     linked++
+                    refused = 0
                 } else {
-                    break // not signed in, or YouTube refusing: next time
+                    // One song may be refused by itself (its label blocks it here): the rest go on.
+                    TrackLog.d(TAG, "likes: YouTube Music didn't take the like of '${song.title}' (${yt.videoId})")
+                    if (++refused >= 3) break // not signed in, or YouTube refusing them all: next time
                 }
                 delay(1_500)
             }
