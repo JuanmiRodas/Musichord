@@ -39,6 +39,32 @@ object LocalLikes {
     private fun unlikedHere(id: String): Boolean =
         prefs?.contains(GONE + id) == true || LikedMusicCache.wasUnliked(id)
 
+    /**
+     * BitChord Audio: whether the like of a file that moved, made at [since], must not land on [id]:
+     * un-liked at that time or later, or for good. An older un-like doesn't count: handing a file's
+     * like to its YouTube song leaves the file as un-liked, and a like given back to it since was
+     * then sent to any other copy.
+     */
+    private fun refuses(id: String, since: Long): Boolean = unlikedHere(id) && !likedAfter(
+        since,
+        prefs?.takeIf { it.contains(GONE + id) }?.getLong(GONE + id, 0L),
+        LikedMusicCache.unlikedAt(id).takeIf { LikedMusicCache.wasUnliked(id) },
+    )
+
+    /** Whether a like made at [since] is later than every one of [unlikes] (null: none; 0: of no known time). */
+    internal fun likedAfter(since: Long, vararg unlikes: Long?): Boolean =
+        since > 0L && unlikes.all { it == null || (it > 0L && it < since) }
+
+    /**
+     * The address of [id] to compare files by: decoded, its accents and kana marks written one way.
+     * The Mac's data write them composed and pCloud lists many files with them apart: the same file
+     * looked gone, and its like jumped to another copy.
+     */
+    internal fun address(id: String): String = java.text.Normalizer.normalize(
+        runCatching { java.net.URLDecoder.decode(id.replace("+", "%2B"), "UTF-8") }.getOrDefault(id),
+        java.text.Normalizer.Form.NFC,
+    )
+
     /** BitChord Audio: when the like of [id] here was made (0 when not known). */
     fun likedTime(id: String): Long = times[id] ?: 0L
     private val times = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -545,24 +571,23 @@ object LocalLikes {
             TrackLog.d("BitChord", "likes: library listing incomplete; no likes moved")
             return
         }
-        fun dec(u: String) = runCatching { java.net.URLDecoder.decode(u.replace("+", "%2B"), "UTF-8") }.getOrDefault(u)
-        val here = library.mapTo(HashSet()) { dec(it.videoId) }
-        val stale = _liked.value.values.filter { it.videoId.startsWith("webdav:") && dec(it.videoId) !in here }
+        val here = library.mapTo(HashSet()) { address(it.videoId) }
+        val stale = _liked.value.values.filter { it.videoId.startsWith("webdav:") && address(it.videoId) !in here }
         if (stale.isEmpty()) return
         val byArtist = library.groupBy { OwnFileMatcher.key(it.artist.split(',', '&', '·').first().trim()) }
-        val taken = _liked.value.keys.mapTo(HashSet()) { dec(it) }
+        val taken = _liked.value.keys.mapTo(HashSet()) { address(it) }
         var moved = 0
         for (old in stale) {
             val artistKey = OwnFileMatcher.key(old.artist.split(',', '&', '·').first().trim())
             val pool = (byArtist[artistKey].orEmpty()).ifEmpty { library }
-            val folder = dec(old.videoId).substringBeforeLast('/')
-            val match = pool.filter { dec(it.videoId) !in taken && !unlikedHere(it.videoId) && sameSong(old, it) }
-                .minByOrNull { if (dec(it.videoId).substringBeforeLast('/') == folder) 0 else 1 }
+            val folder = address(old.videoId).substringBeforeLast('/')
+            val match = pool.filter { address(it.videoId) !in taken && !refuses(it.videoId, likedTime(old.videoId)) && sameSong(old, it) }
+                .minByOrNull { if (address(it.videoId).substringBeforeLast('/') == folder) 0 else 1 }
                 ?: continue
             val kept = carry(old, match)
-            taken += dec(kept.videoId)
+            taken += address(kept.videoId)
             moved++
-            TrackLog.d("BitChord", "likes: '${old.title}' moved in pCloud — the like follows it to ${dec(kept.videoId).substringAfterLast('/')}")
+            TrackLog.d("BitChord", "likes: '${old.title}' moved in pCloud — the like follows it to ${address(kept.videoId).substringAfterLast('/')}")
         }
         if (moved > 0) {
             TrackLog.d("BitChord", "likes: $moved like(s) of moved files relinked, ${stale.size - moved} not found in the library")
@@ -580,10 +605,9 @@ object LocalLikes {
      * the files it lists ([relink]); a series' files renamed by the Mac were left behind otherwise.
      */
     suspend fun relinkGone(songs: List<Song>, exists: suspend (String) -> Boolean) {
-        fun dec(u: String) = runCatching { java.net.URLDecoder.decode(u.replace("+", "%2B"), "UTF-8") }.getOrDefault(u)
         val files = songs.filter { it.videoId.startsWith("webdav:") }
         if (files.isEmpty()) return
-        val here = files.mapTo(HashSet()) { dec(it.videoId) }
+        val here = files.mapTo(HashSet()) { address(it.videoId) }
         // The series' top folders in the library ("…/<library>/Pokémon/").
         val mark = "/" + com.music.bitchord.data.library.LibraryRoot.name + "/"
         val roots = here.mapNotNull { p ->
@@ -591,22 +615,22 @@ object LocalLikes {
             if (i < 0) null else p.substring(0, p.indexOf('/', i + mark.length).takeIf { it > 0 } ?: return@mapNotNull null) + "/"
         }.toSet()
         val candidates = _liked.value.values.filter { s ->
-            val d = dec(s.videoId)
+            val d = address(s.videoId)
             s.videoId.startsWith("webdav:") && d !in here && s.videoId !in stillThere && roots.any { d.startsWith(it) }
         }
         if (candidates.isEmpty()) return
-        val taken = _liked.value.keys.mapTo(HashSet()) { dec(it) }
+        val taken = _liked.value.keys.mapTo(HashSet()) { address(it) }
         var moved = 0
         for (old in candidates) {
             val url = WebDavConfig.fileUrlOf(old.videoId) ?: continue
             if (exists(url)) { stillThere += old.videoId; continue }
-            val folder = dec(old.videoId).substringBeforeLast('/')
-            val match = files.filter { dec(it.videoId) !in taken && !unlikedHere(it.videoId) && sameSong(old, it) }
-                .minByOrNull { if (dec(it.videoId).substringBeforeLast('/') == folder) 0 else 1 } ?: continue
+            val folder = address(old.videoId).substringBeforeLast('/')
+            val match = files.filter { address(it.videoId) !in taken && !refuses(it.videoId, likedTime(old.videoId)) && sameSong(old, it) }
+                .minByOrNull { if (address(it.videoId).substringBeforeLast('/') == folder) 0 else 1 } ?: continue
             val kept = carry(old, match)
-            taken += dec(kept.videoId)
+            taken += address(kept.videoId)
             moved++
-            TrackLog.d("BitChord", "likes: '${old.title}' renamed in pCloud — the like follows it to ${dec(kept.videoId).substringAfterLast('/')}")
+            TrackLog.d("BitChord", "likes: '${old.title}' renamed in pCloud — the like follows it to ${address(kept.videoId).substringAfterLast('/')}")
         }
         if (moved > 0) CloudBackup.soon(PREFS)
         TrackLog.d("BitChord", "likes: ${candidates.size} liked file(s) of a series page not where its catalog has them; $moved moved onto their renamed file")
@@ -757,25 +781,38 @@ object LocalLikes {
 
     private val CREDIT_PARTS = Regex("[,&·:;()（）]")
 
+    /** Whether [there] is another recording of [mine] by its name or its length ("Theme 2018" for "Theme"). */
+    internal fun otherVersion(mine: Song, there: Song): Boolean {
+        val a = seconds(mine)
+        val b = seconds(there)
+        return com.music.bitchord.data.sources.RecordingIdentity.otherNumber(mine.title, there.title) ||
+            OwnFileMatcher.kindsOf(mine.title, mine.albumName) != OwnFileMatcher.kindsOf(there.title, there.albumName) ||
+            (a != null && b != null && kotlin.math.abs(a - b) > 4)
+    }
+
     @Volatile private var othersTold = false
 
     /**
      * Likes of your files that went to a YouTube song under another artist (before [findOnYouTube]
-     * asked for the same one), told in the log once a run. Nothing is changed.
+     * asked for the same one), or to another version of the song, told in the log once a run.
+     * Nothing is changed.
      */
     fun tellLikesOfOthers() {
         if (othersTold) return
         othersTold = true
         val p = prefs ?: return
         val liked = LikedMusicCache.likedIds.value
-        val others = _links.value.filter { (file, yt) -> !isYouTubeId(file) && yt in liked && p.contains(GONE + file) }.mapNotNull { (file, yt) ->
+        val held = _links.value.filter { (file, yt) -> !isYouTubeId(file) && yt in liked && p.contains(GONE + file) }.mapNotNull { (file, yt) ->
             val mine = known(file) ?: return@mapNotNull null
             val there = LikedMusicCache.songOf(yt) ?: return@mapNotNull null
-            if (credits(mine.artist, there.artist)) null
-            else "'${mine.title}' · ${mine.artist} → '${there.title}' · ${there.artist} ($yt)"
-        }.distinct().sorted()
+            Triple(credits(mine.artist, there.artist), otherVersion(mine, there), "'${mine.title}' · ${mine.artist} ${mine.durationText ?: "?"} → '${there.title}' · ${there.artist} ${there.durationText ?: "?"} ($yt)")
+        }.distinct()
+        val others = held.filter { !it.first }.map { it.third }.sorted()
+        val versions = held.filter { it.first && it.second }.map { it.third }.sorted()
         TrackLog.d("BitChord", "likes of your files held by a YouTube song under another artist: ${others.size}")
         others.chunked(5).forEach { TrackLog.d("BitChord", "likes under another artist: " + it.joinToString(" | ")) }
+        TrackLog.d("BitChord", "likes of your files held by another version of the song on YouTube: ${versions.size}")
+        versions.chunked(5).forEach { TrackLog.d("BitChord", "likes under another version: " + it.joinToString(" | ")) }
     }
 
     /**
