@@ -196,6 +196,8 @@ object FreeSpace {
      * on purpose: karaoke, a format never copied — the archive keeps it all anyway).
      */
     fun scan(sources: List<Source>, tracks: List<Track>, root: String): List<Folder> {
+        // Without the names of the collections nothing can be told covered.
+        if (!Collections.ready(root)) return emptyList()
         val plan = Builder.plan(sources, tracks.filter { !it.path.startsWith("$root/") }, root)
         val placed = plan.copy.associateBy { it.key }
         fun covered(t: Track): Boolean {

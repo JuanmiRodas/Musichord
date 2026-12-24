@@ -115,6 +115,18 @@ Las portadas de lanzamientos y canciones siguen [`COVERS_SPEC.md`](COVERS_SPEC.m
 }
 ```
 
+`themes` (opcional, texto) fija cómo se listan los openings y endings de esta serie. Sin él, o con un valor
+desconocido, lo decide la app según cuántos openings tiene cada temporada. Las páginas con `sagas` no lo usan.
+
+| Valor | Pestañas | Títulos de temporada |
+|---|---|---|
+| `together` | una sola | no |
+| `together-by-season` | una sola | sí |
+| `apart-by-season` | una para openings y otra para endings | sí |
+| `apart` | una para openings y otra para endings | no (Detective Conan, a petición de Juanmi) |
+
+Es una decisión a mano: quien regenere `page.json` la conserva (§8).
+
 ### 3.1 Sagas (páginas con muchos juegos y series)
 
 Una página que reúne varias series y juegos (Tales of) agrupa sus `shows` en `sagas`. La app pone entonces
@@ -302,6 +314,28 @@ Tales of ⇄ sus OVAs, .hack ⇄ .hack//SIGN).
   juegos y canciones.
 - `videos/<x>.json`: `videoId` de YouTube → `{ series, rec, section }`. Así, al abrir cualquier canción de
   YouTube Music, la app sabe al momento si está en la biblioteca o en una serie.
+
+### 7.1 `music-rules.json`: lo que la app necesita saber de series y artistas concretos
+
+La app no lleva nombres de series ni de artistas en el código. Lee este archivo, en la raíz de `catalog/`, como
+mucho cada media hora y solo si cambió; sin conexión, o si falta, usa la copia que guardó (`MusicRules.kt`).
+
+```jsonc
+{
+  "schemaVersion": 1,
+  "sources": [                             // webs que se consultan para el ADN de una canción
+    { "name": "Bulbapedia",
+      "api": "https://…/w/api.php", "page": "https://…/wiki/",   // si es una MediaWiki
+      "words": ["pokemon", "ポケモン"] },   // se consulta si salen en el título, artista, álbum o ruta
+    { "name": "canta-per-me.net",          // esta y pocketmonsters.net tienen lector propio: sin api ni page
+      "words": ["kajiura", "梶浦"],
+      "credits": true }                    // también si salen en los créditos
+  ],
+  "scoreArtists": ["Yuki Kajiura"]         // si firman solos, es banda sonora: el Smart shuffle no la mete
+}
+```
+
+Quien regenere el catálogo conserva este archivo.
 
 ## 8. Correcciones manuales (`overrides.json`)
 

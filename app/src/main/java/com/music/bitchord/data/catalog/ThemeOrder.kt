@@ -15,28 +15,33 @@ object ThemeOrder {
     private const val SHORT_SEASON = 6
     /** An ending this many episodes before the first opening is still listed after it (OP1 from episode 2). */
     private const val FIRST_OPENING_SLACK = 3
-    /** Kept as they were at Juanmi's request: a tab each, without season names between. */
-    private val AS_IT_WAS = setOf("detective-conan")
 
-    enum class Layout(val together: Boolean, val separated: Boolean) {
+    /** [id]: how a page's `page.json` asks for it (`"themes"`), when the rule here isn't to decide. */
+    enum class Layout(val id: String, val together: Boolean, val separated: Boolean) {
         /** Together, in one run. */
-        ONE_RUN(true, false),
+        ONE_RUN("together", true, false),
         /** Together, under each season's name. */
-        BY_SEASON(true, true),
+        BY_SEASON("together-by-season", true, true),
         /** A tab each, under each season's name. */
-        APART(false, true),
+        APART("apart-by-season", false, true),
         /** A tab each, in one run. */
-        APART_ONE_RUN(false, false),
+        APART_ONE_RUN("apart", false, false),
+        ;
+
+        companion object {
+            /** The one [id] names; null when it names none. */
+            fun of(id: String?): Layout? = entries.firstOrNull { it.id == id }
+        }
     }
 
     /**
-     * How the series [id] lists them, with [openings] in all; [perSeason] (how many each season
+     * How a series lists them: as its page asks ([asked]), else by its [openings] in all; [perSeason] (how many each season
      * has) is only asked for when the total doesn't settle it. Mostly short seasons go together,
      * mostly long ones apart — by where most of the openings are, so one season over the limit
      * doesn't change the rest.
      */
-    suspend fun layout(id: String, openings: Int, seasons: Int, perSeason: suspend () -> Collection<Int>): Layout {
-        if (id in AS_IT_WAS) return Layout.APART_ONE_RUN
+    suspend fun layout(asked: Layout?, openings: Int, seasons: Int, perSeason: suspend () -> Collection<Int>): Layout {
+        if (asked != null) return asked
         if (openings < SMALL_SERIES) return Layout.ONE_RUN
         if (seasons < 2) return Layout.APART
         val counts = perSeason()

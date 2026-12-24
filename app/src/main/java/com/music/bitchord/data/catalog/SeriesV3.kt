@@ -275,7 +275,7 @@ object SeriesV3 {
             r.optJSONArray("games").strings().forEach { related += "games" to it }
             r.optJSONArray("anime").strings().forEach { related += "anime" to it }
         }
-        return Page(kind, id, title, other, years, art, heroVideos, shows, withThemes(id, shows.size, sections, sagas.isNotEmpty()), related, sagas, names?.optString("canonical")?.takeIf { it.isNotBlank() } ?: title)
+        return Page(kind, id, title, other, years, art, heroVideos, shows, withThemes(ThemeOrder.Layout.of(o.optString("themes")), shows.size, sections, sagas.isNotEmpty()), related, sagas, names?.optString("canonical")?.takeIf { it.isNotBlank() } ?: title)
     }
 
     /** "Pokémon (ポケットモンスター)" → "Pokémon": the Latin name, the native one goes under it. */
@@ -294,12 +294,12 @@ object SeriesV3 {
      * files could be read (the tab is then hidden); a part that can't be read is left out.
      */
     /** [sections] with the openings and endings as this series lists them: in one tab, or one each. */
-    private suspend fun withThemes(id: String, seasons: Int, sections: List<Section>, sagas: Boolean): List<Section> {
+    private suspend fun withThemes(asked: ThemeOrder.Layout?, seasons: Int, sections: List<Section>, sagas: Boolean): List<Section> {
         // In sagas, the page's own order: its openings and endings come in one tab already.
         if (sagas) return sections.map { if (it.id == "openings" || it.id == "endings") Section(it.id, it.title, it.count, it.files, separated = true) else it }
         val ops = sections.firstOrNull { it.id == "openings" }
         val eds = sections.firstOrNull { it.id == "endings" }
-        val layout = ThemeOrder.layout(id, ops?.count ?: 0, seasons) { ops?.let { perSeason(it) }.orEmpty() }
+        val layout = ThemeOrder.layout(asked, ops?.count ?: 0, seasons) { ops?.let { perSeason(it) }.orEmpty() }
         if (layout.together && ops != null && eds != null) {
             val name = when (Locale.getDefault().language) {
                 "es" -> "${ops.title} y ${eds.title.lowercase()}"

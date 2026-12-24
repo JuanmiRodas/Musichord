@@ -118,7 +118,7 @@ object Builder {
         }
         if (isDirty) {
             t = DIRTY_MV.replace(t, " ")
-            t = Regex("(?iu)[(（][^)）]*(?:tvアニメ|アニメ|主題歌|op\\d*|ed\\d*|bleach|inuyasha|black lagoon|official|music video)[^)）]*[)）]").replace(t, " ")
+            t = Regex("(?iu)[(（][^)）]*(?:tvアニメ|アニメ|主題歌|op\\d*|ed\\d*|${collections.videoNoise}official|music video)[^)）]*[)）]").replace(t, " ")
             t = t.replace(Regex("\\s{2,}"), " ").trim(' ', '-', '–', '.', '!', '/', '／')
             // Strip trailing repeated artist name after MUSIC VIDEO ("good night Every Little Thing" -> "good night").
             if (a.isNotBlank() && t.endsWith(firstArtist(a), ignoreCase = true) && t.length > firstArtist(a).length + 2) {
@@ -159,57 +159,16 @@ object Builder {
 
     // ── Collections' names ──
 
-    /** Well-known series under their other names (more in `<library>/.bitchord-library/collections.json`). */
-    private val BUILT_IN = mapOf(
-        "Pokémon" to listOf("pokemon", "pocket monsters", "pocket monster", "pokemon anime", "ポケモン", "ポケットモンスター", "pikachu", "ピカチュウ", "gekijouban pocket monsters"),
-        "Sailor Moon" to listOf("sailor moon", "bishoujo senshi sailor moon", "bishojo senshi sailor moon", "bishōjo senshi sailor moon", "pretty guardian sailor moon", "美少女戦士セーラームーン", "セーラームーン"),
-        "Detective Conan" to listOf("detective conan", "meitantei conan", "名探偵コナン", "case closed"),
-        "Cardcaptor Sakura" to listOf("cardcaptor sakura", "card captor sakura", "ccsakura", "cc sakura", "カードキャプターさくら"),
-        "Dragon Ball" to listOf("dragon ball", "dragonball", "ドラゴンボール"),
-        "Naruto" to listOf("naruto", "ナルト"),
-        "Evangelion" to listOf("neon genesis evangelion", "evangelion", "エヴァンゲリオン"),
-        "Ojamajo Doremi" to listOf("ojamajo doremi", "doremi", "magical doremi", "おジャ魔女どれみ"),
-        "Crayon Shin-chan" to listOf("crayon shin chan", "crayonshinchan", "クレヨンしんちゃん"),
-        "Tsubasa Chronicle" to listOf("tsubasa chronicle", "tsubasa chronicles", "tsubasa", "tsubasa reservoir chronicle", "tsubasa cronicas de sakura", "tsubasa croniques perdudes", "tsubasa les croniques perdudes", "tsubasa tokyo revelations", "ツバサ・クロニクル", "ツバサ"),
-        "Digimon" to listOf("digimon", "デジモン", "digimon adventure"),
-        "One Piece" to listOf("one piece", "ワンピース"),
-        "Bleach" to listOf("bleach", "ブリーチ"),
-        "Operación Triunfo" to listOf("operacion triunfo", "operación triunfo"),
-        "Slayers" to listOf("slayers", "スレイヤーズ"),
-        "Kimetsu no Yaiba" to listOf("kimetsu no yaiba", "鬼滅の刃", "demon slayer"),
-        "My-HiME" to listOf("my hime", "mai hime", "舞 hime", "舞hime", "my otome", "mai otome", "舞 乙hime"),
-        "Madoka Magica" to listOf("madoka magica", "mahou shoujo madoka magica", "mahou shoujo madoka magika", "puella magi madoka magica", "魔法少女まどか マギカ", "魔法少女まどかマギカ"),
-        "Sword Art Online" to listOf("sword art online", "ソードアート オンライン", "ソードアートオンライン"),
-        "Outlaw Star" to listOf("outlaw star", "seihou bukyou outlaw star", "星方武侠アウトロースター"),
-        "Beck" to listOf("beck", "beck mongolian chop squad", "mongolian chop squad", "animation beck"),
-        "Inuyasha" to listOf("inuyasha", "inu yasha", "犬夜叉", "yashahime"),
-        "Tales of" to listOf("tales of", "tales of symphonia", "tales of rebirth", "tales of the abyss", "tales of xillia", "tales of vesperia", "tales of phantasia", "tales of destiny", "tales of eternia", "tales of graces", "tales of zestiria"),
-        "Fate" to listOf("fate stay night", "fate zero", "heaven's feel", "unlimited blade works"),
-        "Noir" to listOf("noir", "ノワール"),
-        "Kara no Kyoukai" to listOf("kara no kyoukai", "garden of sinners", "空の境界"),
-        "Pandora Hearts" to listOf("pandora hearts", "pandorahearts"),
-        "Rurouni Kenshin" to listOf("rurouni kenshin", "samurai x", "るろうに剣心"),
-        "Ranma 1/2" to listOf("ranma 1/2", "らんま1/2"),
-        "xxxHOLiC" to listOf("xxxholic", "xxx holic"),
-        // The .hack saga (anime and games): its soundtracks by every composer together.
-        "Hack" to listOf("hack sign", "hack gu", "hack g u", "hack roots", "hack dusk", "hack liminality", "hack quantum", "hack the world", "hack infection",
-            "hack mutation", "hack outbreak", "hack quarantine", "hack zero", "hack link", "hack cell", "hack extra", "hack expansion", "hack legend of the twilight",
-            "hack conglomerate", "hack gu trilogy", "tasogare no udewa densetsu", "黄昏の腕輪伝説"),
-    )
-    /** Names too common to look for inside other names ("Toki no Tsubasa" is ZARD's, not Tsubasa Chronicle; "noir" is Aimer's album). */
-    private val EXACT_ONLY = setOf("tsubasa", "ツバサ", "doremi", "beck", "noir", "fate", "nana", "kon", "ranma", "bleach", "kenshin")
-
     /** plain(alias) → collection. */
     @Volatile private var aliases: Map<String, String> = emptyMap()
 
-    /** `collections.json`: {"aliases": {"美少女戦士セーラームーン": "Sailor Moon"}} — one collection under several names. */
+    /** What is known of particular series and artists (`collections.json`), read again for each plan. */
+    @Volatile private var collections = Collections.NONE
+
     private fun loadAliases(root: String) {
-        val user = runCatching {
-            val o = JSONObject(File(root, ".bitchord-library/collections.json").readText()).getJSONObject("aliases")
-            o.keys().asSequence().associate { Words.plain(it) to o.getString(it) }
-        }.getOrDefault(emptyMap())
-        val cat = AnimeCatalog.allAliases()
-        aliases = cat + BUILT_IN.flatMap { (name, list) -> (list + name).map { Words.plain(it) to name } }.toMap() + user
+        collections = Collections.load(root)
+        aliases = AnimeCatalog.allAliases() + collections.series.flatMap { (name, list) -> (list + name).map { Words.plain(it) to name } }.toMap() +
+            collections.aliases.mapKeys { Words.plain(it.key) }
     }
 
     private val GENERIC = Regex("(?i)\\b(singles?|o\\.?s\\.?t\\.?|soundtracks?|bso|music collection|collection|best|songs?|music|op|ed|openings?|endings?|cds?|disc|vol\\.?\\s*\\d+|anime|movies?|tv|original|themes?|character|series|album|mp3|flac)\\b")
@@ -305,7 +264,7 @@ object Builder {
             val all = members.flatMap { m -> variants[m].orEmpty().entries }
             val totalW = all.sumOf { it.value }.coerceAtLeast(1.0)
             val lat = forcedLatin[g] ?: all.filter { latin(it.key) }.maxByOrNull { it.value }?.key
-            if (lat != null && (Words.plain(lat) in LATIN_ONLY || Words.plain(lat) in aliases.keys || isWesternArtist(lat))) return@mapNotNull null
+            if (lat != null && (Words.plain(lat) in collections.latinOnly || Words.plain(lat) in aliases.keys || isWesternArtist(lat))) return@mapNotNull null
             val eastEntry = all.filter { CJK.containsMatchIn(it.key) && it.key.count { c -> c in 'A'..'Z' || c in 'a'..'z' } < 3 }.maxByOrNull { it.value }
             val east = eastEntry?.takeIf { e -> (e.value >= 2.0 && e.value >= totalW * 0.15) || (e.value >= 1.0 && totalW <= 10.0) || Romaji.of(e.key)?.let { pkey(it) == pkey(lat.orEmpty()) } == true }?.key
             if (east == null) null else (lat to east)
@@ -324,7 +283,7 @@ object Builder {
                 val spelling = latins.groupBy { Words.plain(it.key) }.maxByOrNull { (_, l) -> l.sumOf { it.value } }?.value.orEmpty()
                 val withCaps = spelling.filter { v -> v.key.any { it.isUpperCase() } }.ifEmpty { spelling }
                 val lat = forcedLatin[g] ?: withCaps.maxByOrNull { score(it.key, it.value) }?.key
-                val blockCjk = lat != null && (Words.plain(lat) in LATIN_ONLY || Words.plain(lat) in aliases.keys || isWesternArtist(lat))
+                val blockCjk = lat != null && (Words.plain(lat) in collections.latinOnly || Words.plain(lat) in aliases.keys || isWesternArtist(lat))
                 // A Japanese name is in Japanese (not "L'Arc乣en乣Ciel"); guard against a stray guest/collab name sticking to a large group (e.g. JAM Project, VAGRANCY).
                 val eastEntry = if (blockCjk) null else all.filter { CJK.containsMatchIn(it.key) && it.key.count { c -> c in 'A'..'Z' || c in 'a'..'z' } < 3 }.maxByOrNull { it.value }
                 val east = eastEntry?.takeIf { e ->
@@ -493,42 +452,6 @@ object Builder {
         }
     }
 
-    /** Names kept in Latin letters only, without their Japanese spelling after them. */
-    private val LATIN_ONLY = setOf("larcenciel", "move")
-
-    /** One artist under several names (the first is the one shown). */
-    private val SAME_PEOPLE = listOf(
-        listOf("La Quinta Estación", "La 5a Estación", "La Quinta Estacion", "La Quinta Estacion A Dueto"),
-        listOf("Glee Cast", "Glee"),
-        listOf("Soraya", "Soraya Arnelas"),
-        listOf("Donny Montell", "Donatas Montvydas"),
-        listOf("m.o.v.e", "Move"),
-        listOf("Linkin Park", "Linkin park", "Linkin' Park Hybrid Theory"),
-        listOf("L'Arc~en~Ciel", "彩虹L'Arc～en～Ciel", "ラルク アン シエル"),
-        listOf("Elisa Petrikowski", "Elisa Petrikowski c"),
-        listOf("Bhangra Knights", "Bhangra Knights vs. Husan"),
-        listOf("Miho Morikawa", "森川美穂", "Morikawamiho", "Morikawa Miho"),
-        listOf("Miho Fukuhara", "福原美穂"),
-        listOf("Hitomi Kuroishi", "黒石ひとみ"),
-    )
-    /** Different people whose names get confused. */
-    private val OTHER_PEOPLE = listOf("Miho Morikawa" to "福原美穂", "森川美穂" to "福原美穂", "Hitomi" to "Hitomi Kuroishi", "hitomi" to "黒石ひとみ")
-
-    /** Series filed as if they were singers ("Death note", "Shaaman king", "WOLF'S RAIN ED"): their name as a series. */
-    private val ALBUM_OWNER = mapOf("angelfeathervoice" to "Hitomi Kuroishi")
-    private val SERIES_AS_ARTIST = listOf(
-        "Death Note" to "death ?note", "Yu-Gi-Oh!" to "yu.?gi.?oh", "Tsubasa Chronicle" to "tsubasa chronicle", "Fushigi Yuugi" to "fushigi yu+gi",
-        "Tengen Toppa Gurren Lagann" to "(tengen toppa )?gurren lagann", "Wolf's Rain" to "wolf.?s rain( ed| op)?", "Shaman King" to "sha+man king",
-        "Saber Marionette J" to "saber marionettes? j", "Kareshi Kanojo no Jijou" to "kareshi kanojo no jijou", "Ghost in the Shell" to "gits( innocence)?|ghost in the shell.*",
-        "Solatorobo" to "solatorobo", "YAT Anshin! Uchuu Ryokou" to "yat anshin.*", "Chrono Crusade" to "chr?ono crusade", "Death Note" to "death note",
-        "Serial Experiments Lain" to "serial experiment(al|s) lain",
-    ).map { (n, r) -> n to Regex("(?i)^($r)$") }
-    private fun seriesOfArtist(a: String) = SERIES_AS_ARTIST.firstOrNull { it.second.matches(a.trim()) }?.first
-
-    /** NANA's singers as the series' characters: their NANA songs go to the series, the rest to the singer. */
-    private val NANA_CREDIT = Regex("(?i)inspi'?\\s*(nana|reira)|black stones|trapnest|nana starring")
-    private val NANA_SINGER = Regex("(?i)anna tsuchiya|土屋アンナ|olivia|mika nakashima|中島美嘉")
-    private val NANA_SONGS = Regex("(?i)glamorous sky|hitoiro|一色|a little pain|wish|rose|lucky star|zutto|starless night|kuroi namida|黒い涙|winter sleep|stand by me|recorded butterfly|ストロベリー")
     /** Songs of a series' characters. */
     private val CHARACTER = Regex("(?iu)character songs?|キャラクター ?ソング|キャラソン|image songs?|イメージソング|\\bchara(cter)? ?(cd|song)|\\bcv[.:：]|\\(cv\\b")
 
@@ -548,7 +471,7 @@ object Builder {
     /** Always excluded (karaoke / off-vocal / TV-size instrumental). Studio album instrumentals are kept (user decision). */
     private val KARAOKE = Regex("(?i)karaoke|カラオケ|off[ -]?vocal|without[ -]?vocal|less[ -]?vocal|backing track|オリジナル・カラオケ|tv[ -]?size.*inst")
     private val INST_TITLE = Regex("(?i)\\binstrumental\\b|inst\\.\\)|\\(inst\\)|\\[inst\\]")
-    private val GAME_HINT = Regex("(?i)\\b(guitar hero|street fighter|solatorobo|harvest moon|harvest|video ?game|vgm|playstation|nintendo|capcom|square ?enix|cyberconnect2|arcade)\\b|/videojuegos?/|/games?/")
+    private val GAME_HINT = Regex("(?i)\\b(video ?game|vgm|playstation|nintendo|capcom|square ?enix|cyberconnect2|arcade)\\b|/videojuegos?/|/games?/")
     private val NON_ANIME_SERIES = Regex("(?i)^\\s*(trance|anna|club|dance|eurobeat|house|techno)\\s*$")
 
     /**
@@ -776,7 +699,7 @@ object Builder {
             }
             x = x.copy(artist = unseries(x.artist), albumArtist = unseries(x.albumArtist))
             // An album known to be someone else's than its short tag says ("Hitomi" on Hitomi Kuroishi's "Angel Feather Voice").
-            ALBUM_OWNER.entries.firstOrNull { (k, _) -> Words.plain(x.album).contains(k) }?.let { (_, who) ->
+            collections.albumOwners.entries.firstOrNull { (k, _) -> Words.plain(x.album).contains(k) }?.let { (_, who) ->
                 if (Words.plain(who).startsWith(Words.plain(firstArtist(x.artist.ifBlank { x.albumArtist })))) x = x.copy(artist = who, albumArtist = who)
             }
             // Clean dirty YouTube MV / PV / crossfade wrappers ("「Grip!」MUSIC VIDEO Every Little Thing", "Aqua Timez『Velonica』Music Video", "MELL／Red fraction").
@@ -809,7 +732,7 @@ object Builder {
             if (romT != x.title) x = x.copy(title = romT)
             // Guard bogus mismatched album_artist on verified anime themes (e.g. Milton Nascimento on Hitomi Shimatani's ANGELUS (OP.6)).
             if (x.albumArtist.isNotBlank() && x.artist.isNotBlank() && pkey(firstArtist(x.albumArtist)) != pkey(firstArtist(x.artist)) &&
-                !Regex("(?i)tribute|kajiura|sawano|kanno|various").containsMatchIn(x.album + " " + x.albumArtist) &&
+                !Regex("(?i)tribute|various").containsMatchIn(x.album + " " + x.albumArtist) && !collections.composer(x.album + " " + x.albumArtist) &&
                 AnimeCatalog.matchTheme(x.title, x.artist) != null) {
                 x = x.copy(albumArtist = "")
             }
@@ -876,7 +799,7 @@ object Builder {
                 if (latin(a) && !latin(b)) { people.see(a, 1.0); people.see(b, 1.0); votes.merge(pkey(b) to pkey(a), 3, Int::plus) }
             }
         }
-        OTHER_PEOPLE.forEach { (a, b) -> people.apart += setOf(pkey(a), pkey(b)) }
+        collections.differentPeople.forEach { (a, b) -> people.apart += setOf(pkey(a), pkey(b)) }
         // Only pair (artist, album_artist) as two scripts of the same person when that album_artist does not host multiple distinct artists (guards circles/labels like VAGRANCY).
         val aaDistinctArtists = HashMap<String, MutableSet<String>>()
         ids.values.forEach { id ->
@@ -909,7 +832,7 @@ object Builder {
             people.union(lat, east)
         }
         // Names fixed by hand: one artist under several names; sets Latin spelling while letting YtMusicNames apply Japanese script.
-        for (list in SAME_PEOPLE) {
+        for (list in collections.samePeople) {
             val keys = list.map { pkey(it) }.filter { people.parent.containsKey(it) }
             if (keys.isEmpty()) continue
             keys.drop(1).forEach { people.union(keys.first(), it) }
@@ -966,7 +889,7 @@ object Builder {
         // album (four songs or more of theirs). A song of no one whose title or file names one
         // ("a2 jap One Piece end4.mp3"), or "by" a collection, is that collection's.
         val collectionKeys = (series.values.map { Words.plain(it.replace(GENERIC, " ")) to it } + aliases.entries.map { it.key to it.value })
-            .filter { it.first.length >= 5 && !GRAB_BAG.matches(it.second) && it.first !in EXACT_ONLY }.sortedByDescending { it.first.length }
+            .filter { it.first.length >= 5 && !GRAB_BAG.matches(it.second) && it.first !in collections.exactOnly }.sortedByDescending { it.first.length }
         val exactCollection = collectionKeys.toMap()
         val ownAlbum = cands.groupBy { gid(ownerOf(it.id)) to albumKey(it.id.album) }.mapValues { (_, l) -> l.map { Words.plain(it.id.title) }.toSet().size }
         val ownerTotal = cands.groupBy { gid(ownerOf(it.id)) }.mapValues { (_, l) -> l.map { Words.plain(it.id.title) }.toSet().size }
@@ -1271,16 +1194,15 @@ object Builder {
                     else -> Triple("Otros artistas/" + (kindOfOwner[g] ?: "Inglés") + "/" + clean(shown(owner)), shown(owner), null)
                 }
             }
-            // NANA's songs sung as its characters ("ANNA TSUCHIYA inspi' NANA (BLACK STONES)", "OLIVIA inspi' REIRA (TRAPNEST)",
-            // "NANA starring MIKA NAKASHIMA") belong to the series; the singers' other songs stay theirs.
+            // A series' songs sung by its characters ("OLIVIA inspi' REIRA (TRAPNEST)" in NANA) belong to the series; the
+            // singers' other songs stay theirs.
             val credit = listOf(p.best.id.artist, p.best.id.albumArtist, id.artist, id.albumArtist).joinToString(" | ")
-            val nana = p.homeKind < 2 && (NANA_CREDIT.containsMatchIn(credit) || NANA_SINGER.containsMatchIn(credit) &&
-                (Regex("(?i)\\bnana\\b").containsMatchIn(id.album + " " + p.best.track.path) || NANA_SONGS.containsMatchIn(p.best.id.title)))
-            if (nana) { val top = aliases[Words.plain("NANA")] ?: "NANA"; folder = top; albumArtist = top; grouping = top }
+            val sung = if (p.homeKind < 2) collections.sungIn(credit, id.album + " " + p.best.track.path, p.best.id.title) else null
+            if (sung != null) { val top = aliases[Words.plain(sung)] ?: sung; folder = top; albumArtist = top; grouping = top }
             // A series' name where its singer should be: the series' folder (the singer found by its sound, if it is).
-            val asSeries = if (p.homeKind < 2 && !nana) (seriesOfArtist(owner) ?: aliases[Words.plain(owner)])?.let { n -> aliases[Words.plain(n)] ?: n } else null
+            val asSeries = if (p.homeKind < 2 && sung == null) (collections.seriesCredited(owner) ?: aliases[Words.plain(owner)])?.let { n -> aliases[Words.plain(n)] ?: n } else null
             if (asSeries != null) { folder = asSeries; albumArtist = asSeries; grouping = asSeries }
-            val series = if (p.homeKind == 2 || nana || asSeries != null) folder.substringBefore('/') else null
+            val series = if (p.homeKind == 2 || sung != null || asSeries != null) folder.substringBefore('/') else null
             // The album: never "Sueltas". Named only as its artist/folder → keep if it is a real numbered album (>= 3 numbered tracks or on Spotify);
             // in a collection, without its series' name in front ("美少女戦士セーラームーン｜S 音楽集" → "S 音楽集").
             val lastHome = p.home.substringAfterLast('/')
@@ -1411,7 +1333,8 @@ object Builder {
         val seriesSize = drafts.filter { it.series != null }.groupingBy { it.series!! }.eachCount()
         val smallSeries = drafts.filter { it.series != null && (seriesSize[it.series] ?: 0) < 10 }.groupBy { it.series!! }
         val gameSeries = smallSeries.filter { (name, l) ->
-            GAME_HINT.containsMatchIn(name) || l.any { d -> GAME_HINT.containsMatchIn(d.p.best.track.path + " " + d.p.chosen.id.album) }
+            fun game(s: String) = GAME_HINT.containsMatchIn(s) || collections.gameTitle(s)
+            game(name) || l.any { d -> game(d.p.best.track.path + " " + d.p.chosen.id.album) }
         }.keys
         val animeSeries = smallSeries.filter { (name, l) ->
             name !in gameSeries && !NON_ANIME_SERIES.matches(name) &&
@@ -2225,7 +2148,7 @@ object Builder {
     fun planLookingUp(sources: List<Source>, tracks: List<Track>, targetRoot: String): Plan {
         var plan = plan(sources, tracks, targetRoot)
         val japaneseOnly = plan.copy.map { it.albumArtist.ifBlank { it.artist } }.filter { n -> n.isNotBlank() && n.none { it in 'A'..'Z' || it in 'a'..'z' } }
-        val series = plan.copy.mapNotNull { it.grouping }.groupingBy { it }.eachCount().filter { it.value >= 3 }.keys + "NANA"
+        val series = plan.copy.mapNotNull { it.grouping }.groupingBy { it }.eachCount().filter { it.value >= 3 }.keys + collections.sungSeries
         Live.phase = "buscando nombres en romaji y openings/endings de las series"; Live.write()
         val r = runCatching { Romaji.fill(japaneseOnly) }.getOrDefault(0)
         val t = runCatching { Themes.fill(series) }.getOrDefault(0)

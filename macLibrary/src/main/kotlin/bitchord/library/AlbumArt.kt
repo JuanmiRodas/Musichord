@@ -181,10 +181,14 @@ object AlbumArt {
             }
     }
 
-    private fun sourcesFor(a: Album): List<(Album) -> List<Release>> = when {
-        Words.plain(a.top).startsWith("pokemon") -> listOf(::pokemon, ::vgmdb, ::musicbrainz)
-        Words.plain(a.top).startsWith("yukikajiura") -> listOf(::kajiura, ::vgmdb, ::musicbrainz)
-        else -> listOf(::vgmdb, ::musicbrainz)
+    /** The sites asked for an album: first the one its folder's series or artist has of its own (`collections.json`), then the general ones. */
+    private fun sourcesFor(a: Album, sites: Map<String, String>): List<(Album) -> List<Release>> {
+        val own = sites.entries.firstOrNull { Words.plain(a.top).startsWith(it.key) }?.value
+        return when (own) {
+            "pocketmonsters.net" -> listOf(::pokemon, ::vgmdb, ::musicbrainz)
+            "canta-per-me.net" -> listOf(::kajiura, ::vgmdb, ::musicbrainz)
+            else -> listOf(::vgmdb, ::musicbrainz)
+        }
     }
 
     // ── Running ──
@@ -192,9 +196,9 @@ object AlbumArt {
     data class Result(val album: Album, val release: Release?, val saved: Int, val note: String)
 
     /** Looks up one album and, when sure, saves its pictures and data in `<album>/Imágenes/`. */
-    fun one(a: Album, dryRun: Boolean = false): Result {
+    fun one(a: Album, dryRun: Boolean, sites: Map<String, String>): Result {
         var best: Pair<Release, Int>? = null
-        for (src in sourcesFor(a)) {
+        for (src in sourcesFor(a, sites)) {
             val found = runCatching { src(a) }.getOrDefault(emptyList())
             found.forEach { r -> val m = matches(a.lengths, r.lengths); if (best == null || m > best!!.second) best = r to m }
             val b = best
@@ -228,6 +232,7 @@ object AlbumArt {
         val stateFile = File(root, ".bitchord-library/albums.json")
         val state = runCatching { JSONObject(stateFile.readText()) }.getOrDefault(JSONObject())
         val ops = Ops(root)
+        val sites = Collections.load(root).coverSites
         val list = albums(root).filter { only == null || it.rel.contains(only, ignoreCase = true) }
         val out = ArrayList<Result>()
         Live.begin("Escaneos de álbumes", root)
@@ -239,7 +244,7 @@ object AlbumArt {
             if (prev != null && !retry && !dryRun && only == null) { Live.done.incrementAndGet(); continue }
             Live.current = a.rel; Live.write()
             progress(a.rel)
-            val r = one(a, dryRun)
+            val r = one(a, dryRun, sites)
             out += r
             if (!dryRun) state.put(a.rel, JSONObject().put("sure", r.note.startsWith("seguro")).put("note", r.note).put("url", r.release?.url ?: JSONObject.NULL).put("at", System.currentTimeMillis()))
             if (!dryRun) runCatching { stateFile.writeText(state.toString(1)) }

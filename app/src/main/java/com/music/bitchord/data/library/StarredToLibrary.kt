@@ -10,7 +10,6 @@ import android.net.Uri
 import androidx.core.app.NotificationCompat
 import com.music.bitchord.R
 import com.music.bitchord.data.LikeLookup
-import com.music.bitchord.data.LikedMusicCache
 import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.MemoryWatch
 import com.music.bitchord.data.OwnLibrary
@@ -75,10 +74,7 @@ object StarredToLibrary {
     private const val CHANNEL = "starred_library"
     private const val ON = "on"
     private const val NEW_ARTISTS = "new_artists"
-    private const val SEEDED = "seeded"
     private const val WAITING = "q:"
-    /** «UN-APEX», Hiroyuki Sawano and HYDE. */
-    private const val FIRST = "MJ1MgzHaXFw"
     private const val MINUTE = 60_000L
     private const val HOUR = 60 * MINUTE
     private const val DAY = 24 * HOUR
@@ -137,7 +133,6 @@ object StarredToLibrary {
         count()
         scope.launch {
             delay(45_000)
-            runCatching { seed() }.onFailure { TrackLog.w(TAG, "starred to pCloud: ${it.message}") }
             // A download that lands, Wi-Fi, a new star: a few seconds later, all at once.
             combine(Downloads.saved, AppSettings.meteredConnection, CloudCopies.wifiOnly, nudge) { s, m, w, n -> listOf(s.size, m, w, n) }
                 .debounce(8_000).collect { launch { run() } }
@@ -225,15 +220,6 @@ object StarredToLibrary {
 
     private fun count() {
         _state.value = _state.value.copy(waiting = items().map { Waiting(it.song.videoId, it.song.title.ifBlank { it.song.videoId }, it.song.artist, it.why) })
-    }
-
-    /** Once: the song this was asked for with, starred before it was here. No other like from before is touched. */
-    private fun seed() {
-        val p = prefs ?: return
-        if (p.getBoolean(SEEDED, false)) return
-        if (LikedMusicCache.byId().isEmpty()) return // Not read yet: the next start.
-        if (LikeLookup.isLiked(FIRST)) starred(FIRST, LikedMusicCache.songOf(FIRST) ?: LocalLikes.songFor(FIRST))
-        p.edit().putBoolean(SEEDED, true).apply()
     }
 
     // ── The work ───────────────────────────────────────────────────────────

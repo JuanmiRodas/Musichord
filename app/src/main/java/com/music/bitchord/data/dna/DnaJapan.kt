@@ -1,6 +1,7 @@
 package com.music.bitchord.data.dna
 
 import android.content.Context
+import com.music.bitchord.data.catalog.MusicRules
 import com.music.bitchord.data.Http
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.lyrics.CrossScript
@@ -29,10 +30,12 @@ import java.util.concurrent.TimeUnit
  *    See-Saw…), with per-track vocals and musicians.
  *  - **niconico 大百科**: the 楽曲情報 table of Japanese songs (作詞, 作曲, 編曲, 主題歌).
  *  - **Generasia**: J-pop discographies and tie-ins.
- *  - **The series' own wikis** (Bulbapedia, Wikimon, the Fandom wikis of Sailor Moon,
- *    Card Captor Sakura, One Piece, Naruto, Digimon, Dragon Ball, Tales of… — see
- *    [WIKIS]): their song pages' infoboxes and introductions. A wiki is only asked
- *    when the song is plainly of its series (its title, album, file path, tie-ins).
+ *  - **The series' own wikis** (Bulbapedia, Wikimon, Fandom…): their song pages'
+ *    infoboxes and introductions. A wiki is only asked when the song is plainly of its
+ *    series (its title, album, file path, tie-ins).
+ *
+ * Which sites there are for which series, and the words that name each, are data: they are
+ * read from pCloud ([MusicRules]), not written here.
  *
  * Asked after the general sources, for songs that are Japanese, of an anime, a game or
  * a series (niconico and Generasia also for those the general sources found no
@@ -61,49 +64,9 @@ internal object DnaJapan {
 
     // ── Which songs, which sources ─────────────────────────────────────────
 
-    /** A wiki of a series: its api.php, and the words that name the series in any script. */
-    data class Wiki(val name: String, val api: String, val page: String, val keys: List<String>)
+    /** A MediaWiki site: its api.php, and where its pages are. */
+    private class Wiki(val name: String, val api: String, val page: String)
 
-    private fun fandom(name: String, sub: String, vararg keys: String) =
-        Wiki(name, "https://$sub.fandom.com/api.php", "https://$sub.fandom.com/wiki/", keys.toList())
-
-    /** The series' wikis. Sources, not songs: each asked only when a song is of its series. */
-    val WIKIS: List<Wiki> = listOf(
-        Wiki("Bulbapedia", "https://bulbapedia.bulbagarden.net/w/api.php", "https://bulbapedia.bulbagarden.net/wiki/",
-            listOf("pokemon", "pokémon", "ポケモン", "ポケットモンスター", "pocket monsters", "pikachu", "ピカチュウ")),
-        Wiki("Wikimon", "https://wikimon.net/api.php", "https://wikimon.net/", listOf("digimon", "デジモン")),
-        fandom("Digimon Wiki", "digimon", "digimon", "デジモン"),
-        fandom("Sailor Moon Wiki", "sailormoon", "sailor moon", "sailormoon", "セーラームーン", "bishoujo senshi", "美少女戦士"),
-        fandom("Cardcaptor Sakura Wiki", "ccsakura", "card captor", "cardcaptor", "カードキャプター", "clear card", "ccさくら"),
-        fandom("One Piece Wiki", "onepiece", "one piece", "onepiece", "ワンピース"),
-        fandom("Naruto Wiki", "naruto", "naruto", "ナルト", "boruto", "ボルト"),
-        fandom("Dragon Ball Wiki", "dragonball", "dragon ball", "dragonball", "ドラゴンボール"),
-        fandom("Aselia (Tales of)", "aselia", "tales of", "テイルズ"),
-        fandom("Gundam Wiki", "gundam", "gundam", "ガンダム"),
-        fandom("Evangelion Wiki", "evangelion", "evangelion", "エヴァンゲリオン", "エヴァ"),
-        fandom("Detective Conan Wiki", "detectiveconan", "detective conan", "case closed", "meitantei conan", "名探偵コナン", "コナン"),
-        fandom("Inuyasha Wiki", "inuyasha", "inuyasha", "犬夜叉"),
-        fandom("Saint Seiya Wiki", "saintseiya", "saint seiya", "聖闘士星矢"),
-        fandom("Yu-Gi-Oh! Wiki", "yugioh", "yu-gi-oh", "yugioh", "遊☆戯☆王", "遊戯王"),
-        fandom("Bleach Wiki", "bleach", "bleach", "ブリーチ"),
-        fandom("Fullmetal Alchemist Wiki", "fma", "fullmetal", "full metal alchemist", "鋼の錬金術師", "hagane no renkinjutsushi"),
-        fandom("Sword Art Online Wiki", "swordartonline", "sword art online", "ソードアート"),
-        fandom("Macross Wiki", "macross", "macross", "マクロス"),
-        fandom("Kingdom Hearts Wiki", "kingdomhearts", "kingdom hearts", "キングダムハーツ", "キングダム ハーツ"),
-        fandom("Final Fantasy Wiki", "finalfantasy", "final fantasy", "ファイナルファンタジー"),
-        fandom("Megami Tensei Wiki", "megamitensei", "persona", "ペルソナ", "megami tensei", "女神転生"),
-        fandom("Puella Magi Wiki", "madoka", "madoka", "まどか"),
-        fandom("TYPE-MOON Wiki", "typemoon", "fate/", "fate stay", "fate zero", "type-moon", "空の境界", "kara no kyoukai"),
-        fandom("Hunter × Hunter Wiki", "hunterxhunter", "hunter x hunter", "hunter×hunter", "ハンター×ハンター"),
-        fandom("Love Live! Wiki", "love-live", "love live", "ラブライブ"),
-        fandom("Magic Knight Rayearth Wiki", "rayearth", "rayearth", "レイアース"),
-        fandom("Slayers Wiki", "slayers", "slayers", "スレイヤーズ"),
-    )
-
-    private val POKEMON = listOf("pokemon", "pokémon", "ポケモン", "ポケットモンスター", "pocket monsters", "pikachu", "ピカチュウ")
-    private val KAJIURA = listOf(
-        "kajiura", "梶浦", "fictionjunction", "fiction junction", "kalafina", "see-saw", "seesaw", "saeko chiba", "千葉紗子",
-    )
     private val ANIME_WORDS = Regex(
         """(?i)\b(anime|anison|soundtrack|ost|vgm|game|j-?pop|j-?rock|japanese|city pop|enka|kayou?kyoku|idol|vocaloid|visual kei|seiyuu|opening|ending|theme|lang (?:ja|jpn))\b|声優|主題歌|挿入歌|サウンドトラック|アニメ""",
     )
@@ -117,17 +80,21 @@ internal object DnaJapan {
             .joinToString(" \n ").lowercase()
     }
 
-    private fun mentions(context: String, keys: List<String>) = keys.any { it.lowercase() in context }
+    private fun mentions(context: String, words: List<String>) = words.any { it in context }
+
+    /** The sites for a song: those whose words its [context] has, or (where that tells) its [credits]. */
+    internal fun sitesFor(rules: MusicRules.Rules, context: String, credits: List<String>): List<MusicRules.Site> =
+        rules.sites.filter { s -> mentions(context, s.words) || s.credits && credits.any { mentions(it.lowercase(), s.words) } }
 
     /** Whether this song is of the kind these sources know (Japanese, anime, games, a series). */
-    fun relevant(song: Song, context: String, uses: List<String>, credits: List<SongDna.Credit>): Boolean =
+    suspend fun relevant(song: Song, context: String, uses: List<String>, credits: List<SongDna.Credit>): Boolean =
         CrossScript.hasJapanese(song.title + song.artist + (song.albumName ?: "")) ||
             uses.isNotEmpty() || ANIME_WORDS.containsMatchIn(context) ||
-            WIKIS.any { mentions(context, it.keys) } || mentions(context, KAJIURA) ||
-            credits.any { CrossScript.hasJapanese(it.name) }
+            credits.any { CrossScript.hasJapanese(it.name) } ||
+            MusicRules.fresh().let { r -> !r.read && MusicRules.expected() || r.sites.any { mentions(context, it.words) } }
 
     /** The sources for this song, each as a name and its look-up. */
-    fun sourcesFor(
+    private suspend fun sourcesFor(
         song: Song,
         context: String,
         album: String?,
@@ -144,11 +111,17 @@ internal object DnaJapan {
         val albums = listOfNotNull(album, song.albumName).map { it.trim() }.filter { it.length >= 2 }.distinct()
         val japanese = CrossScript.hasJapanese(song.title + song.artist)
         val out = ArrayList<Pair<String, suspend () -> SongDna.Found?>>()
-        if (mentions(context, POKEMON)) out += "pocketmonsters.net" to suspend { pokemon(titles, artist, seconds, albums) }
-        if (mentions(context, KAJIURA) || credits.any { mentions(it.name.lowercase(), KAJIURA) }) {
-            out += "canta-per-me.net" to suspend { kajiura(titles, artist, seconds, albums, number) }
+        val rules = MusicRules.fresh()
+        // Never read yet: counts as a source that didn't answer, so the song is asked about again.
+        if (!rules.read && MusicRules.expected()) out += MusicRules.FILE to suspend { throw java.io.IOException("${MusicRules.FILE} not read yet") }
+        for (s in sitesFor(rules, context, credits.map { it.name })) {
+            // The two fan sites have a reader of their own; the rest are MediaWiki.
+            when {
+                s.name == "pocketmonsters.net" -> out += s.name to suspend { pokemon(titles, artist, seconds, albums) }
+                s.name == "canta-per-me.net" -> out += s.name to suspend { kajiura(titles, artist, seconds, albums, number) }
+                s.api != null && s.page != null -> Wiki(s.name, s.api, s.page).let { w -> out += w.name to suspend { wiki(w, titles, artist, seconds) } }
+            }
         }
-        WIKIS.filter { mentions(context, it.keys) }.forEach { w -> out += w.name to suspend { wiki(w, titles, artist, seconds) } }
         if (japanese || noWriters) {
             out += "niconico 大百科" to suspend { nicoPedia(titles, artist) }
             out += "Generasia" to suspend { wiki(GENERASIA, titles, artist, seconds) }
@@ -156,7 +129,7 @@ internal object DnaJapan {
         return out
     }
 
-    private val GENERASIA = Wiki("Generasia", "https://www.generasia.com/w/api.php", "https://www.generasia.com/wiki/", emptyList())
+    private val GENERASIA = Wiki("Generasia", "https://www.generasia.com/w/api.php", "https://www.generasia.com/wiki/")
 
     // ── HTTP: one request a second per site ───────────────────────────────
 
