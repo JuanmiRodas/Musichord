@@ -101,8 +101,11 @@ object MemoryWatch {
                     Runtime.getRuntime().gc()
                     delay(3_000)
                     TrackLog.d("BitChord", "after a collection: ${line()}")
+                    // Still that much, so it is really held: by whom, at once.
+                    if (usedMb() > maxMb() * 75 / 100 && System.currentTimeMillis() - censusAt > 10 * 60_000L) runCatching { census(app) }
                 }
                 runCatching { cpu() }
+                runCatching { HeapCount.byDay(app) }
             }
         }
     }
@@ -188,6 +191,7 @@ object MemoryWatch {
      * Five minutes after start, then every hour.
      */
     private fun census(context: Context) {
+        censusAt = System.currentTimeMillis()
         val used = usedMb()
         val mi = android.os.Debug.MemoryInfo().also { android.os.Debug.getMemoryInfo(it) }
         fun stat(k: String) = (mi.getMemoryStat(k)?.toLongOrNull() ?: 0L) / 1024
@@ -220,6 +224,42 @@ object MemoryWatch {
                 "other ${stat("summary.private-other")} MB, total ${stat("summary.total-pss")} MB · picture cache $pictures MB · " +
                 parts.joinToString(" · "),
         )
+        runCatching { TrackLog.d("BitChord", "memory by region: " + outside()) }
+    }
+
+    @Volatile private var censusAt = 0L
+
+    /** What the app holds outside Java's memory (sound, video, pictures, the link decoder), by what Android calls it. */
+    private fun outside(): String {
+        val sums = HashMap<String, Long>()
+        var name = ""
+        java.io.File("/proc/self/smaps").bufferedReader().use { r ->
+            r.forEachLine { l ->
+                if (l.startsWith("Pss:")) {
+                    val kb = l.filter { it.isDigit() }.toLongOrNull() ?: 0L
+                    if (kb > 0) sums.merge(name, kb, Long::plus)
+                } else if (l.isNotEmpty() && (l[0].isDigit() || l[0] in 'a'..'f')) {
+                    name = regionOf(l.split(' ', limit = 6).getOrNull(5)?.trim().orEmpty())
+                }
+            }
+        }
+        val all = sums.entries.sortedByDescending { it.value }
+        return all.take(14).joinToString(" · ") { "${it.key} ${it.value / 1024} MB" } + " · the rest ${all.drop(14).sumOf { it.value } / 1024} MB"
+    }
+
+    /** A region of memory by its name in the system's list, those of a kind together. */
+    internal fun regionOf(path: String): String = when {
+        path.isEmpty() -> "without a name"
+        "dalvik" in path -> "Java (" + path.substringAfter("dalvik-").trimEnd(']').substringBefore(" (").trim { it.isDigit() || it == ' ' } + ")"
+        "scudo" in path || "malloc" in path || path == "[heap]" -> "native memory"
+        "stack" in path -> "threads' stacks"
+        "kgsl" in path || "mali" in path || "dmabuf" in path || "dma_heap" in path -> "graphics"
+        "webview" in path.lowercase() || "chrom" in path.lowercase() || "TrichromeLib" in path -> "web pages"
+        path.startsWith("[anon:") -> path.removePrefix("[anon:").removeSuffix("]").trimEnd { it.isDigit() || it == '-' || it == '_' }
+        path.startsWith("/data/") && path.endsWith(".so") -> path.substringAfterLast('/')
+        path.startsWith("/data/") -> "the app's files"
+        path.endsWith(".so") -> "Android's libraries"
+        else -> "Android's files"
     }
 
     /** BitChord Audio: the night is over — caches emptied, the matcher's index dropped, a collection asked for. */

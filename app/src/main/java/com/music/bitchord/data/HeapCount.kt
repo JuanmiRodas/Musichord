@@ -3,189 +3,129 @@ package com.music.bitchord.data
 import android.content.Context
 import android.media.AudioManager
 import android.os.Debug
-import java.io.DataInputStream
-import java.io.EOFException
+import android.os.PowerManager
 import java.io.File
 import java.io.InputStream
 
 /**
- * BitChord Audio: what the app's memory is made of, measured: every object counted by its class,
- * from Android's own picture of the memory. The census of [MemoryWatch] only estimates the lists
- * it knows about, and left some 250 MB without a name.
+ * BitChord Audio: what the app's memory is made of, measured: every object counted by its class
+ * and by who holds it ([HeapOwners]), from Android's own picture of the memory. The census of
+ * [MemoryWatch] only estimates the lists it knows about, and left some 250 MB without a name.
  *
- * Taking the picture stops the app for some seconds, so it is a job of the night, with nothing
- * playing, every few days. The file is read once and deleted; the log gets class names and sizes,
- * never what the objects hold.
+ * Taking the picture stops the app for some seconds, so it waits for a moment nobody notices:
+ * nothing playing and the screen off, at most once by day and once by night. The files are read
+ * and deleted; the log gets the names of classes and stores and their sizes, never what they hold.
  */
 object HeapCount {
     private const val TAG = "BitChord"
-    private const val EVERY_MS = 3 * 24 * 60 * 60_000L
+    private const val EVERY_MS = 20 * 60 * 60_000L
     private const val ROOM_NEEDED = 1_500L * 1024 * 1024
     private const val SHOWN = 30
+    private const val OWNERS_SHOWN = 48
+    /** By day, only when there is something to explain. */
+    private const val DAY_FROM_MB = 260
+    private const val DAY_AFTER_MS = 20 * 60_000L
 
     class Total(val name: String, var count: Long = 0, var bytes: Long = 0)
 
+    private fun prefs(context: Context) = context.getSharedPreferences("memory_watch", Context.MODE_PRIVATE)
+
+    private fun unnoticed(context: Context): Boolean =
+        context.getSystemService(AudioManager::class.java)?.isMusicActive != true &&
+            context.getSystemService(PowerManager::class.java)?.isInteractive != true
+
+    /** By night, with the rest of the night's work. */
     suspend fun nightly(context: Context) {
-        val prefs = context.getSharedPreferences("memory_watch", Context.MODE_PRIVATE)
-        if (System.currentTimeMillis() - prefs.getLong("count_kept_at", 0L) < EVERY_MS) return
-        val audio = context.getSystemService(AudioManager::class.java)
-        NightShift.work("memory count", ready = { audio?.isMusicActive != true }) {
-            // Noted first: a count that ends the app isn't tried again the next minute.
-            prefs.edit().putLong("count_kept_at", System.currentTimeMillis()).commit()
-            val file = File(context.cacheDir, "memory.hprof")
-            try {
-                if (context.cacheDir.usableSpace < ROOM_NEEDED) return@work
-                Debug.dumpHprofData(file.path)
-                val all = file.inputStream().buffered(256 * 1024).use(::read)
-                val total = all.sumOf { it.bytes }
-                val lines = listOf("memory count: ${total / MB} MB in ${all.sumOf { it.count }} objects") +
-                    all.take(SHOWN).chunked(6).map { some ->
-                    "memory count: " + some.joinToString(" · ") { "${it.name} ${it.count} = ${"%.1f".format(java.util.Locale.ROOT, it.bytes / MB.toDouble())} MB" }
+        if (System.currentTimeMillis() - prefs(context).getLong("count_kept_at", 0L) < EVERY_MS) return
+        NightShift.work("memory count", ready = { unnoticed(context) }) { count(context, "count_kept_at", "night") }
+    }
+
+    private val startedAt = System.currentTimeMillis()
+
+    /** By day, after the app has been used a while: what it holds then is what matters. Asked each minute. */
+    fun byDay(context: Context) {
+        val now = System.currentTimeMillis()
+        if (now - startedAt < DAY_AFTER_MS || BackgroundHours.hours() || MemoryWatch.usedMb() < DAY_FROM_MB) return
+        if (now - prefs(context).getLong("day_count_at", 0L) < EVERY_MS || !unnoticed(context)) return
+        count(context, "day_count_at", "day")
+    }
+
+    private fun count(context: Context, noted: String, moment: String) {
+        val prefs = prefs(context)
+        // Noted first: a count that ends the app isn't tried again the next minute.
+        prefs.edit().putLong(noted, System.currentTimeMillis()).commit()
+        val folder = File(context.cacheDir, "memory-count").apply { deleteRecursively(); mkdirs() }
+        try {
+            if (folder.usableSpace < ROOM_NEEDED) return
+            // What nobody holds isn't of interest.
+            Runtime.getRuntime().gc()
+            val file = File(folder, "memory.hprof")
+            val from = System.currentTimeMillis()
+            Debug.dumpHprofData(file.path)
+            val paused = System.currentTimeMillis() - from
+            val all = file.inputStream().use(::read)
+            val lines = ArrayList<String>()
+            lines += "memory count ($moment): ${all.sumOf { it.bytes } / MB} MB in ${all.sumOf { it.count }} objects (the app stood still ${paused / 1000} s)"
+            all.take(SHOWN).chunked(6).mapTo(lines) { some -> "memory count: " + some.joinToString(" · ") { "${it.name} ${it.count} = ${mb(it.bytes)}" } }
+            runCatching { HeapOwners.read(file, folder) }
+                .onSuccess { owners ->
+                    owners.take(OWNERS_SHOWN).chunked(6).mapTo(lines) { some -> "memory held by: " + some.joinToString(" · ") { "${it.name} ${mb(it.bytes)}" } }
+                    val rest = owners.drop(OWNERS_SHOWN)
+                    if (rest.isNotEmpty()) lines += "memory held by: ${rest.size} others ${mb(rest.sumOf { it.bytes })}"
                 }
-                lines.forEach { TrackLog.d(TAG, it) }
-                prefs.edit().putString("last_count", lines.joinToString("\n")).apply()
-            } catch (e: Exception) {
-                TrackLog.w(TAG, "memory count failed: ${e.message}")
-                prefs.edit().putString("last_count", "memory count failed: ${e.message}").apply()
-            } finally {
-                file.delete()
-            }
+                .onFailure { lines += "memory held by: not worked out (${it.javaClass.simpleName} ${it.message})" }
+            lines.forEach { TrackLog.d(TAG, it) }
+            prefs.edit().putString("last_count", lines.joinToString("\n")).apply()
+        } catch (e: Throwable) {
+            TrackLog.w(TAG, "memory count failed: ${e.message}")
+            prefs.edit().putString("last_count", "memory count failed: ${e.message}").apply()
+        } finally {
+            folder.deleteRecursively()
         }
     }
 
     private const val MB = 1024L * 1024
 
+    private fun mb(bytes: Long) = "%.1f MB".format(java.util.Locale.ROOT, bytes / MB.toDouble())
+
     /** The last count said again: the night writes so much that by morning the log had lost it. */
     fun sayLast(context: Context) {
-        context.getSharedPreferences("memory_watch", Context.MODE_PRIVATE).getString("last_count", null)
-            ?.lines()?.forEach { TrackLog.d(TAG, "last $it") }
+        prefs(context).getString("last_count", null)?.lines()?.forEach { TrackLog.d(TAG, "last $it") }
     }
 
     /** The objects of an HPROF file by class, the biggest first. Android's own (shared) ones left out. */
-    fun read(input: InputStream): List<Total> = Reader(input).run()
-
-    private class Reader(input: InputStream) {
-        private val data = DataInputStream(input)
-        private var idSize = 4
-        private var left = 0L
-        private val names = HashMap<Long, String>()
-        private val classNames = HashMap<Long, String>()
-        private val totals = HashMap<Any, Total>()
-        private var shared = false
-
-        fun run(): List<Total> {
-            while (data.readByte().toInt() != 0) Unit // "JAVA PROFILE 1.0.x"
-            idSize = data.readInt()
-            data.readLong()
-            while (true) {
-                val tag = try { data.readUnsignedByte() } catch (_: EOFException) { break }
-                data.readInt()
-                left = data.readInt().toLong() and 0xffffffffL
-                when (tag) {
-                    0x01 -> {
-                        val id = id()
-                        // Only class names are wanted, and those come short.
-                        if (left <= 300) names[id] = String(ByteArray(left.toInt()).also { data.readFully(it); left = 0 })
-                    }
-                    0x02 -> {
-                        int()
-                        val id = id()
-                        int()
-                        classNames[id] = names[id()].orEmpty().replace('/', '.')
-                    }
-                    0x0C, 0x1C -> while (left > 0) piece()
-                }
-                skip(left)
+    fun read(input: InputStream): List<Total> {
+        val names = HashMap<Long, String>()
+        val classNames = HashMap<Long, String>()
+        val totals = HashMap<Any, Total>()
+        object : Hprof(input) {
+            // Only class names are wanted, and those come short.
+            override fun wantsText(id: Long, length: Int) = true
+            override fun text(id: Long, value: String) { names[id] = value }
+            override fun className(cls: Long, nameId: Long) { classNames[cls] = names[nameId].orEmpty().replace('/', '.') }
+            override fun part(nameId: Long) = names[nameId] in setOf("zygote", "image")
+            private fun add(key: Any, name: String, bytes: Long) {
+                if (shared) return
+                val t = totals.getOrPut(key) { Total(name) }
+                t.count++
+                t.bytes += bytes
             }
-            return totals.map { (k, t) -> if (k is Long) Total(classNames[k].orEmpty().ifEmpty { "?" }, t.count, t.bytes) else t }
-                .sortedByDescending { it.bytes }
-        }
-
-        private fun add(key: Any, name: String, bytes: Long) {
-            if (shared) return
-            val t = totals.getOrPut(key) { Total(name) }
-            t.count++
-            t.bytes += bytes
-        }
-
-        private fun piece() {
-            when (val kind = byte()) {
-                0xFF, 0x05, 0x07, 0x89, 0x8A, 0x8B, 0x8C, 0x8D, 0x90 -> id()
-                0x01 -> { id(); id() }
-                0x02, 0x03, 0x08, 0x8E -> { id(); int(); int() }
-                0x04, 0x06 -> { id(); int() }
-                // Which part of the memory follows: the app's, or what every app shares.
-                0xFE -> { int(); shared = names[id()] in setOf("zygote", "image") }
-                0x20 -> classDump()
-                0x21 -> {
-                    id(); int()
-                    val cls = id()
-                    val bytes = int().toLong()
-                    skip(bytes)
-                    add(cls, "", bytes + OBJECT_HEADER)
+            override fun instance(id: Long, cls: Long, data: ByteArray, length: Int) = add(cls, "", length.toLong() + OBJECT_HEADER)
+            override fun objects(id: Long, cls: Long, data: ByteArray, length: Int) = add(cls, "", length.toLong() + ARRAY_HEADER)
+            override fun primitives(id: Long, type: Int, count: Int) {
+                val bytes = count.toLong() * sizeOf(type)
+                val size = when {
+                    bytes < 1024 -> "small"
+                    bytes < 64 * 1024 -> "medium"
+                    else -> "big"
                 }
-                0x22 -> {
-                    id(); int()
-                    val n = int().toLong()
-                    val cls = id()
-                    skip(n * idSize)
-                    add(cls, "", n * idSize + ARRAY_HEADER)
-                }
-                0x23, 0xC3 -> {
-                    id(); int()
-                    val n = int().toLong()
-                    val type = byte()
-                    val bytes = n * sizeOf(type)
-                    if (kind == 0x23) skip(bytes)
-                    val size = when {
-                        bytes < 1024 -> "small"
-                        bytes < 64 * 1024 -> "medium"
-                        else -> "big"
-                    }
-                    val name = "$size ${TYPES[type] ?: "?"}[]"
-                    add(name, name, bytes + ARRAY_HEADER)
-                }
-                else -> throw IllegalStateException("unknown piece $kind")
+                val name = "$size ${TYPES[type] ?: "?"}[]"
+                add(name, name, bytes + ARRAY_HEADER)
             }
-        }
-
-        private fun classDump() {
-            id(); int()
-            repeat(6) { id() }
-            int()
-            repeat(short()) { short(); skip(sizeOf(byte()).toLong()) }
-            repeat(short()) { id(); skip(sizeOf(byte()).toLong()) }
-            repeat(short()) { id(); byte() }
-        }
-
-        private fun sizeOf(type: Int): Int = when (type) {
-            2 -> idSize
-            4, 8 -> 1
-            5, 9 -> 2
-            6, 10 -> 4
-            7, 11 -> 8
-            else -> throw IllegalStateException("unknown type $type")
-        }
-
-        private fun byte(): Int { left--; return data.readUnsignedByte() }
-        private fun short(): Int { left -= 2; return data.readUnsignedShort() }
-        private fun int(): Int { left -= 4; return data.readInt() }
-        private fun id(): Long {
-            left -= idSize
-            return if (idSize == 8) data.readLong() else data.readInt().toLong() and 0xffffffffL
-        }
-
-        private fun skip(bytes: Long) {
-            left -= bytes
-            var n = bytes
-            while (n > 0) {
-                val s = data.skip(n)
-                if (s > 0) n -= s else { data.readByte(); n-- }
-            }
-        }
+        }.read()
+        return totals.map { (k, t) -> if (k is Long) Total(classNames[k].orEmpty().ifEmpty { "?" }, t.count, t.bytes) else t }
+            .sortedByDescending { it.bytes }
     }
 
-    private const val OBJECT_HEADER = 8L
-    private const val ARRAY_HEADER = 12L
     private val TYPES = mapOf(4 to "boolean", 5 to "char", 6 to "float", 7 to "double", 8 to "byte", 9 to "short", 10 to "int", 11 to "long")
 }
