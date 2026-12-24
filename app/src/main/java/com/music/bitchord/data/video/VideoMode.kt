@@ -96,6 +96,8 @@ object VideoMode {
 
     /** The YouTube song each media id's video was paired against, for its time map. */
     private val pairedFrom = ConcurrentHashMap<String, String>()
+    /** The official video the song links bring for a media id, with how the two line up. */
+    private val linkedMaps = ConcurrentHashMap<String, Pair<String, VersionTimeMap>>()
     private val missing = ConcurrentHashMap.newKeySet<String>()
 
     /** Lookups YouTube refused, per song, to be asked again a few times. */
@@ -351,6 +353,7 @@ object VideoMode {
     /** YouTube's song→video time map for what [mediaId] shows, when it paired them. */
     fun timeMap(mediaId: String, ref: VideoRef): VersionTimeMap? {
         if (ref.site != VideoRef.Site.YOUTUBE) return null
+        linkedMaps[mediaId]?.takeIf { it.first == ref.id }?.let { return it.second }
         val from = pairedFrom[mediaId] ?: return null
         return YtMusicRepository.versionTimeMap(from, ref.id)
     }
@@ -439,9 +442,15 @@ object VideoMode {
         // your library, its AnimeThemes video as the catalog links it. Nothing is searched.
         var known: VideoRef? = null
         var ofAnime = false
+        // BitChord Audio: the music video YouTube Music pairs with the song: already in the song
+        // links, or in what this phone was told. It goes over one a search found before, not
+        // over an AnimeThemes one.
+        val rec = if (linked == null) runCatching {
+            com.music.bitchord.data.library.LibraryLinks.videoRecOf(song, SongOrigins.originOf(song.videoId)?.videoId)
+        }.getOrNull() else null
         if (linked == null) {
             known = found(song)?.takeIf(::usable)
-            if (known != null && !restingNow(known)) return known
+            if (known?.site == VideoRef.Site.ANIMETHEMES && !restingNow(known)) return known
             val tag = runCatching { com.music.bitchord.data.catalog.SongSeries.of(song) }.getOrNull()
             ofAnime = tag?.page?.startsWith(com.music.bitchord.data.catalog.SeriesCatalog.PREFIX + "anime/") == true
             if (known == null && ofAnime) {
@@ -462,6 +471,36 @@ object VideoMode {
         val base = SongOrigins.originOf(song.videoId)?.takeIf { LocalLikes.isYouTubeId(it.videoId) }
             ?: song.takeIf { LocalLikes.isYouTubeId(it.videoId) }
         val search = base ?: song
+        // BitChord Audio: the official pair, asked of YouTube Music once in the song's life (a file
+        // of yours by the YouTube song the links tie to it). With it nothing is searched.
+        var pair: SongVideos.Pair? = null
+        if (linked == null) {
+            val asId = base?.videoId
+                ?: runCatching { com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(song.videoId).firstOrNull() }.getOrNull()
+            pair = rec?.takeIf { it.videoAsked }?.let { SongVideos.Pair(it.video, it.videoMap) } ?: asId?.let { SongVideos.of(it) }
+            // The Mac's have no time map: YouTube Music's own answer brings it, instead of measuring the sync.
+            if (asId != null && (pair == null || pair.video != null && pair.map == null)) {
+                val told = SongVideos.of(asId) ?: run {
+                    runCatching { YtMusicRepository.askSongVideo(asId) }
+                    SongVideos.of(asId)
+                }
+                if (pair == null || told?.video == pair.video) pair = told
+            }
+            val official = pair?.video?.let { VideoRef(VideoRef.Site.YOUTUBE, it) }?.takeIf(::usable)
+            if (official != null) {
+                pair?.map?.let { map -> idsOf(song).forEach { linkedMaps[it] = official.id to map } }
+                // A TV-size opening or ending: AnimeThemes' video of it still goes first.
+                val cut = if (known?.site != VideoRef.Site.ANIMETHEMES && (ofAnime || saysTheme(song)) && isThemeCut(song) && !AnimeThemes.resting()) {
+                    runCatching { AnimeThemes.bestFor(song) }.getOrNull()
+                        ?.let { VideoRef(VideoRef.Site.ANIMETHEMES, AnimeThemes.encode(it)) }?.takeIf(::usable)
+                } else null
+                alternatives[song.videoId] = listOfNotNull(official.takeIf { cut != null }, known?.takeIf { it.key != official.key }).toMutableList()
+                TrackLog.d(TAG, "video for '${song.title}': YouTube Music's own, ${official.id}" + (if (pair?.map != null) " with its time map" else "") + (if (cut != null) ", behind AnimeThemes'" else ""))
+                if (cut != null) remember(song, cut)
+                return cut ?: official
+            }
+            if (known != null && !restingNow(known)) return known
+        }
         // BitChord Audio: YouTube Music's pairing and the searches asked at once, not one
         // after another — the first video of a song used to wait for four answers in a row.
         // BitChord Audio: an anime opening or ending, from AnimeThemes (a clean encode, usually
@@ -471,7 +510,8 @@ object VideoMode {
             if (linked == null && known == null && (ofAnime || saysTheme(song))) runCatching { AnimeThemes.bestFor(song) }.onFailure { themeUnasked = true }.getOrNull() else null
         }
         val pairedAsk = scope.async(Dispatchers.IO) {
-            if (linked == null) {
+            // Not asked again when it is known to pair none.
+            if (linked == null && pair == null) {
                 runCatching { YtMusicRepository.resolveVideo(search) }.getOrNull()
                     ?.takeUnless { TrackMatcher.isKaraokeLike(it.title, it.albumName) }
             } else null

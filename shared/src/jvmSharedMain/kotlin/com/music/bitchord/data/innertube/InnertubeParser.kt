@@ -1424,6 +1424,37 @@ object InnertubeParser {
         return null
     }
 
+    /** BitChord Audio: a song and the music video YouTube Music pairs with it (null: it has none), and how they line up. */
+    data class SongVideo(val songId: String, val videoId: String?, val timeMap: VersionTimeMap?)
+
+    /**
+     * BitChord Audio: every song/video pair in a `next` response: each row of the queue brings its
+     * own, not only the song asked about. [askedId], when it is a song whose row is there and
+     * brings none, is given with no video. Signed out YouTube pairs nothing, so that says nothing then.
+     */
+    fun parseSongVideos(root: JsonElement, askedId: String?): List<SongVideo> {
+        fun JsonObject.isVideoRow(): Boolean = musicVideoType()?.let { it != MUSIC_VIDEO_TYPE_ATV && !it.endsWith("PODCAST_EPISODE") } ?: false
+        val found = LinkedHashMap<String, SongVideo>()
+        collectRenderers(root, "playlistPanelVideoWrapperRenderer").forEach { wrapper ->
+            val primary = wrapper.o("primaryRenderer").o("playlistPanelVideoRenderer") ?: return@forEach
+            wrapper.a("counterpart").orEmpty().filterIsInstance<JsonObject>().forEach pair@{ c ->
+                val other = c.o("counterpartRenderer").o("playlistPanelVideoRenderer") ?: return@pair
+                val p = primary.s("videoId") ?: return@pair
+                val o = other.s("videoId") ?: return@pair
+                when {
+                    primary.isAudioTrack() && other.isVideoRow() -> found.getOrPut(p) { SongVideo(p, o, timeMapOf(c)) }
+                    other.isAudioTrack() && primary.isVideoRow() -> found.getOrPut(o) { SongVideo(o, p, timeMapOf(c)?.inverted()) }
+                }
+            }
+        }
+        if (askedId != null && askedId !in found &&
+            collectRenderers(root, "playlistPanelVideoRenderer").any { it.s("videoId") == askedId && it.isAudioTrack() }
+        ) {
+            found[askedId] = SongVideo(askedId, null, null)
+        }
+        return found.values.toList()
+    }
+
     /**
      * A counterpart's `segmentMap`: primary-side start, counterpart-side start
      * and length of every stretch the two share. The numbers are int64s, which

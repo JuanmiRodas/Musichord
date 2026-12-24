@@ -256,6 +256,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // snapshot below is turned back into queue items.
         OriginalVersion.init(this)
         com.music.bitchord.playback.YouTubeRefusals.init(this)
+        com.music.bitchord.data.video.SongVideos.init(this)
         // BitChord Audio: a song YouTube Music blocks here is never asked of it, whoever asks.
         com.music.bitchord.data.innertube.StreamResolver.blockedHere = { id ->
             if (com.music.bitchord.data.library.LibraryLinks.isBlocked(id)) getString(R.string.youtube_blocked_here) else null

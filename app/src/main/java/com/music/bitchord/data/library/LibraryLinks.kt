@@ -9,6 +9,7 @@ import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.catalog.SeriesCatalog
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.VersionTimeMap
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.NotSame
 import com.music.bitchord.data.webdav.WebDavClient
@@ -92,6 +93,11 @@ object LibraryLinks {
         val sure: List<String> = emptyList(),
         /** Those YouTube Music doesn't play in this country ("blk"): linked and liked as any other, never asked for their sound. */
         val blocked: List<String> = emptyList(),
+        /** The music video YouTube Music pairs with the song ("mv"), and how the two line up ("mvt"). */
+        val video: String? = null,
+        val videoMap: VersionTimeMap? = null,
+        /** YouTube Music was asked for that pair: with no [video], it has none ("mv": null). */
+        val videoAsked: Boolean = false,
     )
 
     @Volatile private var dir: File? = null
@@ -210,6 +216,7 @@ object LibraryLinks {
         var withOld = 0
         var dropped = 0
         var blocked = 0
+        var withVideo = 0
         db.beginTransaction()
         val ok = try {
             db.execSQL("DELETE FROM recs")
@@ -240,6 +247,7 @@ object LibraryLinks {
                 rec.old.forEach { put(keyNew, key(it), i) }
                 put(keyNew, "id:" + rec.id, i)
                 if (rec.ytm.isNotEmpty()) withYt++
+                if (rec.video != null) withVideo++
                 if (rec.also.isNotEmpty()) multi++
                 if (rec.old.isNotEmpty()) withOld++
             }
@@ -255,7 +263,7 @@ object LibraryLinks {
         blockedKnown.evictAll()
         appliedFor = null
         if (dropped > 0) TrackLog.d(TAG, "song links ($from): $dropped places by another artist left out of their recording")
-        TrackLog.d(TAG, "song links ($from): $n recordings, $keys ids — $withYt with a YouTube song, $multi on more than one album, $withOld with old addresses, $blocked YouTube songs not played here (kept in the database, looked up per song)")
+        TrackLog.d(TAG, "song links ($from): $n recordings, $keys ids — $withYt with a YouTube song, $withVideo with its music video, $multi on more than one album, $withOld with old addresses, $blocked YouTube songs not played here (kept in the database, looked up per song)")
         _version.value = _version.value + 1
         runCatching { apply() }
         return true
@@ -280,6 +288,9 @@ object LibraryLinks {
             old = strings(s.optJSONArray("o")),
             sure = strings(s.optJSONArray("v")),
             blocked = strings(s.optJSONArray("blk")),
+            video = if (s.isNull("mv")) null else s.optString("mv").takeIf { it.isNotBlank() },
+            videoMap = com.music.bitchord.data.video.SongVideos.mapOf(s.optJSONArray("mvt")),
+            videoAsked = s.has("mv"),
         )
     }
 
@@ -405,6 +416,15 @@ object LibraryLinks {
             sourceQuality = if (rec.kbps > 0) "${if (ext == "M4A") "AAC" else ext} · ${rec.kbps} kbps" else null,
         )
     }
+
+    /**
+     * BitChord Audio: the recording [song] is, for its music video ([Rec.video]) — by its own id or
+     * that of the song it plays in place of. Null when the links don't know it, or it is another.
+     */
+    fun videoRecOf(song: Song, originId: String?): Rec? =
+        listOfNotNull(song.videoId, originId).distinct().firstNotNullOfOrNull { id ->
+            recFor(id)?.takeUnless { otherRecording(it, id, likedById(), song) }
+        }
 
     /** The YouTube ids of the recording of [id] (the liked one first). */
     fun youTubeIdsOf(id: String?): List<String> {

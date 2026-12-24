@@ -102,6 +102,20 @@ class VersionPairTest {
         assertNull(InnertubeParser.parseVersionPair(plain, "omv1", wantAudio = true))
     }
 
+    /** BitChord Audio: every row's pair is kept, whichever way round it comes; "none" only for the song asked about. */
+    @Test
+    fun songVideos_fromAWholeQueue() {
+        val lone = panel("atv2", "Other", "MUSIC_VIDEO_TYPE_ATV", "Artist • Album • 2024")
+        val queue = Json.parseToJsonElement("""{ "a": ${wrapper(video, audio)}, "b": [ $lone ] }""")
+
+        val asked = InnertubeParser.parseSongVideos(queue, "atv2")
+        assertEquals(listOf("atv1" to "omv1", "atv2" to null), asked.map { it.songId to it.videoId })
+        assertEquals(42_000L, asked.first().timeMap!!.map(30_000L))
+        assertEquals(listOf("atv1"), InnertubeParser.parseSongVideos(queue, "atv1").map { it.songId })
+        assertEquals(listOf("atv1"), InnertubeParser.parseSongVideos(queue, "missing").map { it.songId })
+        assertEquals(emptyList(), InnertubeParser.parseSongVideos(Json.parseToJsonElement("""{ "c": [ $video ] }"""), "omv1"))
+    }
+
     @Test
     fun timeMap_landsWhereTheMusicResumesOutsideAStretch() {
         val map = VersionTimeMap(

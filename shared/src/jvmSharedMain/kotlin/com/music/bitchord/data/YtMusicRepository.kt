@@ -556,6 +556,14 @@ object YtMusicRepository {
         return pair.song
     }
 
+    /**
+     * BitChord Audio: asks YouTube Music which music video it pairs with the song [songId]. The
+     * answer, "none" too, reaches [Innertube.onSongVideos]. Not asked signed out: it pairs nothing then.
+     */
+    suspend fun askSongVideo(songId: String) {
+        if (Innertube.cookie != null) call("video pair") { Innertube.next(songId) }
+    }
+
     /** Signed-in profile for the settings header. Null when signed out. */
     suspend fun account(): Result<Account> = call("account") {
         InnertubeParser.parseAccount(Innertube.accountMenu())

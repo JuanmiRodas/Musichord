@@ -648,6 +648,15 @@ object Innertube {
         put("videoId", videoId)
         put("playlistId", "RDAMVM$videoId")
         put("isAudioOnly", true)
+    }.also { noteSongVideos(it, videoId) }
+
+    /** BitChord Audio: told the song/video pairs every watch queue brings, so none is asked for again. Set by the app. */
+    @Volatile var onSongVideos: ((List<InnertubeParser.SongVideo>) -> Unit)? = null
+
+    private fun noteSongVideos(answer: JsonObject, askedId: String?) {
+        val tell = onSongVideos ?: return
+        if (cookie == null) return
+        runCatching { InnertubeParser.parseSongVideos(answer, askedId).takeIf { it.isNotEmpty() }?.let(tell) }
     }
 
     /**
@@ -703,7 +712,7 @@ object Innertube {
             put("playlistId", playlistId)
             params?.let { put("params", it) }
             put("isAudioOnly", true)
-        }
+        }.also { noteSongVideos(it, null) }
 
     /** Timed caption transcript used as a last-resort lyrics source. */
     suspend fun transcript(videoId: String): JsonObject = postMusic("get_transcript") {
