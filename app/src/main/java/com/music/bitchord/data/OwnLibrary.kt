@@ -240,7 +240,9 @@ object OwnLibrary {
         tracks.firstOrNull()?.let { com.music.bitchord.data.covers.CoverOverrides.get(it) }?.let { return it }
         // BitChord Audio: the cover the library chose for the album (covers.json), not a file's —
         // when the folder is the album's: a loose song's ("Remixes") has another record's cover.
-        val (theirs, loose) = tracks.filter(::isPcloud).partition { t -> releaseFolder(t.videoId)?.let { isFolderOf(name, it) } != false }
+        val (theirs, loose) = tracks.filter(::isPcloud).partition { t ->
+            releaseFolder(t.videoId)?.let { isFolderOf(name, it) } != false || com.music.bitchord.data.webdav.LibraryIndex.oneAlbumBeside(t.videoId)
+        }
         val covers = com.music.bitchord.data.library.LibraryCovers
         theirs.firstNotNullOfOrNull { covers.coverFor(it.videoId) }?.let { return it }
         com.music.bitchord.data.AlbumReference.coverOf(name, tracks)?.let { return it }
@@ -441,7 +443,39 @@ object OwnLibrary {
 
     /** The releases among [tracks], files with the album name [name]: one when it is a compilation's. */
     internal fun releasesNamed(name: String, tracks: List<Song>): List<List<Song>> =
-        if (tracks.size < 2 || isCompilationName(name)) listOf(tracks).filter { it.isNotEmpty() } else releasesOf(tracks)
+        if (tracks.size < 2) listOf(tracks).filter { it.isNotEmpty() }
+        else if (isCompilationName(name)) compilationsNamed(name, tracks, { releaseFolder(it.videoId) }) { com.music.bitchord.data.library.Releases.cachedAlbumOfFolder(it)?.id }
+        else releasesOf(tracks)
+
+    /**
+     * BitChord Audio: the files of a compilation's [name] are one album wherever they are kept — but
+     * two folders of that name, by nobody in common and [linked] to different releases (or, not
+     * linked, of different years), are two (a collection and its version in Spanish). The loose files go with the one they share an artist
+     * with, or else with the longest.
+     */
+    internal fun compilationsNamed(name: String, tracks: List<Song>, folder: (Song) -> String?, linked: (String) -> String?): List<List<Song>> {
+        val folders = tracks.groupBy(folder)
+        val homes = folders.filterKeys { it != null && folderNames(name, listOf(it.substringAfterLast('/'))) }
+        if (homes.size < 2) return listOf(tracks)
+        class Home(val id: String?, val year: String?, val names: HashSet<String>, val songs: ArrayList<Song>)
+        val out = ArrayList<Home>()
+        for ((f, songs) in homes.entries.sortedByDescending { it.value.size }) {
+            // A folder of its own ("dir:…") is one linked to nothing, not another release.
+            val id = linked(f!!)?.takeUnless { it.startsWith("dir:") }
+            val year = FOLDER_YEAR.find(f.substringAfterLast('/'))?.value
+            val names = songs.flatMapTo(HashSet()) { namesIn(it.artist) }
+            val same = out.firstOrNull { h ->
+                (if (id != null && h.id != null) id == h.id else year == null || h.year == null || year == h.year) || names.any { a -> h.names.any { samePerson(a, it) } } }
+            if (same == null) out += Home(id, year, names, ArrayList(songs)) else { same.names += names; same.songs += songs }
+        }
+        if (out.size < 2) return listOf(tracks)
+        for ((f, songs) in folders) if (f !in homes) for (s in songs) {
+            (out.firstOrNull { h -> namesIn(s.artist).any { a -> h.names.any { samePerson(a, it) } } } ?: out.maxBy { it.songs.size }).songs += s
+        }
+        return out.map { it.songs }
+    }
+
+    private val FOLDER_YEAR = Regex("""^(19|20)\d{2}(?= - )""")
 
     /** The one of [releases] that [by] is on; without a name, the one with the most songs. None when [by] is on none. */
     internal fun releaseBy(releases: List<List<Song>>, by: String?): List<Song> =
@@ -471,7 +505,7 @@ object OwnLibrary {
         val id = (if (compilation) OWN_ALBUM + ALL_ARTISTS + SEP + name else pageOf(name, tracks)) ?: return null
         val artists = tracks.groupingBy { mainName(it.artist) }.eachCount()
         // An album with guests under a long name ("… (The Moonlight Edition)") is still its artist's.
-        val by = if (compilation) SearchAlbums.artistOf(tracks.map { it.artist }) ?: VARIOUS else artists.maxByOrNull { it.value }!!.key
+        val by = SearchAlbums.artistOf(tracks.map { it.artist }) ?: if (compilation) VARIOUS else artists.maxByOrNull { it.value }!!.key
         val mapped = com.music.bitchord.data.library.Releases.cachedAlbumFor(tracks)?.takeIf { sameAlbum(it.title, name) }
         val held = mapped?.takeIf { it.onYouTube }?.let { ArtistReleases.kept(it.id) }
         val listed = AlbumReference.knownTracks(name, tracks)?.map { it.title }?.takeIf { it.isNotEmpty() }
@@ -510,7 +544,7 @@ object OwnLibrary {
             val artists = tracks.map { OwnFileMatcher.key(mainName(it.artist)) }.distinct().size
             if (LibraryAlbums.isNoAlbum(name, artists)) return@flatMap emptyList()
             // A compilation's songs are one album, whoever sings each.
-            if (isCompilationName(name) && artists >= 2) listOfNotNull(ownAlbum(name, tracks, compilation = true))
+            if (isCompilationName(name) && artists >= 2) releasesNamed(name, tracks).let { r -> r.mapNotNull { ownAlbum(name, it, compilation = r.size == 1) } }
             else releasesOf(tracks).mapNotNull { ownAlbum(it.first().albumName!!.trim(), it, compilation = false) }
         }
             // One card for each page (two with the same one closed the app when the shelf was

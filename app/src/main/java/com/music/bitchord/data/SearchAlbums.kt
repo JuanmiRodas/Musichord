@@ -59,9 +59,15 @@ object SearchAlbums {
         val names = named.map { OwnLibrary.namesIn(it).distinctBy(OwnFileMatcher::key) }
         val count = names.flatten().groupingBy(OwnFileMatcher::key).eachCount()
         val first = names.mapNotNull { it.firstOrNull() }.groupingBy(OwnFileMatcher::key).eachCount()
-        val key = count.filter { it.value * 2 > named.size }.keys.maxWithOrNull(compareBy({ count[it] }, { first[it] ?: 0 })) ?: return null
-        return names.flatten().first { OwnFileMatcher.key(it) == key }
+        val key = count.filter { it.value * 2 > named.size }.keys.maxWithOrNull(compareBy({ count[it] }, { first[it] ?: 0 }))
+        if (key != null) return names.flatten().first { OwnFileMatcher.key(it) == key }
+        // One artist written in several ways ("Yusuke", "Yusuke (遊助)").
+        val leads = names.mapNotNull { it.firstOrNull() }
+        return leads.distinctBy(OwnFileMatcher::key).take(MANY).firstOrNull { a -> leads.count { OwnLibrary.samePerson(a, it) } * 2 > named.size }
     }
+
+    /** Among more names than these, no one's is on most of the songs. */
+    private const val MANY = 12
 
     /** The rows of a search: [mine] first, and what is left of YouTube Music's [theirs]. */
     class Merged(val mine: List<BrowseItem>, val taken: Set<String>)

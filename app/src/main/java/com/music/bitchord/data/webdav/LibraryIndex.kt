@@ -442,6 +442,12 @@ object LibraryIndex {
         return read("SELECT json FROM songs WHERE artist_key = ? ORDER BY pos", arrayOf(k))
     }
 
+    /** BitChord Audio: whether all the files in the folder of the file [id] are of one album. */
+    fun oneAlbumBeside(id: String): Boolean = runCatching {
+        db()?.rawQuery("SELECT COUNT(*) FROM (SELECT DISTINCT album_key FROM songs WHERE folder = ? LIMIT 2)", arrayOf(folderOf(id)))
+            ?.use { c -> c.moveToFirst() && c.getInt(0) == 1 }
+    }.getOrNull() ?: false
+
     /** The songs in [folder] (the file's folder address, without the id prefix) and below it. */
     fun inFolder(folder: String): List<Song> {
         val f = folder.removePrefix("webdav:").trimEnd('/')
