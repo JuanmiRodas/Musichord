@@ -61,6 +61,13 @@ object LikesImport {
 
     fun hides(song: Song): Boolean = hidden.isNotEmpty() && letters(song.title + song.artist) in hidden
 
+    /**
+     * Whether you took [song] away (in the reviewer, by its id or its name, or un-liked for good) and
+     * haven't liked it since: no like of another song is passed to it. Your own like of it wins.
+     */
+    fun takenAway(song: Song): Boolean = song.videoId !in LikedMusicCache.likedIds.value &&
+        (LikedMusicCache.replaced(song.videoId) || song.videoId in hidden || hides(song))
+
     fun init(context: Context) {
         if (prefs != null) return
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

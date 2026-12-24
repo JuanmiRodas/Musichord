@@ -37,7 +37,8 @@ internal object YouTubeCatalogue {
         val seen = HashSet<String>()
         suspend fun among(ids: List<String>): Song? {
             // A release lists a song's music video in its place when it has one: the song YouTube pairs with it.
-            for (id in ids) if (seen.add(id)) pick(tracksOf(id))?.let { return YtMusicRepository.songReleaseOf(it) ?: it }
+            for (id in ids) if (seen.add(id)) pick(tracksOf(id))?.let { YtMusicRepository.songReleaseOf(it) ?: it }
+                ?.takeUnless(com.music.bitchord.data.library.LikesImport::takenAway)?.let { return it }
             return null
         }
 

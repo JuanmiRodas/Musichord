@@ -711,7 +711,7 @@ object LocalLikes {
         if (!video) {
             for (id in runCatching { com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(song.videoId) }.getOrDefault(emptyList())) {
                 if (id == song.videoId) continue
-                sameOnYouTube(song, id)?.let {
+                sameOnYouTube(song, id)?.takeUnless(com.music.bitchord.data.library.LikesImport::takenAway)?.let {
                     TrackLog.d("BitChord", "likes: '${song.title}' · ${song.artist} is $id by the song links")
                     return it
                 }
@@ -723,7 +723,7 @@ object LocalLikes {
         // "Artist - Title": the artist's name alone is no title.
         val keys = OwnFileMatcher.titleKeys(title).let { k -> if (video && k.size > 1) k - artists.map(OwnFileMatcher::key).toSet() else k }
         fun fitting(rows: List<Song>) = rows.filter { r ->
-            r.videoId != song.videoId && !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId) &&
+            r.videoId != song.videoId && !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId) && !com.music.bitchord.data.library.LikesImport.takenAway(r) &&
                 OwnFileMatcher.kindsOf(title, song.albumName) == OwnFileMatcher.kindsOf(r.title, r.albumName) &&
                 !com.music.bitchord.data.sources.RecordingIdentity.otherNumber(title, r.title) &&
                 seconds(r).let { seconds == null || it == null || kotlin.math.abs(seconds - it) <= 4 }
@@ -802,7 +802,7 @@ object LocalLikes {
         for (q in names.queries(song.artist).take(3)) {
             songsFor(q).firstOrNull { r ->
                 val rSec = seconds(r)
-                r.videoId != song.videoId && !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId) &&
+                r.videoId != song.videoId && !com.music.bitchord.data.sources.NotSame.blocked(song.videoId, r.videoId) && !com.music.bitchord.data.library.LikesImport.takenAway(r) &&
                     !com.music.bitchord.data.sources.RecordingIdentity.otherNumber(title, r.title) &&
                     keysOf(r.title).any { it in keys } &&
                     (seconds == null || rSec == null || kotlin.math.abs(seconds - rSec) <= 3) &&
