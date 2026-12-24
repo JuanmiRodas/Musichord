@@ -539,6 +539,9 @@ object Downloads {
                 if (DownloadStore.delete(context, uri)) gone += id
             }
             if (here.isNotEmpty()) forget(here)
+            // BitChord Audio: a download deleted is never replaced by a file taken back by its name:
+            // '風 - Kaze', deleted for its wrong sound, took back another copy of that sound 7 s later.
+            noAdopting(here)
         }
         gone
     }
@@ -2393,7 +2396,18 @@ object Downloads {
      * leave the old copy in place and report the new one as never saved.
      */
     private fun notTheOld(videoId: String, uri: Uri): Boolean =
-        _saved.value[videoId] != uri.toString() && !refusedFor(videoId, uri.toString())
+        _saved.value[videoId] != uri.toString() && !refusedFor(videoId, uri.toString()) && !adoptingRefused(videoId)
+
+    private const val KEY_NO_ADOPT = "no_adopt"
+
+    private fun noAdopting(videoIds: Collection<String>) {
+        if (videoIds.isEmpty()) return
+        val p = adoptedPrefs() ?: return
+        p.edit().putStringSet(KEY_NO_ADOPT, p.getStringSet(KEY_NO_ADOPT, emptySet()).orEmpty() + videoIds).apply()
+    }
+
+    private fun adoptingRefused(videoId: String): Boolean =
+        adoptedPrefs()?.getStringSet(KEY_NO_ADOPT, emptySet())?.contains(videoId) == true
 
     // ---- Taken back by name, to be heard -------------------------------------------------------
 
