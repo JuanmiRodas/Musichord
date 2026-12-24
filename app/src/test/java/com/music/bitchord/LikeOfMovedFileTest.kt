@@ -7,6 +7,7 @@ import java.text.Normalizer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -41,5 +42,17 @@ class LikeOfMovedFileTest {
         assertTrue(LocalLikes.otherVersion(original, song("Precious Time, Glory Days 2018", "4:13")))
         assertTrue(LocalLikes.otherVersion(original, song("Precious Time, Glory Days", "4:17")))
         assertFalse(LocalLikes.otherVersion(original, song("Precious Time, Glory Days", "4:14")))
+    }
+
+    @Test fun `a like is found under its file however the address is written`() {
+        val path = "Biblioteca/Serie/01 - タキシード・ミラージュ.mp3"
+        val apart = id(path, Normalizer.Form.NFD)
+        assertNull(LocalLikes.likedAs(apart))
+        LocalLikes.put(song("Tuxedo Mirage", "4:00").copy(videoId = apart), 100L)
+        try {
+            assertEquals(apart, LocalLikes.likedAs(id(path, Normalizer.Form.NFC)))
+        } finally {
+            LocalLikes.take(listOf(apart))
+        }
     }
 }

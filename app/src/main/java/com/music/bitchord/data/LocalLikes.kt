@@ -271,7 +271,7 @@ object LocalLikes {
     fun moveLike(oldId: String, now: Song, why: String): Boolean {
         val old = _liked.value[oldId] ?: return false
         if (now.videoId == oldId || _liked.value.containsKey(now.videoId)) return false
-        if (unlikedHere(now.videoId)) {
+        if (refuses(now.videoId, likedTime(oldId))) {
             TrackLog.d("BitChord", "likes: '${old.title}' not moved to $why — that copy was un-liked")
             return false
         }
@@ -280,6 +280,9 @@ object LocalLikes {
         CloudBackup.soon(PREFS)
         return true
     }
+
+    /** The id a like here of the file [id] is kept under, however its address is written; null when it isn't liked here. */
+    fun likedAs(id: String): String? = address(id).let { at -> _liked.value.keys.firstOrNull { address(it) == at } }
 
     /** The like of [old] held by [now] from here on: its date and its place kept, with the cover or length [now] lacks. */
     private fun carry(old: Song, now: Song): Song {

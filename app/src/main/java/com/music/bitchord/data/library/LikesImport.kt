@@ -36,6 +36,9 @@ import java.io.File
  * } ] }
  * ```
  *
+ * A key `reviewer:mover:…` moves the like of the file `from` onto the file `f`, with its date and
+ * its place in the list: another copy of the same recording was holding it.
+ *
  * Each like is applied once: liked in YouTube Music when it has a YouTube song (one at a
  * time, 4 s apart, on Wi-Fi), with your file tied to it; a local like on your file when
  * YouTube Music hasn't the song. A song you un-liked in the app is left alone. The file is
@@ -156,7 +159,7 @@ object LikesImport {
             for (i in 0 until likes.length()) {
                 val o = likes.optJSONObject(i) ?: continue
                 val k = o.optString("key")
-                if (k.startsWith(REMOVE)) continue
+                if (k.startsWith(REMOVE) || k.startsWith(MOVE)) continue
                 runCatching {
                     val file = fileSongOf(o) ?: return@runCatching
                     val mine = LocalLikes.liked.value[file.videoId] ?: return@runCatching
@@ -177,6 +180,10 @@ object LikesImport {
         for (i in 0 until likes.length()) {
             val o = likes.optJSONObject(i) ?: continue
             val key = o.optString("key").ifBlank { o.optString("f").ifBlank { o.optString("y") } }.takeIf { it.isNotBlank() } ?: continue
+            if (key.startsWith(MOVE)) {
+                if (!p.getBoolean("m:$key", false) && moveToFile(o)) p.edit().putBoolean("m:$key", true).apply()
+                continue
+            }
             // BitChord Audio: a song the reviewer replaced (a cover, a TV size… liked on YouTube
             // Music) by the library's file — applied as a replacement, also when it was once
             // applied as a plain like.
@@ -263,6 +270,7 @@ object LikesImport {
         for (i in 0 until likes.length()) {
             val o = likes.optJSONObject(i) ?: continue
             val key = o.optString("key")
+            if (key.startsWith(MOVE)) continue
             val name = "'${o.optString("t")}' · ${o.optString("a")}"
             if (key.startsWith(REMOVE)) {
                 total++
@@ -355,6 +363,23 @@ object LikesImport {
 
     private const val REPLACE = "reviewer:sustituir:"
     private const val REMOVE = "reviewer:quitar:"
+    private const val MOVE = "reviewer:mover:"
+
+    /**
+     * The like kept here of the file `from` moved onto the file `f`. True when there is nothing
+     * left to do; false while the library listed here hasn't the file, to be tried on a later run.
+     */
+    private fun moveToFile(o: JSONObject): Boolean {
+        val from = o.optString("from").takeIf { it.isNotBlank() }?.let(LibraryLinks::fileIdOf) ?: return true
+        val held = LocalLikes.likedAs(from) ?: return true
+        val to = o.optString("f").takeIf { it.isNotBlank() }?.let(LibraryLinks::fileIdOf) ?: return true
+        val file = com.music.bitchord.data.webdav.WebDavRepository.song(to) ?: run {
+            TrackLog.d(TAG, "likes import: '${o.optString("t")}' not moved yet — its file isn't in the library listed here")
+            return false
+        }
+        LocalLikes.moveLike(held, file, "the file the reviewer names")
+        return true
+    }
 
     /**
      * BitChord Audio: the reviewer's «quitar»: the liked song (`y`, or named by the key as
