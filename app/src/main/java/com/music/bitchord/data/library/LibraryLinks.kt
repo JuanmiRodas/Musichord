@@ -22,8 +22,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.debounce
-import kotlinx.coroutines.flow.distinctUntilChanged
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -172,7 +170,7 @@ object LibraryLinks {
             // The hearts follow Liked Music as it loads and changes.
             launch {
                 // BitChord Audio: once Liked Music has settled (it loads in steps), not at each step.
-                LikedMusicCache.likedIds.map { it.size }.distinctUntilChanged().debounce(3_000).collect { runCatching { apply() } }
+                LikedMusicCache.likedIds.debounce(3_000).collect { runCatching { apply() } }
             }
             // BitChord Audio: re-apply aliases whenever the user unlinks a pair or cloud backup restores NotSame.
             launch {
@@ -566,8 +564,27 @@ object LibraryLinks {
     /** BitChord Audio: a liked, seen, or supplied song of [rec] that is actually another recording. */
     private fun otherRecording(rec: Rec, id: String, likedSongs: Map<String, Song>, hint: Song? = null): Boolean {
         val song = hint?.takeIf { it.videoId == id } ?: likedSongs[id] ?: LocalLikes.seenSong(id) ?: return false
-        return isOtherRecording(rec, song)
+        return verdict(rec, song)
     }
+
+    private class Verdict(val rec: Rec, val song: Song, val other: Boolean)
+
+    /** What [isOtherRecording] said of the songs in the last [apply], by id: it is asked again only of what changed. */
+    @Volatile private var verdicts: Map<String, Verdict> = emptyMap()
+    /** The [apply] going on writes those it uses here, so the ones nobody asks about any more go. */
+    private val asking = ThreadLocal<HashMap<String, Verdict>>()
+    @Volatile private var verdictsWithReadings = false
+
+    private fun verdict(rec: Rec, song: Song): Boolean {
+        val now = asking.get() ?: return isOtherRecording(rec, song)
+        val v = (now[song.videoId] ?: verdicts[song.videoId])?.takeIf { (it.rec === rec || it.rec.sameAs(rec)) && it.song == song }
+            ?: Verdict(rec, song, isOtherRecording(rec, song))
+        now[song.videoId] = v
+        return v.other
+    }
+
+    /** Names, length and the ids heard to be the same: all [isOtherRecording] goes by. */
+    private fun Rec.sameAs(o: Rec) = file == o.file && title == o.title && artist == o.artist && album == o.album && seconds == o.seconds && sure == o.sure
 
     /** BitChord Audio: the id a heart on [rec] goes to (see [canonicalOf]), or null. */
     private fun canonical(rec: Rec, liked: Set<String>, local: Set<String>, likedSongs: Map<String, Song>): String? {
@@ -587,12 +604,29 @@ object LibraryLinks {
      * here), one indexed row each, not every recording of the library. Any other song's links
      * are looked up when it is asked for ([canonicalOf], [membersOf]).
      */
+    @Synchronized
     private fun apply() {
         if (helper == null || count() == 0) return
         val liked = LikedMusicCache.likedIds.value
-        val signature = "${_version.value}|${liked.size}|${LocalLikes.liked.value.size}|${NotSame.version.value}"
+        // Which songs, not only how many: one like in another's place is a change too.
+        val signature = "${_version.value}|${liked.size}.${liked.hashCode()}|${LocalLikes.liked.value.size}.${LocalLikes.liked.value.keys.hashCode()}|${NotSame.version.value}"
         if (signature == appliedFor) return
         appliedFor = signature
+        // Until the reading dictionary is there a name in kanji can be judged wrongly: asked again then.
+        val readings = com.music.bitchord.data.sources.JapaneseReading.ready
+        if (readings != verdictsWithReadings) verdicts = emptyMap()
+        verdictsWithReadings = readings
+        val asked = HashMap<String, Verdict>(verdicts.size * 2)
+        asking.set(asked)
+        try {
+            applyTo(liked)
+            verdicts = asked
+        } finally {
+            asking.remove()
+        }
+    }
+
+    private fun applyTo(liked: Set<String>) {
         val pairs = HashMap<String, String>()
         var moved = 0
         val likedSongs = likedById()
