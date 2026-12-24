@@ -461,7 +461,7 @@ object OwnLibrary {
         val various = com.music.bitchord.data.library.LibraryLinks.VARIOUS
         // The name only has to tell when the library doesn't say whose each song's album is.
         if (isCompilationName(name) && tracks.any { s -> by(s).let { it == null || it == various } }) return compilationsNamed(name, tracks, folder, linked)
-        return releasesOf(tracks, by, folder).flatMap { r -> if (r.any { by(it) == various }) compilationsNamed(name, r, folder, linked) else listOf(r) }
+        return releasesOf(tracks, by, folder).flatMap { r -> if (r.any { by(it) != null }) compilationsNamed(name, r, folder, linked) else listOf(r) }
     }
 
     /**

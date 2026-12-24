@@ -102,6 +102,13 @@ class SearchAlbumsTest {
         assertEquals(2, releases.size)
     }
 
+    @Test fun `two records of a song by others are two, though the library gives both to its author`() {
+        val folders = mapOf("a" to "Singles/2021 - Song - One", "b" to "Singles/2022 - Song - Two", "c" to "Singles/2021 - Song - One")
+        fun ids(vararg t: Song) = OwnLibrary.releasesNamed("Song", t.toList(), { "Author" }, { folders[it.videoId] }) { null }.map { r -> r.map { it.videoId } }
+        assertEquals(listOf(listOf("a", "c"), listOf("b")), ids(song("a", "One"), song("b", "Two"), song("c", "Guest")))
+        assertEquals(1, ids(song("a", "Author"), song("b", "Author feat. Two")).size)
+    }
+
     @Test fun `each song finds the cover of its release`() {
         val covers = com.music.bitchord.data.library.TrackCovers((1..500).associate { com.music.bitchord.data.library.TrackCovers.key("song-$it") to "img/${it % 7}.jpg" })
         for (i in 1..500) assertEquals("img/${i % 7}.jpg", covers.of("song-$i"))
