@@ -189,10 +189,19 @@ object LibraryQuality {
 
     /** A doubted download is playing: put right as soon as another song is on, not at night. */
     fun correctAfterPlaying(context: Context, videoId: String) {
-        if (!AudioCheck.doubted(videoId) || !correcting.add(videoId)) return
+        // BitChord Audio: a download taken back by its file's name is heard the first time it plays,
+        // not only on its night: '風 - Kaze' went on playing the Digimon ending all morning.
+        val takenBack = runCatching { videoId in Downloads.adoptedToHear() }.getOrDefault(false)
+        if ((!AudioCheck.doubted(videoId) && !takenBack) || !correcting.add(videoId)) return
         scope.launch {
             try {
                 val s = Downloads.savedMetadataSongs().firstOrNull { it.videoId == videoId } ?: return@launch
+                if (takenBack) {
+                    val putRight = hearAdopted(context.applicationContext, s)
+                    TrackLog.d(TAG, "taken back by name: '${s.title}' heard after playing — " +
+                        when (putRight) { true -> "another song, put right"; false -> "the song"; null -> "not heard yet" })
+                    return@launch
+                }
                 correct(context.applicationContext, s)
             } catch (e: Exception) {
                 if (e is kotlinx.coroutines.CancellationException) throw e
