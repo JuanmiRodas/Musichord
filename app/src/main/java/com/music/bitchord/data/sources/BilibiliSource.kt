@@ -49,9 +49,9 @@ class BilibiliSource(
                 videoId = SourceRegistry.trackKey(config.id, hit.bvid),
                 title = title,
                 // The credit an upload carries is anywhere: a 【tag】, "Artist - Title",
-                // or only the uploader. All of them, so a shared artist is found.
-                artist = (artists + hit.author).filter { it.isNotBlank() }.distinct().joinToString(", ")
-                    .ifBlank { "Unknown Artist" },
+                // or only the uploader: that one kept as such, to match by.
+                artist = artists.filter { it.isNotBlank() }.distinct().joinToString(", ").ifBlank { "Unknown Artist" },
+                upload = hit.author.ifBlank { null }?.let { com.music.bitchord.data.model.Upload(hit.title, it) },
                 thumbnailUrl = hit.thumbnail,
                 durationText = hit.durationText,
                 sourceQuality = "LOW",

@@ -337,7 +337,7 @@ private fun ReorderRow(
                 color = palette.onBackground,
             )
             Text(
-                text = song.artist,
+                text = com.music.bitchord.data.names.DisplayNames.credit(song),
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.onBackgroundVariant,
                 maxLines = 1,

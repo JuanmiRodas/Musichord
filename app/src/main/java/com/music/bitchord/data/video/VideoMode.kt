@@ -10,6 +10,7 @@ import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.byline
 import com.music.bitchord.data.model.VersionTimeMap
 import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.sources.SongOrigins
@@ -847,7 +848,7 @@ object VideoMode {
      */
     fun officialScore(video: Song, song: Song?): Int {
         val title = video.title
-        val channel = loose(video.artist)
+        val channel = loose(video.byline)
         val songTitle = song?.title.orEmpty()
         var score = 0
         if (OFFICIAL.containsMatchIn(title)) score += 50

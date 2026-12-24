@@ -18,6 +18,7 @@ import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.ShelfItem
 import com.music.bitchord.data.model.shelfLayoutFor
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.UploadCredits
 import com.music.bitchord.data.model.SongMenu
 import com.music.bitchord.data.model.SubscriptionState
 import com.music.bitchord.data.model.UserPlaylist
@@ -793,7 +794,7 @@ object InnertubeParser {
             feedbackToken = extractFeedbackToken(renderer),
             // BitChord Audio: an album row's own number (it starts again at 1 on each disc).
             trackNumber = renderer.o("index").runs().trim().toIntOrNull(),
-        )
+        ).creditedTo(if (episode) null else uploaderIn(subtitleRuns, renderer.findString("musicVideoType"), artist))
     }
 
     /**
@@ -911,7 +912,7 @@ object InnertubeParser {
             albumName = credits.albumName,
             isVideo = rowType == "video" || thumbnails.isNotSquare(),
             isExplicit = renderer["subtitleBadges"].hasExplicitBadge(),
-        )
+        ).creditedTo(uploaderIn(subtitleRuns, renderer.o("onTap").findString("musicVideoType"), artist))
     }
 
     /**
@@ -1061,6 +1062,26 @@ object InnertubeParser {
         ArtistNameIndex.record(artists)
         return if (artists.isEmpty()) credits else credits.copy(artists = artists)
     }
+
+    /**
+     * BitChord Audio: the channel that put a song up, when all its credit names is a channel: null for
+     * one credited to an artist's page, which is what YouTube Music links a song of its catalogue and
+     * an artist's official channel to. An upload whose channel has no link is told by its [type], and
+     * is [named] as the row reads.
+     */
+    private fun uploaderIn(runs: List<JsonElement>, type: String?, named: String?): String? {
+        // An episode is its show's, a channel or not.
+        if (type?.endsWith("PODCAST_EPISODE") == true) return null
+        val links = runs.map { run ->
+            run.s("text").orEmpty().trim() to run.o("navigationEndpoint").o("browseEndpoint")
+                .o("browseEndpointContextSupportedConfigs").o("browseEndpointContextMusicConfig").s("pageType").orEmpty()
+        }
+        if (links.any { "ARTIST" in it.second }) return null
+        return links.firstOrNull { "USER_CHANNEL" in it.second }?.first?.takeIf { it.isNotEmpty() }
+            ?: named?.takeIf { type == MUSIC_VIDEO_TYPE_UGC && it.isNotBlank() }
+    }
+
+    private fun Song.creditedTo(uploader: String?): Song = if (uploader == null) this else UploadCredits.credited(this, uploader)
 
     /**
      * Every name in the artist segment, including names without a browse link.
@@ -1319,6 +1340,9 @@ object InnertubeParser {
 
     private const val MUSIC_VIDEO_TYPE_ATV = "MUSIC_VIDEO_TYPE_ATV"
 
+    /** BitChord Audio: uploaded by a user, not by the artist or their label. */
+    private const val MUSIC_VIDEO_TYPE_UGC = "MUSIC_VIDEO_TYPE_UGC"
+
     /**
      * Tracks of a watch queue (`next` response) — the AutoPlay radio mix.
      *
@@ -1384,7 +1408,7 @@ object InnertubeParser {
             // matching music video is "Artist • 417M views • 2.4M likes".
             isVideo = byline.any { it.contains("views", ignoreCase = true) },
             isExplicit = renderer.hasExplicitBadge(),
-        )
+        ).creditedTo(uploaderIn(bylineRuns, renderer.musicVideoType(), artist))
     }
 
     /**
@@ -1714,7 +1738,13 @@ object InnertubeParser {
         val resolvedBrowseId = browseId?.takeUnless { it.startsWith("MPED") }
         val thumbnails = renderer.o("thumbnailRenderer").o("musicThumbnailRenderer")
             .o("thumbnail").a("thumbnails")
-        val subtitle = renderer.o("subtitle").runs()
+        // BitChord Audio: an upload's card names its channel where a song's names the artist.
+        val subtitleRuns = renderer.o("subtitle").a("runs").orEmpty()
+        val billed = renderer.o("subtitle").runs()
+        val uploader = if (videoId == null || resolvedBrowseId != null) null
+        else uploaderIn(subtitleRuns, endpoint.findString("musicVideoType"), artistFromSubtitle(billed))
+        val names = uploader?.let { UploadCredits.namesOf(videoId!!, title, it) }
+        val subtitle = if (names == null) billed else billed.replaceFirst(uploader, names.second)
         // A card with no browse target is a playable track, not an album,
         // playlist or artist; widescreen art on one of those means it's a
         // music-video upload rather than the catalogue track, which the
@@ -1738,7 +1768,7 @@ object InnertubeParser {
             return null
         }
         return ShelfItem(
-            title = title,
+            title = names?.first ?: title,
             subtitle = subtitle,
             thumbnailUrl = thumbnails.best(),
             videoId = videoId,

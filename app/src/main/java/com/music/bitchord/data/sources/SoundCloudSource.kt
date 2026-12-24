@@ -89,6 +89,8 @@ class SoundCloudSource(
                 durationText = (raw.long("full_duration") ?: raw.long("duration"))
                     ?.let { sourceDurationText(it / 1000) },
                 sourceQuality = "LOW",
+                upload = (raw["user"] as? JsonObject)?.str("username")?.trim()?.takeIf { it.isNotEmpty() && artist.isBlank() }
+                    ?.let { com.music.bitchord.data.model.Upload(title, it) },
             )
         }
     }
@@ -239,14 +241,14 @@ class SoundCloudSource(
         fun titleAndArtist(raw: JsonObject): Pair<String, String> {
             val title = raw.str("title").orEmpty().trim()
             val publisherArtist = (raw["publisher_metadata"] as? JsonObject)?.str("artist")?.trim()
-            val uploader = (raw["user"] as? JsonObject)?.str("username")?.trim().orEmpty()
             if (!publisherArtist.isNullOrBlank()) {
                 val stripped = title.removePrefix("$publisherArtist - ").removePrefix("$publisherArtist – ")
                 return stripped.trim() to publisherArtist
             }
             val dash = Regex("""^(.+?)\s+[-–—]\s+(.+)$""").find(title)
             if (dash != null) return dash.groupValues[2].trim() to dash.groupValues[1].trim()
-            return title to uploader
+            // An account's name is no artist's.
+            return title to ""
         }
 
         fun JsonObject.str(key: String): String? =

@@ -2374,7 +2374,7 @@ private fun CompactSongRow(
                 color = if (isCurrent) palette.accent else palette.onBackground,
             )
             Text(
-                text = song.artist,
+                text = com.music.bitchord.data.names.DisplayNames.credit(song),
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.onBackgroundVariant,
                 maxLines = 1,
@@ -2439,7 +2439,7 @@ private fun SuggestedSongRow(
             )
             Spacer(Modifier.height(2.dp))
             Text(
-                text = song.artist,
+                text = com.music.bitchord.data.names.DisplayNames.credit(song),
                 style = MaterialTheme.typography.bodyMedium,
                 color = palette.onBackgroundVariant,
                 maxLines = 1,

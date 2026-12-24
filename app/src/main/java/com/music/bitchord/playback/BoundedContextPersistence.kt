@@ -480,6 +480,8 @@ object BoundedContextPersistence {
         val playbackSource: String? = null,
         val playbackSourceType: String? = null,
         val playbackSourceId: String? = null,
+        val uploadChannel: String? = null,
+        val uploadTitle: String? = null,
     ) {
         fun toSong(): Song? {
             if (videoId.isBlank()) return null
@@ -514,6 +516,7 @@ object BoundedContextPersistence {
                 playbackSource = playbackSource,
                 playbackSourceType = sourceType,
                 playbackSourceId = playbackSourceId,
+                upload = uploadChannel?.let { com.music.bitchord.data.model.Upload(uploadTitle.orEmpty(), it) },
             )
         }
 
@@ -544,6 +547,8 @@ object BoundedContextPersistence {
                 playbackSource = song.playbackSource,
                 playbackSourceType = song.playbackSourceType?.name,
                 playbackSourceId = song.playbackSourceId,
+                uploadChannel = song.upload?.channel,
+                uploadTitle = song.upload?.title,
             )
         }
     }

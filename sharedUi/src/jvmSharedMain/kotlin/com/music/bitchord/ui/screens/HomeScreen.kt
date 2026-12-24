@@ -730,6 +730,8 @@ internal fun localizeCardSubtitle(subtitle: String): String {
         val trimmed = part.trim()
         val lower = trimmed.lowercase(Locale.ROOT)
         when {
+            // BitChord Audio: an upload nobody is known to sing.
+            trimmed == com.music.bitchord.data.model.UploadCredits.NO_ARTIST -> com.music.bitchord.data.names.DisplayNames.artist(trimmed)
             trimmed.equals("Song", ignoreCase = true) || trimmed.equals("Titre", ignoreCase = true) ||
                 trimmed.equals("Bài hát", ignoreCase = true) || trimmed.equals("曲", ignoreCase = true) -> songLabel
             trimmed.equals("Single", ignoreCase = true) || trimmed.equals("Đĩa đơn", ignoreCase = true) ||

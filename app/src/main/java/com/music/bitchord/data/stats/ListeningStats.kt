@@ -186,7 +186,7 @@ object ListeningStats {
             // whoever its page opens, and crediting a feature the same as a
             // headline act puts a guest verse on a chart of what someone
             // listens to.
-            primaryArtist(song.artist)?.let { name ->
+            song.artist.takeUnless(com.music.bitchord.data.model.UploadCredits::isNobody)?.let(::primaryArtist)?.let { name ->
                 // Asked here rather than in the recorder, because here is where
                 // the credit has already been reduced to a person: asking about
                 // "Cheema Y & Gur Sidhu" gets a picture of nobody and a genre of

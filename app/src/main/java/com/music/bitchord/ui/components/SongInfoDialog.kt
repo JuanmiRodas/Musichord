@@ -84,7 +84,7 @@ internal fun SongInfoDialog(song: Song, onDismiss: () -> Unit) {
                 )
                 if (song.artist.isNotBlank()) {
                     Text(
-                        text = song.artist,
+                        text = com.music.bitchord.data.names.DisplayNames.credit(song),
                         style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 17.sp),
                         color = onSurface.copy(alpha = 0.6f),
                         textAlign = TextAlign.Center,

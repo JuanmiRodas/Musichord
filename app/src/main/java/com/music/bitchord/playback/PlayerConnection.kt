@@ -31,6 +31,7 @@ import com.music.bitchord.data.model.PlaybackSourceType
 import com.music.bitchord.data.model.QueueEntryIdentity
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.byline
 import com.music.bitchord.data.model.artworkAt
 import com.music.bitchord.data.model.youTubeThumbnailFallback
 import com.music.bitchord.data.sources.SourceKind
@@ -614,6 +615,8 @@ fun MediaItem.toSong() = Song(
     playbackSourceId = mediaMetadata.extras?.getString(EXTRA_PLAYBACK_SOURCE_ID),
     localUri = mediaMetadata.extras?.getString(EXTRA_LOCAL_URI),
     localPath = mediaMetadata.extras?.getString(EXTRA_LOCAL_PATH),
+    upload = mediaMetadata.extras?.getString(EXTRA_UPLOAD_CHANNEL)
+        ?.let { com.music.bitchord.data.model.Upload(mediaMetadata.extras?.getString(EXTRA_UPLOAD_TITLE).orEmpty(), it) },
 )
 
 internal val mediaItemTiers = java.util.Collections.synchronizedMap(java.util.WeakHashMap<MediaItem, QueueTier>())
@@ -726,6 +729,8 @@ private const val EXTRA_EXPLICIT = "bitchord.explicit"
  */
 private const val EXTRA_SOURCE_QUALITY = "bitchord.sourceQuality"
 private const val EXTRA_SOURCE_HI_RES = "bitchord.sourceHiRes"
+private const val EXTRA_UPLOAD_CHANNEL = "bitchord.uploadChannel"
+private const val EXTRA_UPLOAD_TITLE = "bitchord.uploadTitle"
 private const val EXTRA_IS_VIDEO = "bitchord.isVideo"
 private const val EXTRA_VIDEO_ORIGIN = "bitchord.isVideoOrigin"
 
@@ -783,7 +788,7 @@ private fun resolvePlaybackUri(uriString: String, localPath: String?): String {
  */
 private fun Song.matchQuery(): String = buildString {
     append("&n=").append(Uri.encode(title))
-    append("&a=").append(Uri.encode(artist))
+    append("&a=").append(Uri.encode(byline))
     TrackMatcher.secondsOf(durationText)?.let { append("&d=").append(it) }
     albumName?.takeIf { it.isNotBlank() }?.let { append("&l=").append(Uri.encode(it)) }
     isExplicit?.let { append("&e=").append(if (it) "1" else "0") }
@@ -814,7 +819,7 @@ private fun Song.ownFilePlaysInstead(): Boolean = runCatching {
         !OriginalVersion.isPinned(videoId) &&
         com.music.bitchord.data.sources.OwnFileMatcher.beatsYouTube(
             title,
-            artist,
+            byline,
             durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 },
             albumName,
             videoId,
@@ -966,6 +971,8 @@ fun Song.toMediaItem(): MediaItem {
                             EXTRA_VIDEO_ORIGIN to isVideoOrigin,
                             EXTRA_SOURCE_QUALITY to sourceQuality,
                             EXTRA_SOURCE_HI_RES to sourceHiRes,
+                            EXTRA_UPLOAD_CHANNEL to upload?.channel,
+                            EXTRA_UPLOAD_TITLE to upload?.title,
                             EXTRA_MEDIA_ID to videoId,
                             EXTRA_ORIG_TITLE to title.takeIf { shown != null },
                             EXTRA_ORIG_ARTIST to artist.takeIf { shown != null },

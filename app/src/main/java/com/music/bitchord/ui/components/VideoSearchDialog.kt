@@ -138,7 +138,7 @@ fun VideoSearchDialog(song: Song, onDismiss: () -> Unit) {
         val found = runCatching {
             when (source) {
                 Source.YOUTUBE -> VideoMode.youTube(asked, song).map {
-                    VideoHit(VideoRef(VideoRef.Site.YOUTUBE, it.videoId), it.title, it.artist, it.durationText, it.thumbnailUrl)
+                    VideoHit(VideoRef(VideoRef.Site.YOUTUBE, it.videoId), it.upload?.title ?: it.title, it.upload?.channel ?: it.artist, it.durationText, it.thumbnailUrl)
                 }
                 Source.ANIMETHEMES -> AnimeThemes.ranked(song, AnimeThemes.search(asked)).map {
                     VideoHit(

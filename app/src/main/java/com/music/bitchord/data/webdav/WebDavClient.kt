@@ -503,7 +503,7 @@ object WebDavClient {
      * file it into a folder nobody asked for.
      */
     fun uploadFileName(title: String, artist: String, extension: String): String {
-        val rawBase = if (artist.isNotBlank() && artist != "Unknown Artist") "$artist - $title" else title
+        val rawBase = if (!com.music.bitchord.data.model.UploadCredits.isNobody(artist)) "$artist - $title" else title
         val clean = rawBase
             .map { c -> if (c == '/' || c == '\\' || c.isISOControl()) '_' else c }
             .joinToString("")

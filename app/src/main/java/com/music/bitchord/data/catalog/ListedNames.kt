@@ -54,6 +54,7 @@ object ListedNames {
     fun init(context: Context) {
         if (file != null) return
         val f = File(context.filesDir, FILE).also { file = it }
+        com.music.bitchord.data.model.UploadCredits.mapped = ::mapped
         scope.launch {
             runCatching {
                 val o = JSONObject(f.takeIf { it.isFile }?.readText() ?: return@launch)
@@ -89,6 +90,19 @@ object ListedNames {
     }
 
     fun songs(songs: List<Song>): List<Song> = if (known.isEmpty()) songs else songs.map { named(it, known[it.videoId]) }
+
+    /** What the mapping calls the upload [id], from what is on the phone: nothing is waited for. */
+    private fun mapped(id: String): Pair<String, String>? =
+        known[id]?.takeIf { it.artist.isNotBlank() }?.let { it.title to it.artist }
+            ?: runCatching { LibraryLinks.recFor(id) }.getOrNull()?.takeIf { id in it.sure && it.artist.isNotBlank() }?.let { it.title to it.artist }
+
+    /** [songs] with the uploads nobody was known to sing by the names found since. */
+    fun uploads(songs: List<Song>): List<Song> {
+        if (songs.none(::nameless)) return songs
+        return songs.map { s -> if (nameless(s)) mapped(s.videoId)?.let { (t, a) -> s.copy(title = t, artist = a) } ?: s else s }
+    }
+
+    fun nameless(song: Song): Boolean = song.upload != null && com.music.bitchord.data.model.UploadCredits.isNobody(song.artist)
 
     // ── Looked up ──────────────────────────────────────────────────────────
 

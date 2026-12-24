@@ -1,6 +1,8 @@
 package com.music.bitchord.data.sources
 
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.billing
+import com.music.bitchord.data.model.byline
 import kotlin.math.abs
 import java.text.Normalizer
 import java.util.Locale
@@ -56,7 +58,7 @@ object TrackMatcher {
 
     fun targetOf(song: Song) = Target(
         song.title,
-        song.artist,
+        song.byline,
         secondsOf(song.durationText),
         song.albumName,
         song.isExplicit,
@@ -156,9 +158,9 @@ object TrackMatcher {
         if (wanted.core.isEmpty()) return null
         return candidates
             .mapNotNull { candidate ->
-                val got = parseTitle(candidate.title, candidate.artist)
+                val got = parseTitle(candidate.title, candidate.billing)
                 if (wanted.core != got.core || wanted.versions != got.versions) return@mapNotNull null
-                val artist = artistScore(target.artist, candidate.artist) ?: return@mapNotNull null
+                val artist = artistScore(target.artist, candidate.billing) ?: return@mapNotNull null
                 val duration = target.durationSec?.let { expected ->
                     secondsOf(candidate.durationText)?.let { actual -> -abs(expected - actual) }
                         ?: -120
@@ -190,7 +192,7 @@ object TrackMatcher {
             // stream URLs while a correct lossy result waits to be returned.
             .let { scored ->
                 val credited = scored.filter { (candidate, _) ->
-                    artistScore(target.artist, candidate.artist) != null
+                    artistScore(target.artist, candidate.billing) != null
                 }
                 credited.ifEmpty { scored }
             }
@@ -206,7 +208,7 @@ object TrackMatcher {
      */
     fun score(candidate: Song, target: Target): Int? {
         val wanted = parseTitle(target.title, target.artist)
-        val got = parseTitle(candidate.title, candidate.artist)
+        val got = parseTitle(candidate.title, candidate.billing)
         if (wanted.core.isBlank() || got.core.isBlank()) return null
         // Same word, different script: katakana vs romaji is bridged by
         // Hepburn transliteration; kanji has no algorithmic reading and stays
@@ -223,7 +225,7 @@ object TrackMatcher {
         // in "Angel Of Satisfaction"), and only for the same artist: with the credits
         // disagreeing too, an equal length was all that tied "FACTION" by Wienners to it, and
         // "song for you" to somebody else's "My song for you".
-        if (!sameTitle && !(isTitleWithin(wanted, got) && sharesArtist(target.artist, candidate.artist))) return null
+        if (!sameTitle && !(isTitleWithin(wanted, got) && sharesArtist(target.artist, candidate.billing))) return null
         // Direction matters both ways round: asking for the album cut must not
         // land on the live take, and asking for the live take must not land on
         // the album cut. Markers living on the release rather than the row come
@@ -250,7 +252,7 @@ object TrackMatcher {
             isKaraokeLike(target.title, target.album)
         ) return null
 
-        val creditedArtist = artistScore(target.artist, candidate.artist)
+        val creditedArtist = artistScore(target.artist, candidate.billing)
         val duration = durationScore(
             target.durationSec,
             secondsOf(candidate.durationText),
@@ -334,7 +336,7 @@ object TrackMatcher {
     fun uniquelyMostCreditedCloseMatch(candidates: List<Song>, target: Target): Song? {
         val close = candidates.filter { withinSeconds(it, target, DURATION_LIMIT_SEC) }
         if (close.size < 2) return null
-        val ranked = close.map { it to artistNames(it.artist).size }
+        val ranked = close.map { it to artistNames(it.byline).size }
         val topCredits = ranked.maxOfOrNull { it.second } ?: return null
         // A single name cannot establish that a row is the canonical recording
         // rather than a compilation's abbreviated credit.

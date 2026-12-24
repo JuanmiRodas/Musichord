@@ -593,6 +593,7 @@
     <string name="youtube_request_rejected">YouTube Music rejected the request. Try signing in again.</string>
     <string name="something_went_wrong">Something went wrong</string>
     <string name="unknown_artist">Unknown artist</string>
+    <string name="uploaded_by_channel">Channel: %1$s</string>
     <plurals name="downloads_failed_count">
         <item quantity="one">Downloads · %1$d failed</item>
         <item quantity="other">Downloads · %1$d failed</item>

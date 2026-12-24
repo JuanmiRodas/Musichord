@@ -495,7 +495,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 (mine || com.music.bitchord.data.library.LikeBook.holds(s.videoId) ||
                     !com.music.bitchord.data.library.LikesImport.hides(s)) &&
                 seen.add(s.videoId)
-        }
+        }.let(com.music.bitchord.data.catalog.ListedNames::uploads)
     }
 
     /** BitChord Audio: Liked Music as last worked out, and whose: on screen the moment its page opens. */
@@ -2619,6 +2619,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             @OptIn(kotlinx.coroutines.FlowPreview::class)
             LikedMusicCache.likedSongs.debounce(8_000).collect {
+                // BitChord Audio: liked uploads whose artist isn't known are looked for in the mapping.
+                it.filter(com.music.bitchord.data.catalog.ListedNames::nameless).take(200).map { s -> s.videoId }
+                    .let(com.music.bitchord.data.catalog.ListedNames::lookUp)
                 swapLikedVideos(it)
                 // BitChord Audio: official Latin names for your likes, in the background.
                 com.music.bitchord.data.names.OfficialNames.enqueue(it)

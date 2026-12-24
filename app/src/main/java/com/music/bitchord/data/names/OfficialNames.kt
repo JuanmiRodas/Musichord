@@ -108,6 +108,8 @@ object OfficialNames {
                 ))
             }
         }
+        DisplayNames.nobody = { context.getString(com.music.bitchord.R.string.unknown_artist) }
+        DisplayNames.channel = { context.getString(com.music.bitchord.R.string.uploaded_by_channel, it) }
         DisplayNames.latin = { kind, original, artist ->
             val k = when (kind) {
                 DisplayNames.Kind.TITLE -> Kind.TITLE

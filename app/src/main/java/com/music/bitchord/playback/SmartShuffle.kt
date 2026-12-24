@@ -11,6 +11,7 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.byline
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -124,7 +125,7 @@ object SmartShuffle {
             "インスト|オフボーカル|カラオケ|伴奏|純音樂|纯音乐",
     )
 
-    private fun artistsOf(song: Song) = song.artist.split(Regex(",|&|、| feat\\.? | ft\\.? | x | × ", RegexOption.IGNORE_CASE))
+    private fun artistsOf(song: Song) = song.byline.split(Regex(",|&|、| feat\\.? | ft\\.? | x | × ", RegexOption.IGNORE_CASE))
         .map { it.trim() }.filter { it.isNotEmpty() }
 
     fun excluded(song: Song): Boolean {
@@ -280,9 +281,9 @@ object SmartShuffle {
 
     /** BitChord Audio: a song's names, cleaned of a video's notes, each with its artist. */
     private fun nameKeys(song: Song): List<String> {
-        val artist = com.music.bitchord.data.remote.FileName.key(VideoTitles.cleanArtist(artistsOf(song).firstOrNull() ?: song.artist))
+        val artist = com.music.bitchord.data.remote.FileName.key(VideoTitles.cleanArtist(artistsOf(song).firstOrNull() ?: song.byline))
         if (artist.isEmpty()) return emptyList()
-        return VideoTitles.titleOptions(song.title, song.artist)
+        return VideoTitles.titleOptions(song.title, song.byline)
             .map { com.music.bitchord.data.remote.FileName.key(it) }
             .filter { it.length >= 2 }
             .map { "$it|$artist" }

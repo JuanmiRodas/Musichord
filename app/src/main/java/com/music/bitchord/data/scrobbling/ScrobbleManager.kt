@@ -115,6 +115,8 @@ class ScrobbleManager(
     }
 
     private fun scrobbleSong(song: Song, durationSeconds: Int) {
+        // BitChord Audio: nobody is known to sing it: not a listen of an artist called "Unknown artist".
+        if (com.music.bitchord.data.model.UploadCredits.isNobody(song.artist)) return
         val scrobbleArtist = song.artist.forScrobble()
         scope.launch {
             LastFM
@@ -134,6 +136,8 @@ class ScrobbleManager(
     }
 
     private fun updateNowPlaying(song: Song) {
+        // BitChord Audio: nobody is known to sing it: not a listen of an artist called "Unknown artist".
+        if (com.music.bitchord.data.model.UploadCredits.isNobody(song.artist)) return
         val scrobbleArtist = song.artist.forScrobble()
         scope.launch {
             LastFM

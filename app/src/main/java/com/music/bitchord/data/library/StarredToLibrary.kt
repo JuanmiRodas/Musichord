@@ -25,6 +25,7 @@ import com.music.bitchord.data.edits.TagWriter
 import com.music.bitchord.data.library.LibraryFiling.Found
 import com.music.bitchord.data.model.LikeStatus
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.UploadCredits
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.sources.JapaneseNames
 import com.music.bitchord.data.sources.JapaneseReading
@@ -297,6 +298,7 @@ object StarredToLibrary {
 
         val song = whole(starred)
         if (song.title.isBlank() || song.artist.isBlank()) return Outcome.Later(Why.FAILED, "YouTube Music doesn't say what it is")
+        if (UploadCredits.isNobody(song.artist)) return Outcome.Later(Why.FAILED, "only the channel that put it up is known, not who sings it")
         if (song !== starred) inLibrary(song)?.let { return Outcome.There(it) }
         val release = releaseOf(song)
         val drive = Drive(base, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
@@ -395,11 +397,11 @@ object StarredToLibrary {
     private suspend fun whole(s: Song): Song {
         var song = s
         if (song.isVideo) YtMusicRepository.songReleaseOf(song)?.let { song = it.copy(videoId = s.videoId) }
-        if (song.title.isBlank() || song.artist.isBlank() || song.albumId == null || song.artists.isEmpty()) {
+        if (song.title.isBlank() || UploadCredits.isNobody(song.artist) || song.albumId == null || song.artists.isEmpty()) {
             val l = YtMusicRepository.trackLinks(song.videoId).getOrThrow()
             song = song.copy(
                 title = song.title.ifBlank { l.title },
-                artist = song.artist.ifBlank { l.artist },
+                artist = song.artist.takeUnless(UploadCredits::isNobody) ?: l.artist,
                 artists = song.artists.ifEmpty { l.artists },
                 albumId = song.albumId ?: l.albumId,
                 albumName = song.albumName ?: l.albumName,

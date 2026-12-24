@@ -34,4 +34,15 @@ class ListedNamesTest {
         val out = ListedNames.named(song, names)
         assertEquals("Kaori Nazuka" to null, out.artist to out.artistId)
     }
+
+    /** An upload nobody is known to sing: neither the file's name nor its song's says its channel. */
+    @Test
+    fun `an upload's channel is not written in a download's name`() {
+        val upload = com.music.bitchord.data.model.UploadCredits.credited(
+            Song(videoId = "IbUuLxuOhkc", title = "Ending 01 (Castellano)", artist = "Desert La Spada", thumbnailUrl = null), "Desert La Spada",
+        )
+        assertEquals("Ending 01 (Castellano).m4a", com.music.bitchord.download.DownloadStore.fileNameFor(upload, "m4a"))
+        assertEquals("Ending 01 (Castellano).m4a", com.music.bitchord.data.webdav.WebDavClient.uploadFileName(upload.title, upload.artist, "m4a"))
+        assertEquals(true, ListedNames.nameless(upload))
+    }
 }

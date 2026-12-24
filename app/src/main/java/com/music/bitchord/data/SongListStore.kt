@@ -53,6 +53,7 @@ object SongListStore {
         s.albumId?.let { put("albumId", it) }
         s.albumName?.let { put("albumName", it) }
         if (s.isVideo) put("isVideo", true)
+        s.upload?.let { put("upTitle", it.title); put("upChannel", it.channel) }
         s.setVideoId?.let { put("setVideoId", it) }
         s.isExplicit?.let { put("isExplicit", it) }
         s.localUri?.let { put("localUri", it) }
@@ -107,6 +108,7 @@ object SongListStore {
                 PlaybackSourceType.entries.firstOrNull { it.name == n }
             },
             playbackSourceId = o.str("playbackSourceId"),
+            upload = o.str("upChannel")?.let { com.music.bitchord.data.model.Upload(o.str("upTitle").orEmpty(), it) },
         )
     }
 }

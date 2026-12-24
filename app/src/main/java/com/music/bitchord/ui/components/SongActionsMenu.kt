@@ -536,7 +536,7 @@ fun SongActionsMenu(
                 accent = palette.accent,
                 description = song.artist.takeIf { it.isNotBlank() },
             ) { onOpenArtist(song.artistId!!) }
-            song.artist.isNotBlank() -> ActionRow(
+            !com.music.bitchord.data.model.UploadCredits.isNobody(song.artist) -> ActionRow(
                 SfIcons.Artist,
                 stringResource(R.string.open_artist),
                 accent = palette.accent,
@@ -1256,7 +1256,7 @@ internal fun SheetTrackHeader(
                 )
             }
             Text(
-                text = song.artist,
+                text = com.music.bitchord.data.names.DisplayNames.credit(song),
                 style = MaterialTheme.typography.bodyMedium,
                 color = subtitleColor,
                 maxLines = 1,

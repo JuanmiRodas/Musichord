@@ -5,6 +5,7 @@ import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.model.SearchFilter
 import com.music.bitchord.data.model.SearchResult
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.byline
 import com.music.bitchord.data.remote.FileName
 import com.music.bitchord.data.sources.TrackMatcher
 import kotlinx.coroutines.withTimeoutOrNull
@@ -90,8 +91,8 @@ internal object VideoTitles {
     /** The catalogue song for [video], or null when nothing is close enough. */
     suspend fun findRelease(video: Song): Song? {
         found[video.videoId]?.let { return it }
-        val artist = cleanArtist(video.artist)
-        val options = titleOptions(video.title, video.artist)
+        val artist = cleanArtist(video.byline)
+        val options = titleOptions(video.title, video.byline)
         if (options.isEmpty()) return null
         for (title in options.take(3)) {
             pick(video, artist, title, options)?.let {
@@ -119,7 +120,7 @@ internal object VideoTitles {
         val keys = options.map { FileName.key(it) }.toSet()
         // A side of the title that names the artist in another script counts
         // as the artist too.
-        val artists = listOf(artist, video.artist) + options.drop(1)
+        val artists = listOf(artist, video.byline) + options.drop(1)
         val pick = TrackMatcher.best(candidates, target)
             ?: TrackMatcher.bestOfficialAudioForVideo(candidates, target)
             ?: candidates.firstOrNull { c ->

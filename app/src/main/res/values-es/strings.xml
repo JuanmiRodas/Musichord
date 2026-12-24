@@ -363,6 +363,7 @@
     <string name="youtube_request_rejected">YouTube Music rechazó la solicitud. Intenta iniciar sesión de nuevo.</string>
     <string name="something_went_wrong">Algo salió mal</string>
     <string name="unknown_artist">Artista desconocido</string>
+    <string name="uploaded_by_channel">Canal: %1$s</string>
     <plurals name="downloads_failed_count">
         <item quantity="one">Descargas · %1$d fallida</item>
         <item quantity="other">Descargas · %1$d fallidas</item>

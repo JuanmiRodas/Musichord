@@ -39,6 +39,10 @@ object MediaTagger {
 
     private const val TAG = "BitChord"
 
+    /** The artist to write in [track]'s file: none when nobody is known to be it. */
+    private fun singer(track: Song): String =
+        track.artist.takeUnless(com.music.bitchord.data.model.UploadCredits::isNobody).orEmpty()
+
     /** Long side of the embedded cover — plenty for a lock screen or a car head unit, without ballooning the file. */
     private const val COVER_MAX_SIDE = 1000
 
@@ -229,7 +233,7 @@ object MediaTagger {
                 "m4a" -> Mp4Tagger.tag(
                     Mp4Sidx.ensure(original),
                     track.title,
-                    track.artist,
+                    singer(track),
                     track.albumName,
                     plain,
                     artwork?.bytes,
@@ -239,7 +243,7 @@ object MediaTagger {
                 "flac" -> FlacTagger.tag(
                     original,
                     track.title,
-                    track.artist,
+                    singer(track),
                     track.albumName,
                     plain,
                     artwork?.bytes,
@@ -249,7 +253,7 @@ object MediaTagger {
                 else -> WebmTagger.tag(
                     original,
                     track.title,
-                    track.artist,
+                    singer(track),
                     track.albumName,
                     plain,
                     artwork?.bytes,
@@ -317,7 +321,7 @@ object MediaTagger {
         val rewrite = FlacTagger.header(
             head,
             track.title,
-            track.artist,
+            singer(track),
             track.albumName,
             lyrics,
             artwork?.bytes,

@@ -79,7 +79,8 @@ object LikedMusicCache {
 
     // BitChord Audio: lists saved before un-likes were kept out of them still hold songs
     // un-liked since (SARD UNDERGROUND covers the reviewer replaced): walked once in full.
-    private const val RESYNC = 1
+    // 2: likes kept with an upload's channel as their artist (see UploadCredits).
+    private const val RESYNC = 2
     private const val RESYNC_KEY = "~resync"
     @Volatile private var resyncDue = false
 

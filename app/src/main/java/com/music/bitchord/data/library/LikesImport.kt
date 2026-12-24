@@ -59,7 +59,9 @@ object LikesImport {
      */
     @Volatile private var hidden: Set<String> = emptySet()
 
-    fun hides(song: Song): Boolean = hidden.isNotEmpty() && letters(song.title + song.artist) in hidden
+    fun hides(song: Song): Boolean = hidden.isNotEmpty() && (letters(song.title + song.artist) in hidden ||
+        // An upload is named there as YouTube lists it, by its channel.
+        song.upload?.let { letters(it.title + it.channel) in hidden } == true)
 
     /**
      * Whether you took [song] away (in the reviewer, by its id or its name, or un-liked for good) and

@@ -1,5 +1,8 @@
 package com.music.bitchord.data.names
 
+import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.UploadCredits
+
 /**
  * BitChord Audio: names in a non-Latin script shown with their Latin form
  * beside them — "樹海の糸 · Jukai no Ito" — from the app's own names database
@@ -17,6 +20,14 @@ object DisplayNames {
 
     /** Set by the app: the Latin name for [original] (of [kind], by [artist] where it matters). */
     var latin: ((kind: Kind, original: String, artist: String?) -> Latin?)? = null
+
+    /** Set by the app, in its language: "Unknown artist", and "Channel: X" for the channel an upload is on. */
+    var nobody: (() -> String)? = null
+    var channel: ((name: String) -> String)? = null
+
+    /** The line under [song]'s title: its artist, else the channel that put it up, said to be one. */
+    fun credit(song: Song): String =
+        song.upload?.channel?.takeIf { UploadCredits.isNobody(song.artist) }?.let { channel?.invoke(it) } ?: artist(song.artist)
 
     /** Whether [text] has letters in a script other than Latin. */
     fun needsLatin(text: String): Boolean = text.any { c ->
@@ -74,6 +85,7 @@ object DisplayNames {
 
     /** An artist credit, each name in it on its own ("A, B & C"). */
     fun artist(credit: String): String {
+        if (credit == UploadCredits.NO_ARTIST) return nobody?.invoke() ?: credit
         if (!needsLatin(credit)) return credit
         val parts = SEPARATORS.split(credit)
         val seps = SEPARATORS.findAll(credit).map { it.value }.toList()

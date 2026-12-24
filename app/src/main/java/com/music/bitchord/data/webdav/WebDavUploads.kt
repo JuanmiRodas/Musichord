@@ -195,7 +195,8 @@ object WebDavUploads {
                 ?: throw WebDavException("Biblioteca not found")
             val place = com.music.bitchord.download.DownloadLayout.place(song, ext)
             val parts = place.folder.split('/').filter { it.isNotBlank() }.toMutableList()
-            if (com.music.bitchord.download.DownloadLayout.libraryPathOf(song.videoId) == null && parts.isNotEmpty()) {
+            if (com.music.bitchord.download.DownloadLayout.libraryPathOf(song.videoId) == null && parts.isNotEmpty() &&
+                !com.music.bitchord.data.model.UploadCredits.isNobody(song.artist)) {
                 libraryArtistFolder(song.artist, lib)?.let { parts[0] = it }
             }
             dir = lib

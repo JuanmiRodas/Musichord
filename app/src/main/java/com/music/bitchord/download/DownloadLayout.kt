@@ -64,7 +64,9 @@ object DownloadLayout {
         // BitChord Audio: any other song named as Biblioteca names its files —
         //     <Artist>/<Year - Album>/<NN - Title - Artist - Album - Year>.ext
         // (the year when the album's release is known here, without asking anyone).
-        val artist = clean(display(song.artist)).ifEmpty { "Unknown Artist" }
+        // Nobody's name isn't written in the file's; its folder has to be called something.
+        val known = song.artist.takeUnless(com.music.bitchord.data.model.UploadCredits::isNobody)?.let { clean(display(it)) }.orEmpty()
+        val artist = known.ifEmpty { "Unknown Artist" }
         val album = song.albumName?.let { clean(display(it)) }?.takeIf { it.isNotEmpty() }
         val title = clean(display(song.title)).ifEmpty { song.videoId }
         val number = song.trackNumber ?: trackNumbers[song.videoId]
@@ -72,7 +74,8 @@ object DownloadLayout {
             ?.takeIf { it in 1900..2100 }
         val stem = buildString {
             if (number != null && number > 0) append(number.toString().padStart(2, '0')).append(" - ")
-            append(title).append(" - ").append(artist)
+            append(title)
+            if (known.isNotEmpty()) append(" - ").append(known)
             if (album != null && norm(album) != norm(title)) append(" - ").append(album)
             if (year != null) append(" - ").append(year)
         }

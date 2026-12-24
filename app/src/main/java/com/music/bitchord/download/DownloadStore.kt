@@ -85,7 +85,7 @@ object DownloadStore {
      * that puts an album back together in the listing.
      */
     fun fileNameFor(song: Song, extension: String): String {
-        val artist = sanitise(song.artist)
+        val artist = if (com.music.bitchord.data.model.UploadCredits.isNobody(song.artist)) "" else sanitise(song.artist)
         val title = sanitise(song.title)
         val stem = when {
             artist.isEmpty() -> title
