@@ -9,6 +9,7 @@ import android.util.JsonToken
 import com.music.bitchord.data.StreamJson
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.catalog.SeriesCatalog
+import com.music.bitchord.data.covers.LibraryCoverLoad
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import com.music.bitchord.data.webdav.WebDavClient
@@ -24,9 +25,9 @@ import java.security.MessageDigest
  * `Biblioteca/.bitchord-library/releases/` (LIBRARY_LINK.md, «2026-12-16 · Mac · releases/»):
  *
  *     videos/<first char of the videoId, lower case; not a letter or digit → _>.json  { "<videoId>": "<key>" }
- *     recordings/<first hex of sha1(key)>.json  { "<key>": { t, a, f?, y: [videoIds], releases: [ {id, title, type, year, thumbnail, y, n} ] } }
+ *     recordings/<first hex of sha1(key)>.json  { "<key>": { t, a, f?, y: [videoIds], releases: [ {id, title, type, year, thumbnail, cover?, y, n} ] } }
  *     artists/<first hex of sha1(key)>.json  { "<key>": { name, albums: [album ids, newest first], appears?: [ids] } }
- *     albums/<2 hex of sha1(id)>.json  { "<id>": { id, artist, title, type, year, date?, thumbnail, folders, tracks: [ {d, n, t, y, s, f} ] } }
+ *     albums/<2 hex of sha1(id)>.json  { "<id>": { id, artist, title, type, year, date?, thumbnail, cover?, folders, tracks: [ {d, n, t, y, s, f} ] } }
  *
  * Nothing is read when the app opens. When a song plays, the two shards it needs are fetched
  * (only if pCloud's copy changed since) and written into a small database here; the song's
@@ -377,6 +378,13 @@ object Releases {
         albums.firstOrNull { a -> a.folders.any { it.trim('/') == folder.trim('/') } }
             ?: albumIdOfFolder(folder)?.let { id -> albums.firstOrNull { it.id == id } ?: albumById(id) }
 
+    /**
+     * A release's picture: the copy of it in the library ("cover": "covers/img/<sha>.jpg"), with
+     * YouTube Music's ("thumbnail") for when that one can't be had. Either may be a path of pCloud.
+     */
+    private fun pictureOf(o: JSONObject): String? =
+        LibraryCoverLoad.join(SeriesCatalog.anyUrl(o.optString("cover")), SeriesCatalog.anyUrl(o.optString("thumbnail")))
+
     private fun infoOf(key: String, o: JSONObject): Info {
         val ys = o.optJSONArray("y")
         val rs = o.optJSONArray("releases")
@@ -389,7 +397,7 @@ object Releases {
                 title = r.optString("title"),
                 type = r.optString("type"),
                 year = r.optInt("year", 0).takeIf { it > 0 },
-                thumbnail = r.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" },
+                thumbnail = pictureOf(r),
                 videoId = r.optString("y").takeIf { it.isNotBlank() },
                 track = r.optInt("n", 0).takeIf { it > 0 },
             )
@@ -448,7 +456,7 @@ object Releases {
             title = o.optString("title"),
             type = o.optString("type"),
             year = o.optInt("year", 0).takeIf { it > 0 },
-            thumbnail = o.optString("thumbnail").takeIf { it.isNotBlank() && it != "null" },
+            thumbnail = pictureOf(o),
             folders = if (fs == null) emptyList() else List(fs.length()) { fs.optString(it) }.filter { it.isNotBlank() },
             tracks = tracks,
             date = o.optString("date").takeIf { DATE.matches(it) },

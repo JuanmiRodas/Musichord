@@ -378,11 +378,14 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             .components {
                 // BitChord Audio: first of all, while the address is still YouTube's: its black bands off.
                 add(com.music.bitchord.data.ThumbnailBands())
+                // BitChord Audio: the picture inside a pCloud file, for cards with no picture file.
+                add(com.music.bitchord.data.remote.RemoteArtworkStore.CoilInterceptor())
+                // BitChord Audio: the library's covers, small ones for rows and cards. Before the kept
+                // copies: a cover that can't be had falls back on an address that may have one.
+                add(com.music.bitchord.data.covers.LibraryCoverLoad())
                 // BitChord Audio: a downloaded song's cover from the copy kept on the phone,
                 // so lists show it offline. See OfflineCovers.
                 add(com.music.bitchord.data.covers.OfflineCovers.CoilInterceptor())
-                // BitChord Audio: the picture inside a pCloud file, for cards with no picture file.
-                add(com.music.bitchord.data.remote.RemoteArtworkStore.CoilInterceptor())
                 add(WebDavCoilAuth())
                 // A larger YouTube cover than the video has 404s; this
                 // falls back to the size every video has. See the class.
