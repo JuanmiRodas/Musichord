@@ -1,6 +1,6 @@
 # Canciones que la app añade a Biblioteca (`library-adds/`)
 
-Cuando Juanmi da una estrella a una canción, la app (`StarredToLibrary`) sube su descarga a la carpeta del
+Cuando Juanmi da una estrella a una canción, o la copia con «Copiar a pCloud», la app (`StarredToLibrary`) sube su descarga a la carpeta del
 artista principal en `Biblioteca`. Si el catálogo dice que es de una serie con carpeta en `Biblioteca`, manda la
 serie: va a esa carpeta (los temas, en `Singles/<año> - <título> - <artista>`, sin el número de opening o ending)
 y el artista principal también puede salir en `alias`. No escribe en `catalog/`, `releases/`, `covers/covers.json` ni

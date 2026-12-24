@@ -92,6 +92,8 @@ object WebDavUploads {
          * is there already (skipped), never a FLAC (Biblioteca keeps none).
          */
         toLibrary: Boolean = false,
+        /** BitChord Audio: with [toLibrary], the artist of the album the songs are copied as. */
+        albumArtist: String? = null,
     ): Summary = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
         val url = com.music.bitchord.data.settings.AppSettings.webdavUrl.value
@@ -129,7 +131,7 @@ object WebDavUploads {
             val remaining = queue.size - index - 1
             WebDavUploadNotifications.postProgress(appContext, song, 1, remaining, null)
             runCatching {
-                uploadOne(appContext, song, root, username, password, taken, remaining, toLibrary) { req ->
+                uploadOne(appContext, song, root, username, password, taken, remaining, toLibrary, albumArtist) { req ->
                     standing?.let { return@uploadOne it }
                     _conflict.value = req
                     try {
@@ -161,6 +163,7 @@ object WebDavUploads {
                 },
             )
         }
+        if (toLibrary) com.music.bitchord.data.library.StarredToLibrary.tellMac()
         val summary = Summary(uploaded, skipped, failed)
         if (reasons.isNotEmpty()) com.music.bitchord.data.TrackLog.w(
             "BitChord",
@@ -184,13 +187,20 @@ object WebDavUploads {
         taken: MutableSet<String>,
         remaining: Int,
         toLibrary: Boolean,
+        albumArtist: String?,
         resolve: suspend (ConflictRequest) -> Resolution,
     ): Outcome {
         if (toLibrary) {
             // BitChord Audio: never a download taken back by its file's name that hasn't been heard.
             val sure = song.localUri?.let { LibraryQuality.heard(context, it) }
                 ?: throw WebDavException(context.getString(com.music.bitchord.R.string.starred_library_why_hear))
-            if (sure != song.localUri) return uploadOne(context, song.copy(localUri = sure, localPath = null), root, username, password, taken, remaining, true, resolve)
+            if (sure != song.localUri) return uploadOne(context, song.copy(localUri = sure, localPath = null), root, username, password, taken, remaining, true, albumArtist, resolve)
+        }
+        // BitChord Audio: a song of YouTube's you downloaded goes where a star would put it: one rule
+        // for the folder, and the Mac is told of it.
+        if (toLibrary && com.music.bitchord.data.LocalLikes.isYouTubeId(song.videoId) && com.music.bitchord.download.Downloads.localCopyOf(song.videoId) != null) {
+            set(song.videoId, TrackState.Running(0f))
+            return if (com.music.bitchord.data.library.StarredToLibrary.put(context, song, albumArtist)) Outcome.Uploaded else Outcome.Skipped
         }
         val ext = extensionFor(context, song)
         var dir = root

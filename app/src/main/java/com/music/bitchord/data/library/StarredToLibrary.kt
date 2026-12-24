@@ -55,6 +55,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import org.json.JSONObject
 import java.io.File
 import java.text.Normalizer
@@ -293,7 +294,34 @@ object StarredToLibrary {
         return OwnFileMatcher.matches(song.title, song.artist, seconds(song), song.albumName).firstNotNullOfOrNull { LibraryNames.pathOf(it.videoId) }
     }
 
-    private suspend fun file(ctx: Context, starred: Song): Outcome {
+    private val VARIOUS = Regex("""(?i)\b(various|varios)\b.*|unknown.*|desconocido.*""")
+
+    /**
+     * [song], downloaded already, put in the library as a starred one is: for a copy asked for by
+     * hand. [albumArtist]: whose album is being copied, so that its songs stay together. True when
+     * it was sent, false when it was there; what stops it is thrown as the settings say it.
+     */
+    suspend fun put(ctx: Context, song: Song, albumArtist: String?): Boolean = running.withLock {
+        val main = albumArtist?.let { LibraryFiling.credited(it).firstOrNull() }?.takeUnless { VARIOUS.matches(it) || UploadCredits.isNobody(it) }
+        when (val out = file(ctx.applicationContext, song, main)) {
+            is Outcome.Added -> true
+            is Outcome.There -> {
+                TrackLog.d(TAG, "copy to pCloud: '${song.title}' is there already: ${out.path}")
+                false
+            }
+            is Outcome.Later -> {
+                TrackLog.d(TAG, "copy to pCloud: '${song.title}' · ${song.artist} not sent: ${out.detail}")
+                throw WebDavClient.WebDavException(ctx.getString(out.why.text))
+            }
+        }
+    }
+
+    /** What was put in the library, told to the Mac; what can't be sent now goes later. */
+    suspend fun tellMac() {
+        runCatching { LibraryAdds.send() }.onFailure { if (it is CancellationException) throw it; TrackLog.w(TAG, "library adds: not sent yet: ${it.message}") }
+    }
+
+    private suspend fun file(ctx: Context, starred: Song, albumArtist: String? = null): Outcome {
         inLibrary(starred)?.let { return Outcome.There(it) }
         val saved = Downloads.localCopyOf(starred.videoId) ?: return Outcome.Later(Why.DOWNLOAD, "not downloaded yet", counts = false)
         if (LibraryIndex.count() == 0) return Outcome.Later(Why.TURN, "the library isn't listed yet", counts = false)
@@ -322,13 +350,15 @@ object StarredToLibrary {
         val folders = folders(drive)
         if (folders.isEmpty()) return Outcome.Later(Why.FAILED, "the library couldn't be listed")
         val names = folders.keys.toList()
-        val credits = LibraryFiling.credited(song.artist, song.artists.map { it.name })
+        val credits = LibraryFiling.credited(song.artist, song.artists.map { it.name }).let { c ->
+            if (albumArtist == null) c else listOf(c.firstOrNull { OwnLibrary.samePerson(it, albumArtist) } ?: albumArtist) + c.filterNot { OwnLibrary.samePerson(it, albumArtist) }
+        }
 
         val seriesRoot = series?.let { t -> SongSeries.foldersOf(t.page).firstNotNullOfOrNull { f -> drive.address(f)?.let { f to it } } }
 
         // 1. The main artist's folder. A group's name may read like a list ("Simon & Garfunkel"): whole first.
         var fresh: String? = null
-        val root = seriesRoot?.first ?: when (val f = LibraryFiling.folderOf(song.artist, names, OwnLibrary::samePerson, ::filesIn).takeIf { it is Found.One } ?: artistFolder(credits.first(), names)) {
+        val root = seriesRoot?.first ?: when (val f = LibraryFiling.folderOf(albumArtist ?: song.artist, names, OwnLibrary::samePerson, ::filesIn).takeIf { it is Found.One } ?: artistFolder(credits.first(), names)) {
             is Found.One -> f.path
             is Found.Several -> {
                 val path = FilingAssistant.artistFolder(song, credits, f.paths)?.path
@@ -338,7 +368,7 @@ object StarredToLibrary {
             }
             Found.None -> {
                 // BitChord Audio: from a list of some hours ago: they may have a folder by now.
-                if (System.currentTimeMillis() - foldersAt > FOLDERS_SURE_MS) { foldersAt = 0L; return file(ctx, starred) }
+                if (System.currentTimeMillis() - foldersAt > FOLDERS_SURE_MS) { foldersAt = 0L; return file(ctx, starred, albumArtist) }
                 val said = FilingAssistant.artistFolder(song, credits, names) ?: return Outcome.Later(Why.ARTIST, "no folder found for '${credits.first()}', and the assistant doesn't say")
                 val own = said.path?.let { p ->
                     val sure = theirs(song, credits, p) ?: return Outcome.Later(Why.ARTIST, "'$p' isn't surely the folder of '${credits.first()}'")

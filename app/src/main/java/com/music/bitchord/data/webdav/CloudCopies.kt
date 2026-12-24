@@ -149,10 +149,6 @@ object CloudCopies {
                 kotlinx.coroutines.delay(4_000)
                 if (sure == null) held += s
                 sure?.let { s.copy(localUri = it) }
-            }.filterNot { s ->
-                // There already, some seconds longer or shorter.
-                !auto && runCatching { LibraryQuality.alreadyThere(app, s, s.localUri!!) }
-                    .onFailure { if (it is kotlinx.coroutines.CancellationException) throw it }.getOrNull() != null
             }
             if (held.isNotEmpty()) {
                 TrackLog.d(TAG, "cloud copy: '$title' — ${held.size} not sent: taken back by name and not known to be the song yet (${held.take(5).joinToString { "'${it.title}'" }})")
@@ -205,7 +201,7 @@ object CloudCopies {
             val summary = runCatching {
                 // BitChord Audio: an album or a song you copy goes into Biblioteca where it belongs
                 // (Artist/Year - Album, its names as Biblioteca's); a playlist and the backup as before.
-                WebDavUploads.upload(app, ready, folder, root?.let(WebDavConfig::normalizeUrl), unattended = if (auto) WebDavUploads.Choice.SKIP else null, toLibrary = !auto && !playlist)
+                WebDavUploads.upload(app, ready, folder, root?.let(WebDavConfig::normalizeUrl), unattended = if (auto) WebDavUploads.Choice.SKIP else null, toLibrary = !auto && !playlist, albumArtist = artist.takeIf { songs.size > 1 })
             }
                 .onFailure { TrackLog.w(TAG, "cloud copy: '$title' failed: ${it.message}") }
                 .getOrNull() ?: return already
