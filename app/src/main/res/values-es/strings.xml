@@ -2221,6 +2221,7 @@
     <string name="series_related_games">Videojuegos</string>
     <string name="series_related_anime">Anime</string>
     <string name="video_animethemes_refused">AnimeThemes no ha enviado su vídeo (HTTP 403); suena el siguiente vídeo de la canción.</string>
+    <string name="video_animethemes_slow">AnimeThemes va lento ahora: su vídeo saldrá en cuanto termine de descargarse.</string>
     <string name="series_kind_singles">Sencillos</string>
     <string name="series_kind_albums">Álbumes</string>
     <string name="series_kind_compilations">Recopilatorios</string>

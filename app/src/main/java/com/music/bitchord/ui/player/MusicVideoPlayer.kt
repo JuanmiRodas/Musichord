@@ -186,7 +186,13 @@ object MusicVideoEngine {
                 // to open made every video slower to start). Switching it on
                 // rebuilds the picture from the stream already found — not
                 // asking YouTube again, which is what lost it before.
-                if (loadedRef?.site == com.music.bitchord.data.video.VideoRef.Site.YOUTUBE) reloadKeepingFrame()
+                // A file (pCloud, AnimeThemes, VK) carries its sound with its picture: only its
+                // track is turned on. It was left off, and the switch gave silence.
+                when (loadedRef?.site) {
+                    com.music.bitchord.data.video.VideoRef.Site.YOUTUBE -> reloadKeepingFrame()
+                    com.music.bitchord.data.video.VideoRef.Site.BILIBILI, null -> Unit
+                    else -> player?.let { hearFile(it) }
+                }
                 applySound()
             }
         }
@@ -269,7 +275,10 @@ object MusicVideoEngine {
             }
         }
 
+        override fun onTracksChanged(tracks: androidx.media3.common.Tracks) = applySound()
+
         override fun onPlaybackStateChanged(playbackState: Int) {
+            applySound()
             if (playbackState == Player.STATE_READY && _dip.value) {
                 scope.launch {
                     delay(120)
@@ -293,6 +302,8 @@ object MusicVideoEngine {
             // BitChord Audio: AnimeThemes' videos play from the phone: this is a copy that can't
             // be read or decoded. Tried once more, then the song's next video.
             if (ref?.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES && forId != null) {
+                // Still arriving: its load job is waiting for the whole of it, or for its failure.
+                if (arriving) return
                 if ((midRetries.merge(id, 1, Int::plus) ?: 1) <= 1) {
                     reload()
                     return
@@ -761,9 +772,22 @@ object MusicVideoEngine {
     /** BitChord Audio: the video's own sound in place of the song's — see [VideoMode.originalAudio]. */
     private var videoSound = false
 
+    /** A file's own sound decoded only while it is asked for. */
+    private fun hearFile(exo: ExoPlayer) {
+        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
+            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !com.music.bitchord.data.video.VideoMode.originalAudio.value)
+            .build()
+    }
+
     private fun applySound() {
+        // The song is silenced only once the video has sound to give: one still loading, or
+        // with no sound of its own, leaves the song playing. After that a rebuffer doesn't
+        // bring the song back for an instant.
+        val exo = player
         val want = com.music.bitchord.data.video.VideoMode.originalAudio.value &&
-            com.music.bitchord.data.video.VideoMode.on.value && loadedRef != null && loadedFor != null
+            com.music.bitchord.data.video.VideoMode.on.value && loadedRef != null && loadedFor != null &&
+            exo != null && exo.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO) &&
+            (videoSound || exo.playbackState == Player.STATE_READY)
         if (want == videoSound) return
         videoSound = want
         player?.volume = if (want) 1f else 0f
@@ -852,6 +876,61 @@ object MusicVideoEngine {
         com.music.bitchord.data.video.VideoMode.failed(forId, ref, transient = !refusedIt)
     }
 
+    /** BitChord Audio: the picture is of a file still downloading: it runs from its start, not placed by the song. */
+    private var arriving = false
+
+    /**
+     * BitChord Audio: AnimeThemes' [url] shown as it downloads, from its first seconds. It can't be
+     * placed at the song's moment yet (the end may not be here), so it simply runs; whole, it is
+     * loaded again in its place. Coming slower than it plays, the song's other video shows instead.
+     */
+    private suspend fun watchArriving(
+        url: String, ref: com.music.bitchord.data.video.VideoRef, forId: String,
+        whole: kotlinx.coroutines.Deferred<com.music.bitchord.data.video.ThemeFiles.Got>,
+    ) {
+        var stalledMs = 0L
+        val asked = System.currentTimeMillis()
+        while (!whole.isCompleted && loadedId == ref.key) {
+            val file = com.music.bitchord.data.video.ThemeFiles.progress(url)
+            // Not even answered in a while counts as slow.
+            val pace = file?.pace() ?: if (System.currentTimeMillis() - asked > NO_ANSWER_MS) {
+                com.music.bitchord.data.video.ThemeFiles.Pace.TOO_SLOW
+            } else com.music.bitchord.data.video.ThemeFiles.Pace.UNKNOWN
+            if (!arriving && file != null && pace == com.music.bitchord.data.video.ThemeFiles.Pace.KEEPS_UP) {
+                TrackLog.d(TAG, "video: playing as it downloads (${file.got shr 10} of ${file.total shr 10} KB)", about = ref.key)
+                playArriving(file)
+            }
+            val exo = player
+            if (arriving && exo != null && exo.playbackState != Player.STATE_READY && controller?.isPlaying == true) stalledMs += ARRIVING_LOOK_MS else stalledMs = 0L
+            if ((!arriving && pace == com.music.bitchord.data.video.ThemeFiles.Pace.TOO_SLOW) || stalledMs >= STALLED_MS) {
+                com.music.bitchord.data.video.VideoMode.meanwhile(forId, ref)
+                return
+            }
+            delay(ARRIVING_LOOK_MS)
+        }
+    }
+
+    private const val ARRIVING_LOOK_MS = 200L
+    private const val NO_ANSWER_MS = 6_000L
+    private const val STALLED_MS = 6_000L
+
+    private fun playArriving(file: com.music.bitchord.data.video.ThemeFiles.Growing) {
+        val exo = player ?: return
+        arriving = true
+        // Its index is usually at the end, which isn't here: played without it.
+        val extractors = androidx.media3.extractor.DefaultExtractorsFactory()
+            .setMatroskaExtractorFlags(androidx.media3.extractor.mkv.MatroskaExtractor.FLAG_DISABLE_SEEK_FOR_CUES)
+        val source = ProgressiveMediaSource.Factory(com.music.bitchord.data.video.GrowingFileSource.Factory(file), extractors)
+            .createMediaSource(MediaItem.fromUri("arriving:theme"))
+        hearFile(exo)
+        _quality.value = _quality.value.copy(heights = emptyList(), activeHeight = null)
+        exo.setMediaSource(source, 0L)
+        exo.playWhenReady = controller?.isPlaying == true
+        exo.prepare()
+        preparedAt = System.currentTimeMillis()
+        startSync()
+    }
+
     private fun load(ref: com.music.bitchord.data.video.VideoRef, forId: String) {
         unload()
         val videoId = ref.key
@@ -890,8 +969,14 @@ object MusicVideoEngine {
         if (ref.site == com.music.bitchord.data.video.VideoRef.Site.ANIMETHEMES) {
             val ctx = appContext ?: return
             loadJob = scope.launch {
-                val got = com.music.bitchord.data.video.ThemeFiles.get(ctx, com.music.bitchord.data.video.AnimeThemes.videoOf(ref.id))
+                val url = com.music.bitchord.data.video.AnimeThemes.videoOf(ref.id)
+                val files = com.music.bitchord.data.video.ThemeFiles
+                files.hurry(url)
+                val whole = async { files.get(ctx, url) }
+                if (!files.has(ctx, url)) watchArriving(url, ref, forId, whole)
+                val got = whole.await()
                 if (loadedId != videoId) return@launch
+                arriving = false
                 val file = got.file
                 if (file == null) {
                     themeRefused(ref, forId, got.status)
@@ -1070,10 +1155,7 @@ object MusicVideoEngine {
         } else ProgressiveMediaSource.Factory(if (chunked) ChunkedDataSource.Factory(upstream, CHUNK_BYTES) else upstream)
             .createMediaSource(MediaItem.fromUri(url))
         // Its own sound is decoded only when asked for (the "original audio" switch).
-        val sound = com.music.bitchord.data.video.VideoMode.originalAudio.value
-        exo.trackSelectionParameters = exo.trackSelectionParameters.buildUpon()
-            .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, !sound)
-            .build()
+        hearFile(exo)
         _quality.value = _quality.value.copy(heights = emptyList(), activeHeight = null)
         loadedProfile = null
         val forId = loadedFor
@@ -1188,6 +1270,7 @@ object MusicVideoEngine {
         loadedRef = null
         loadedFor = null
         loadedProfile = null
+        arriving = false
         if (!holdFrame) _shownVideoId.value = null
         pendingAlign = null
         alignJob?.cancel()
@@ -1222,6 +1305,12 @@ object MusicVideoEngine {
         val exo = player ?: return
         if (loadedId == null || exo.playbackState == Player.STATE_IDLE) return
         val speed = audio.playbackParameters.speed
+        // BitChord Audio: still downloading: it plays along, and is placed when it is whole.
+        if (arriving) {
+            exo.playWhenReady = audio.isPlaying
+            setSpeed(exo, speed)
+            return
+        }
         // BitChord Audio: the picture at (or past) its own end while the song goes on.
         val length = exo.duration.takeIf { it != C.TIME_UNSET && it > 0L }
         val forId = loadedFor

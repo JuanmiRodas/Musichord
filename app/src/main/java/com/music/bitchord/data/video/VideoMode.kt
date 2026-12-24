@@ -337,6 +337,11 @@ object VideoMode {
         foundPrefs?.edit()?.remove(foundKey(song))?.apply()
         missing.remove(song.videoId)
         pairedFrom.remove(song.videoId)
+        idsOf(song).forEach { waitingFor.remove(it) }
+        // The one shown until now, for while the new one is on its way (see [meanwhile]).
+        cached(song.videoId)?.takeIf { it.key != ref.key && !isWrong(song, it) }?.let { before ->
+            alternatives[song.videoId] = (listOf(before) + alternatives[song.videoId].orEmpty().filter { it.key != before.key && it.key != ref.key }).toMutableList()
+        }
         _ready.update { it + idsOf(song).associateWith { ref } }
         if (ref.site == VideoRef.Site.YOUTUBE) fetchNonMusic(ref.id)
         TrackLog.d(TAG, "video for '${song.title}' linked: ${ref.encode()}")
@@ -362,7 +367,11 @@ object VideoMode {
     /** Looks [song]'s video up, unless known, missing, or already being looked up. */
     fun request(song: Song, sayIfMissing: Boolean = false, ahead: Boolean = false) {
         synchronized(asked) { asked[song.videoId] = song }
-        if (cached(song.videoId) != null) return
+        cached(song.videoId)?.let { ref ->
+            // Known from another time: its file is still to be fetched before its turn.
+            if (ahead) runCatching { onAheadReady?.invoke(ref) }
+            return
+        }
         if (song.videoId in missing) {
             if (sayIfMissing) say(R.string.video_mode_none)
             return
@@ -416,25 +425,30 @@ object VideoMode {
     /** YouTube couldn't be asked (an error, not "no such video"): the song is looked up again later. */
     private class LookupFailed : Exception()
 
-    private suspend fun resolve(song: Song): VideoRef? {
+    /** [song]'s video. With [besides], one from elsewhere to show while that one downloads: nothing is kept for good. */
+    private suspend fun resolve(song: Song, besides: VideoRef? = null): VideoRef? {
+        fun struck(ref: VideoRef) = ref.key in unplayable || isWrong(song, ref) ||
+            (besides != null && ref.site == besides.site)
+        fun remember(ref: VideoRef) { if (besides == null) remember(song, ref) }
+        fun others(list: List<VideoRef>) { if (besides == null) alternatives[song.videoId] = list.toMutableList() }
         var searchFailed = false
         // AnimeThemes couldn't be asked: what is found instead isn't kept for good.
         var themeUnasked = false
-        fun usable(ref: VideoRef) = ref.key !in unplayable && !isWrong(song, ref)
+        fun usable(ref: VideoRef) = !struck(ref)
         // Asked once: an answer that changes halfway through a sort breaks the sort.
         val animeThemesResting = AnimeThemes.resting()
         fun restingNow(ref: VideoRef) = ref.site == VideoRef.Site.ANIMETHEMES && AnimeThemes.resting()
-        val linked = linked(song)?.takeUnless { it.key in unplayable || isWrong(song, it) }
+        val linked = linked(song)?.takeUnless(::struck)
         // BitChord Audio: a song of a series page brings its own videos (SERIES_PAGES_SPEC §5): yours in
         // pCloud, then AnimeThemes' creditless, then TV — used as they are, in that order, nothing
         // searched. One that won't play gives way to the next ([failed]); AnimeThemes goes last
         // while it is resting after a "busy" answer.
         if (linked == null) {
             val catalog = com.music.bitchord.data.catalog.CatalogSongs.videosFor(song.videoId)
-                .filterNot { it.key in unplayable || isWrong(song, it) }
+                .filterNot(::struck)
                 .sortedBy { if (it.site == VideoRef.Site.ANIMETHEMES && animeThemesResting) 1 else 0 }
             if (catalog.isNotEmpty()) {
-                alternatives[song.videoId] = catalog.drop(1).toMutableList()
+                others(catalog.drop(1))
                 TrackLog.d(TAG, "videos for '${song.title}' from its series page: ${catalog.joinToString { it.site.name.lowercase() }}")
                 return catalog.first()
             }
@@ -457,7 +471,7 @@ object VideoMode {
             if (known == null && ofAnime) {
                 known = tag?.rec?.let { runCatching { com.music.bitchord.data.catalog.ThemeVideos.of(it) }.getOrNull() }?.takeIf(::usable)
                 if (known != null) {
-                    remember(song, known)
+                    remember(known)
                     if (!restingNow(known)) return known
                 }
             }
@@ -512,9 +526,9 @@ object VideoMode {
                     runCatching { AnimeThemes.bestFor(song) }.getOrNull()
                         ?.let { VideoRef(VideoRef.Site.ANIMETHEMES, AnimeThemes.encode(it)) }?.takeIf(::usable)
                 } else null
-                alternatives[song.videoId] = listOfNotNull(official.takeIf { cut != null }, known?.takeIf { it.key != official.key }).toMutableList()
+                others(listOfNotNull(official.takeIf { cut != null }, known?.takeIf { it.key != official.key }))
                 TrackLog.d(TAG, "video for '${song.title}': YouTube Music's own, ${official.id}" + (if (pair.map != null) " with its time map" else "") + (if (cut != null) ", behind AnimeThemes'" else ""))
-                if (cut != null) remember(song, cut)
+                if (cut != null) remember(cut)
                 return cut ?: official
             }
             if (known != null && !restingNow(known)) return known
@@ -582,7 +596,7 @@ object VideoMode {
         }.getOrDefault(emptyList())
         val theme = themeAsk.await()
             ?.let { VideoRef(VideoRef.Site.ANIMETHEMES, AnimeThemes.encode(it)) }
-            ?.takeUnless { it.key in unplayable || isWrong(song, it) }
+            ?.takeUnless(::struck)
         val paired = pairedAsk.await()
         // BitChord Audio: the official video first — "(Official Video)", a
         // VEVO or the artist's own channel — over a lyric video, a visualizer
@@ -606,13 +620,13 @@ object VideoMode {
         val vk = if (linked == null && youTubeRefs.isEmpty() && VkVideo.signedIn()) vkFor(song) else emptyList()
         val all = (listOfNotNull(linked) + (if (themeLeads) listOfNotNull(theme) + youTubeRefs else youTubeRefs + listOfNotNull(theme)) + vk + listOfNotNull(known))
             .distinctBy { it.key }
-            .filterNot { it.key in unplayable || isWrong(song, it) }
+            .filterNot(::struck)
         val first = all.firstOrNull() ?: if (searchFailed) throw LookupFailed() else return null
-        alternatives[song.videoId] = all.drop(1).take(5).toMutableList()
+        others(all.drop(1).take(5))
         if (base != null && paired != null && first.id == paired.videoId) pairedFrom[song.videoId] = base.videoId
         // Kept for good, unless something wasn't asked (AnimeThemes resting, YouTube refusing):
         // then it is only what there was for now.
-        if (linked == null && known == null && !searchFailed && !themeUnasked && !AnimeThemes.resting()) remember(song, first)
+        if (linked == null && known == null && !searchFailed && !themeUnasked && !AnimeThemes.resting()) remember(first)
         return first
     }
 
@@ -672,6 +686,8 @@ object VideoMode {
         e.apply()
         forgetFound(song, ref)
         TrackLog.d(TAG, "video ${ref.encode()} marked wrong for '${song.title}'")
+        // Still downloading behind another one: it isn't to come back when it is here.
+        idsOf(song).forEach { waitingFor.remove(it, ref) }
         val next = alternatives[song.videoId]?.let { list ->
             list.removeAll { it.key == ref.key || isWrong(song, it) }
             list.removeFirstOrNull()
@@ -713,6 +729,42 @@ object VideoMode {
             val song = songOf(mediaId)
             if (song != null) request(song) else missing += mediaId
         } else if (next.site == VideoRef.Site.YOUTUBE) fetchNonMusic(next.id)
+    }
+
+    /** The AnimeThemes video each media id is to show once it is here. */
+    private val waitingFor = ConcurrentHashMap<String, VideoRef>()
+
+    /**
+     * BitChord Audio: [ref], of AnimeThemes, is downloading slower than it plays: the song's next
+     * video (looked up when none is known) shows until it is here, and then it takes its place.
+     */
+    fun meanwhile(mediaId: String, ref: VideoRef) {
+        val ctx = app ?: return
+        val song = songOf(mediaId)
+        val ids = (song?.let(::idsOf).orEmpty() + mediaId).distinct()
+        if (cached(mediaId) != ref || waitingFor.put(mediaId, ref) == ref) return
+        ids.forEach { waitingFor[it] = ref }
+        notice(R.string.video_animethemes_slow)
+        fun standsIn(v: VideoRef) = v.site != VideoRef.Site.ANIMETHEMES && v.key !in unplayable && (song == null || !isWrong(song, v))
+        scope.launch {
+            val other = alternatives[mediaId]?.toList()?.firstOrNull(::standsIn)
+                ?: song?.let { s -> runCatching { resolve(s, besides = ref) }.getOrNull() }?.takeIf(::standsIn)
+            // Here by now, or another one chosen: nothing to stand in for.
+            if (waitingFor[mediaId] != ref || cached(mediaId) != ref) return@launch
+            TrackLog.d(TAG, "AnimeThemes is slow: " + (other?.let { "${it.encode()} meanwhile" } ?: "no other video to show meanwhile"))
+            if (other == null) return@launch
+            _ready.update { it + ids.associateWith { other } }
+            if (other.site == VideoRef.Site.YOUTUBE) fetchNonMusic(other.id)
+        }
+        scope.launch {
+            val here = ThemeFiles.get(ctx, AnimeThemes.videoOf(ref.id)).file != null
+            val waited = ids.filter { waitingFor.remove(it, ref) }
+            if (!here || waited.isEmpty()) return@launch
+            val shown = _ready.value[mediaId]
+            if (shown == null || shown == ref) return@launch
+            TrackLog.d(TAG, "AnimeThemes' video is here: shown in place of ${shown.encode()}")
+            _ready.update { it + waited.associateWith { ref } }
+        }
     }
 
     private val retries = ConcurrentHashMap<String, Int>()

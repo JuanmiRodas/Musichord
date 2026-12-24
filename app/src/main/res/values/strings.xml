@@ -2200,6 +2200,7 @@
     <string name="series_related_games">Video games</string>
     <string name="series_related_anime">Anime</string>
     <string name="video_animethemes_refused">AnimeThemes would not send its video here (HTTP 403); playing the next video of the song.</string>
+    <string name="video_animethemes_slow">AnimeThemes is slow right now: its video will show as soon as it has downloaded.</string>
     <string name="series_kind_singles">Singles</string>
     <string name="series_kind_albums">Albums</string>
     <string name="series_kind_compilations">Compilations</string>
