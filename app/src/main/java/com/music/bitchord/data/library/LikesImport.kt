@@ -391,13 +391,16 @@ object LikesImport {
         // like tapped on your file, which the app also gave its YouTube copy): that file is the
         // version you like, not the one the reviewer names. Nothing moves; the reviewer is told
         // in the log.
-        val tapped = LikeBook.likedFilesWith(old) - file.videoId
+        // (Another copy of the named file is that same version.)
+        val tapped = LikeBook.likedFilesWith(old) - file.videoId - LibraryLinks.membersOf(file.videoId)
         if (tapped.isNotEmpty()) {
             TrackLog.d(TAG, "likes import: '${o.optString("t")}' ($old) left as it is — it stands for your liked file ${tapped.first().substringAfterLast('/')}, not '${file.title}'")
             return Outcome.KEPT
         }
         if (AppSettings.meteredConnection.value != false) return Outcome.WAIT
         val target = own.firstOrNull { it != old }
+        // The like goes back to your file as old as it was: the entry's date, else the one `y` holds.
+        val at = o.optLong("at", 0L).takeIf { it > 0L } ?: LikeBook.likedAt(old)
         // BitChord Audio: the file's own song un-liked by you stays un-liked (unless the
         // reviewer's decision is dated later than your un-like).
         if (target != null && !mayLikeAgain(listOf(target, file.videoId), o)) return Outcome.KEPT
@@ -405,14 +408,16 @@ object LikesImport {
             if (target !in liked && YtMusicRepository.rate(target, LikeStatus.LIKE).isFailure) return Outcome.FAILED
             LocalLikes.link(file, Song(videoId = target, title = file.title, artist = file.artist, thumbnailUrl = "https://i.ytimg.com/vi/$target/hqdefault.jpg", albumName = file.albumName))
         } else if (!LocalLikes.liked.value.containsKey(file.videoId)) {
-            LocalLikes.setLocal(file, true)
+            if (at > 0L) LocalLikes.put(file, at) else LocalLikes.setLocal(file, true)
         }
-        LikeBook.imported(if (target == null) file else file.copy(videoId = target), o.optLong("at", 0L))
+        LikeBook.imported(if (target == null) file else file.copy(videoId = target), at)
         if (old in liked || !LikedMusicCache.wasUnliked(old)) {
             if (YtMusicRepository.rate(old, LikeStatus.INDIFFERENT).isFailure) return Outcome.FAILED
         }
         LikedMusicCache.markReplaced(listOf(old))
         LikeBook.importedAway(songOf(o, old))
+        // The file's heart no longer goes by the version it was passed to.
+        LocalLikes.unlink(file.videoId, old)
         runCatching { BitChordLikes.record(songOf(o, old), false) }
         TrackLog.d(TAG, "likes import: '${o.optString("t")}' ($old) replaced by your file '${file.title}'" + (target?.let { " (liked as $it)" } ?: " (liked here)"))
         return Outcome.REPLACED
