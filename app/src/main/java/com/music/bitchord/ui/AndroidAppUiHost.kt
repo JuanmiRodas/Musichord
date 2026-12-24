@@ -2,14 +2,21 @@ package com.music.bitchord.ui
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.produceState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.music.bitchord.data.AlbumAppearances
 import com.music.bitchord.data.AppleCatalogue
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.canvas.AppleArtistArtRepository
 import com.music.bitchord.data.canvas.CanvasArtwork
 import com.music.bitchord.data.canvas.CanvasRepository
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.download.DownloadedCopies
 import com.music.bitchord.download.Downloads
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /** The shared pages' settings and downloads, answered from the phone's own stores. */
 object AndroidAppUiHost : AppUiHost {
@@ -22,6 +29,19 @@ object AndroidAppUiHost : AppUiHost {
     override fun downloadedIds(): Set<String> {
         val ids by com.music.bitchord.download.DownloadedCopies.ids.collectAsStateWithLifecycle()
         return ids
+    }
+
+    /** BitChord Audio: a copy under another id counts, by the rule of the star ([com.music.bitchord.download.DownloadedCopies.copyOf]). */
+    @Composable
+    override fun isDownloaded(song: Song): Boolean {
+        val ids = downloadedIds()
+        if (song.videoId in ids) return true
+        val likes by AlbumAppearances.version.collectAsStateWithLifecycle()
+        return key(song.videoId) {
+            produceState(false, ids, likes) {
+                value = withContext(Dispatchers.Default) { DownloadedCopies.copyOf(song) != null }
+            }.value
+        }
     }
 
     override suspend fun releaseMotion(album: String, artist: String): CanvasArtwork? {

@@ -609,7 +609,7 @@ private fun SongRowContent(
             }
         }
         if (downloadedTint != null) {
-            DownloadedBadge(song.videoId, downloadedTint)
+            DownloadedBadge(song, downloadedTint)
         }
         if (selected) {
             Spacer(Modifier.width(8.dp))
@@ -797,15 +797,15 @@ fun SearchPlayingBars(modifier: Modifier = Modifier) {
  * track, not something to press, and a status mark that matches an affordance
  * in weight invites a tap that does nothing.
  *
- * Reads the downloads the app keeps in memory ([AppUiHost.downloadedIds]) rather than touching the filesystem — a list cannot
+ * Reads the downloads the app keeps in memory ([AppUiHost.isDownloaded]) rather than touching the filesystem — a list cannot
  * afford a file check per row, and the map is kept honest by the disk check
  * every real read of a download goes through. The cost of that trade is a row
  * that can claim a file a file manager has since deleted, until something asks
  * for it and the record is pruned.
  */
 @Composable
-fun DownloadedBadge(videoId: String, tint: Color, modifier: Modifier = Modifier) {
-    if (videoId !in AppUi.host.downloadedIds()) return
+fun DownloadedBadge(song: Song, tint: Color, modifier: Modifier = Modifier) {
+    if (!AppUi.host.isDownloaded(song)) return
     Spacer(Modifier.width(8.dp))
     Icon(
         Icons.Rounded.DownloadDone,

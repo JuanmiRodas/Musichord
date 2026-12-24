@@ -264,4 +264,18 @@ class RecordingSeparationTest {
     fun `without vocal is no name of a song`() {
         assertFalse(OwnFileMatcher.titleKeys("Prototype (without Vocal)").any { it in OwnFileMatcher.titleKeys("Little Bird (without vocal)") })
     }
+
+    @Test
+    fun `a short artist name with its other script in brackets is that artist, and another version another song`() {
+        assertTrue(OwnFileMatcher.sameArtist("AiM (前田愛)", "AiM"))
+        assertTrue(OwnFileMatcher.sameArtist("Hiroshi Kamiya (神谷浩史)", "Trafalgar Law (Hiroshi Kamiya)"))
+        assertFalse(OwnFileMatcher.sameArtist("AiM (前田愛)", "Aimer"))
+        assertFalse(OwnFileMatcher.sameArtist("ABC (UK)", "XYZ (UK)"))
+        val single = Song("a1", "Keep On", "AiM (前田愛)", null, albumName = "Keep On", durationText = "4:58")
+        val bestOf = Song("b2", "keep on", "AiM", null, albumName = "All The Best", durationText = "4:56")
+        val version = Song("c3", "keep on ~tri.Version~", "AiM", null, albumName = "All The Best 2", durationText = "4:56")
+        assertEquals(AlbumAppearances.keyOf(single.title, single.artist), AlbumAppearances.keyOf(bestOf.title, bestOf.artist))
+        assertTrue(AlbumAppearances.isPlaying(single, bestOf))
+        assertFalse(AlbumAppearances.isPlaying(single, version))
+    }
 }

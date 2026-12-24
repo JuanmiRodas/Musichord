@@ -52,12 +52,16 @@ object AlbumAppearances {
 
     private val ARTIST_SPLIT = Regex("""\s*(?:,|&|/|;|\bfeat\.?|\bft\.?|、)\s*""", RegexOption.IGNORE_CASE)
 
+    private val NOTE = Regex("""[(\[（【][^)\]）】]*[)\]）】]?""")
+
     private fun norm(s: String) = s.lowercase().filter { it.isLetterOrDigit() }
 
     fun keyOf(title: String, artist: String): String? {
         val t = norm(title)
         if (t.isEmpty()) return null
-        val a = norm(artist.split(ARTIST_SPLIT).firstOrNull().orEmpty())
+        // BitChord Audio: "AiM (前田愛)" and "AiM" are one singer.
+        val first = artist.split(ARTIST_SPLIT).firstOrNull().orEmpty()
+        val a = norm(first.replace(NOTE, " ")).ifEmpty { norm(first) }
         return "$t|$a"
     }
 
@@ -82,7 +86,7 @@ object AlbumAppearances {
         ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
 
     /** BitChord Audio: the same recording — not just the same title (see OwnFileMatcher.sameRecording). */
-    private fun same(one: Song, other: Song): Boolean {
+    internal fun same(one: Song, other: Song): Boolean {
         if (one.videoId == other.videoId) return true
         if (com.music.bitchord.data.sources.NotSame.blocked(one.videoId, other.videoId)) return false
         // Each as its own file says it is, not as the list it is shown in does.

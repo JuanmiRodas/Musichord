@@ -497,7 +497,8 @@ object Downloads {
      * recording" of what was the same 3-minute song).
      */
     fun playableCopyOf(videoId: String, seconds: Int? = null): String? {
-        val uri = localCopyOf(videoId) ?: return null
+        // BitChord Audio: a row marked as downloaded plays that download, found by its name too.
+        val uri = localCopyOf(videoId) ?: DownloadedCopies.foundFor(videoId)?.let(::localCopyOf) ?: return null
         // BitChord Audio: a copy of a file that was replaced in pCloud (a preview, by the whole song).
         if (com.music.bitchord.data.webdav.ChangedFiles.outdated(videoId) && AppSettings.meteredConnection.value != null) return null
         if (seconds == null || seconds <= 0) return uri

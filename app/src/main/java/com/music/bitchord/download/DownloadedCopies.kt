@@ -1,8 +1,11 @@
 package com.music.bitchord.download
 
+import com.music.bitchord.data.AlbumAppearances
 import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.library.LibraryLinks
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.NotSame
+import com.music.bitchord.data.sources.OwnFileMatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.FlowPreview
@@ -54,6 +57,47 @@ object DownloadedCopies {
     /** BitChord Audio: each download's other copies, worked out once per download (and per links/NotSame version). */
     private val copiesOf = HashMap<String, List<String>>()
     @Volatile private var copiesFor = ""
+
+    /** The downloads by every name of theirs, for [copyOf]; made again when they change. */
+    private class Named(val of: Map<String, String>, val byName: Map<String, List<Song>>)
+    @Volatile private var named: Named? = null
+
+    private fun named(): Map<String, List<Song>> {
+        val saved = Downloads.saved.value
+        named?.takeIf { it.of === saved }?.let { return it.byName }
+        return synchronized(this) {
+            named?.takeIf { it.of === saved }?.let { return@synchronized it.byName }
+            val out = HashMap<String, MutableList<Song>>()
+            for (id in saved.keys) {
+                val song = Downloads.recordedSong(id) ?: continue
+                OwnFileMatcher.titleKeys(song.title).forEach { out.getOrPut(it) { ArrayList(1) } += song }
+            }
+            out.also { named = Named(saved, it) }
+        }
+    }
+
+    /** What [copyOf] found by name, by the song's id: that download plays for it ([Downloads.playableCopyOf]). */
+    private val found = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+    fun foundFor(id: String): String? = found[id]?.takeIf { !NotSame.blocked(id, it) }
+
+    /**
+     * BitChord Audio: the id [song] has a download under: one of its own, that of the liked copy its
+     * star stands for, or a download of its name and artist that is the same recording. The links
+     * don't tie a single's song to the compilation's, and the star, which goes by the name too, said
+     * liked where this mark said not downloaded. Reads names: never on the thread that draws.
+     */
+    fun copyOf(song: Song): String? {
+        if (song.videoId in _ids.value) return song.videoId
+        val copy = runCatching { AlbumAppearances.likedCopy(song)?.videoId }.getOrNull()?.takeIf { it in _ids.value }
+            ?: runCatching {
+                val byName = named()
+                OwnFileMatcher.titleKeys(song.title).asSequence().flatMap { byName[it].orEmpty() }
+                    .firstOrNull { OwnFileMatcher.sameArtist(song.artist, it.artist) && AlbumAppearances.same(song, it) }?.videoId
+            }.getOrNull()
+        if (copy == null) found.remove(song.videoId) else found[song.videoId] = copy
+        return copy
+    }
 
     private fun withCopies(keys: Set<String>, links: Map<String, String>): Set<String> {
         if (keys.isEmpty()) return keys

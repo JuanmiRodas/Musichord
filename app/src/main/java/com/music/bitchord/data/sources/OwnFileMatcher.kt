@@ -47,6 +47,9 @@ object OwnFileMatcher {
     private val GUEST = Regex("""\s+(feat\.?|ft\.?|featuring|con|with)\s.*$""", RegexOption.IGNORE_CASE)
     private val ARTIST_SPLIT = Regex("""\s*(?:,|&|/|;|\bfeat\.?|\bft\.?|、|\band\b|\by\b|\bx\b|×)\s*""", RegexOption.IGNORE_CASE)
 
+    /** What follows a name in brackets; the end may be missing, cut off with a list of members. */
+    private val ARTIST_NOTE = Regex("""[(\[（【][^)\]）】]*[)\]）】]?""")
+
     /** Every name [title] could be the song under, as keys. */
     /** "~小さな羽根ひろげて~": a subtitle, often in another script than the file's. */
     private val TILDE = Regex("""\s*[~〜～][^~〜～]*[~〜～]\s*|\s*[~〜～].*$""")
@@ -156,7 +159,9 @@ object OwnFileMatcher {
         artistNamesMemo[s]?.let { return it }
         if (artistNamesMemo.size > 20_000) artistNamesMemo.clear()
         val out = s.split(ARTIST_SPLIT).flatMap { part ->
-            listOfNotNull(words(part), JapaneseReading.romajiWords(part))
+            // BitChord Audio: the name without its bracket is a name of its own: "AiM (前田愛)" is AiM,
+            // which as part of a longer name is too short to tell anybody by.
+            listOfNotNull(words(part), words(part.replace(ARTIST_NOTE, " ")), JapaneseReading.romajiWords(part))
         }.filter { it.isNotEmpty() }
         artistNamesMemo[s] = out
         return out

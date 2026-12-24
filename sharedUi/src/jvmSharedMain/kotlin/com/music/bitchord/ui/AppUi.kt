@@ -3,6 +3,7 @@ package com.music.bitchord.ui
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.music.bitchord.data.canvas.CanvasArtwork
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.LibrarySort
 import kotlinx.coroutines.flow.StateFlow
 
@@ -26,6 +27,10 @@ interface AppUiHost {
     /** Video ids of the tracks already downloaded, for the mark on their rows. */
     @Composable
     fun downloadedIds(): Set<String>
+
+    /** BitChord Audio: whether [song] has a copy on disk, under its own id or as another copy of the recording. */
+    @Composable
+    fun isDownloaded(song: Song): Boolean = song.videoId in downloadedIds()
 
     /**
      * A release's motion cover, for Home's Top Picks — the same lookup the
