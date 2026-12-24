@@ -1128,6 +1128,27 @@ object Downloads {
         }
     }
 
+    /**
+     * BitChord Audio: the file at [uri] lasts as long as the song ([durationText], ±[LENGTH_SLACK_S]),
+     * or one of the two lengths isn't known. A file taken back by its name is checked so: the
+     * name alone doesn't tell a live take or another cut from the song.
+     */
+    private fun lastsAsLong(context: Context, uri: Uri, durationText: String?): Boolean {
+        val song = durationText?.let(::secondsOf) ?: return true
+        val retriever = MediaMetadataRetriever()
+        val file = try {
+            retriever.setDataSource(context, uri)
+            retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull()?.let { ((it + 500) / 1000).toInt() }
+        } catch (_: Exception) {
+            null
+        } finally {
+            runCatching { retriever.release() }
+        } ?: return true
+        if (kotlin.math.abs(file - song) <= LENGTH_SLACK_S) return true
+        Log.d(TAG, "$uri is named as the song but lasts ${file}s, not ${song}s; not taken for it")
+        return false
+    }
+
     /** BitChord Audio: «AAC · 322 kbps», «MP3 · 320 kbps», «FLAC»… as the file says. */
     private fun badgeOf(context: Context, uri: Uri): String? {
         val retriever = MediaMetadataRetriever()
@@ -1721,7 +1742,8 @@ object Downloads {
         if (AppSettings.exportDownloads.value) {
             ADOPTABLE_EXTENSIONS.firstNotNullOfOrNull { extension ->
                 val place = DownloadLayout.place(track, extension, albumFolder = true)
-                DownloadStore.existing(context, place.name, place.folder)?.takeIf { notTheOld(song.videoId, it) }
+                DownloadStore.existing(context, place.name, place.folder)
+                    ?.takeIf { notTheOld(song.videoId, it) && lastsAsLong(context, it, track.durationText) }
             }?.let { uri ->
                 Log.d(TAG, "${song.videoId}: '${track.title}' is already in Music/BitChord; adopting it")
                 return@withContext Prepared(song.videoId, track, route = null, alreadyAt = uri)
