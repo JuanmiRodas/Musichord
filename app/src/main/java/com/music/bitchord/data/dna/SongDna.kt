@@ -367,16 +367,7 @@ object SongDna {
     private suspend fun fillNight(): Boolean {
         fun wifi() = AppSettings.meteredConnection.value == false
         ensureLoaded()
-        val pool = (
-            LikedMusicCache.likedSongs.value +
-                LocalLikes.liked.value.values +
-                runCatching { com.music.bitchord.data.webdav.WebDavRepository.library() }.getOrDefault(emptyList()) +
-                OwnLibrary.uploads.value
-            )
-            .filter { !it.isVideo && it.title.isNotBlank() }
-            .distinctBy { keyOf(it) }
-        val now = System.currentTimeMillis()
-        val todo = pool.filter { s -> cache.freshUntil(keyOf(s)) <= now }
+        val (todo, looked) = tonight()
         if (todo.isEmpty()) {
             if (wifi()) {
                 val people = DnaPeople.fillSome(300, ::wifi)
@@ -384,7 +375,7 @@ object SongDna {
             }
             return true
         }
-        TrackLog.d(TAG, "song dna: ${todo.size} of ${pool.size} songs to look up tonight")
+        TrackLog.d(TAG, "song dna: ${todo.size} songs to look up tonight${if (todo.size == A_NIGHT) " (more another night)" else ""}, of $looked looked at")
         var done = 0
         _progress.value = 0 to todo.size
         for (s in todo) {
@@ -402,6 +393,33 @@ object SongDna {
             TrackLog.d(TAG, "song dna: $people people looked up")
         }
         return false
+    }
+
+    /** More than fit in a night, one at a time. */
+    private const val A_NIGHT = 2_000
+
+    /**
+     * BitChord Audio: the first [A_NIGHT] songs not known yet, and how many were gone through for
+     * them. The library is read row by row: the whole of it was held all night, and all morning.
+     */
+    private fun tonight(): Pair<List<Song>, Int> {
+        val now = System.currentTimeMillis()
+        val seen = HashSet<String>()
+        val todo = ArrayList<Song>()
+        fun look(s: Song, whole: (Song) -> Song? = { it }): Boolean {
+            if (todo.size >= A_NIGHT) return false
+            if (s.isVideo || s.title.isBlank()) return true
+            val key = keyOf(s)
+            if (seen.add(key) && cache.freshUntil(key) <= now) whole(s)?.let { todo += it }
+            return true
+        }
+        LikedMusicCache.likedSongs.value.all { look(it) } &&
+            LocalLikes.liked.value.values.all { look(it) } &&
+            OwnLibrary.uploads.value.all { look(it) }
+        // Its row has no length: asked for of those chosen.
+        val library = com.music.bitchord.data.webdav.WebDavRepository
+        if (todo.size < A_NIGHT) runCatching { library.forEachLight { s -> look(s) { library.song(it.videoId) ?: it } } }
+        return todo to seen.size
     }
 
     // ── Looking a song up ──────────────────────────────────────────────────

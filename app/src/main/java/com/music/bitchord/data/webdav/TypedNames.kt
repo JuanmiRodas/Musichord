@@ -97,7 +97,7 @@ object TypedNames {
         val db = helper?.writableDatabase ?: return
         val started = System.currentTimeMillis()
         // The readings, without which a Japanese title is only found in Japanese.
-        if (JapaneseReading.tokenizerNow() == null) return
+        if (!JapaneseReading.prepare()) return
         val made = current() + 1
         db.delete("names", "made != ?", arrayOf("${current()}"))
         val artists = LinkedHashMap<String, Artist>()

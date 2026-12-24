@@ -1,5 +1,6 @@
 package com.music.bitchord.data.sources
 
+import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -12,7 +13,9 @@ import java.util.concurrent.atomic.AtomicBoolean
  * Kanji have no reading by rule, so a dictionary gives it (Kuromoji, the
  * IPADIC readings); the kana that come out go through the app's own Hepburn
  * ([TrackMatcher.romajiOf]). The dictionary takes a moment and some memory to
- * load, so it is loaded once, in the background; until then nothing is read
+ * load, so what it reads is kept on the phone ([ReadingStore]) and it is only
+ * loaded for a name never read before, and let go of when it has been idle.
+ * The very first time it loads in the background; until then nothing is read
  * and the other ways of matching carry on.
  *
  * [soundKey] then folds the spellings romaji goes by — long vowels written or
@@ -27,15 +30,72 @@ object JapaneseReading {
     private val starting = AtomicBoolean(false)
     private val cache = ConcurrentHashMap<String, String>()
 
+    /** The rest are a moment away, in [store]. */
+    private const val KEPT_IN_MEMORY = 5_000
+
     private val JAPANESE = Regex("[\\u3040-\\u30ff\\u4e00-\\u9fff]")
 
     fun isJapanese(text: String): Boolean = JAPANESE.containsMatchIn(text)
 
-    val ready: Boolean get() = tokenizer != null
+    @Volatile private var store: ReadingStore? = null
+
+    /** The dictionary was loaded some time: what it read is kept, and it comes back when a new name needs it. */
+    @Volatile private var known = false
+
+    fun init(context: android.content.Context) {
+        if (store != null) return
+        store = ReadingStore(context).also { if (it.filled) known = true }
+    }
+
+    /** Whether names can be read: the dictionary is in, or what it read is and it comes when needed. */
+    val ready: Boolean get() = known
+
+    /** Raised each time a name went unread for want of the dictionary: what was worked out meanwhile isn't to be kept. */
+    private val unread = java.util.concurrent.atomic.AtomicInteger()
+
+    /** [work]'s answer, and whether every name it asked for could be read (so it can be kept). */
+    fun <T> reading(work: () -> T): Pair<T, Boolean> {
+        val before = unread.get()
+        val answer = work()
+        return answer to (ready && unread.get() == before)
+    }
+
+    /** Has names readable from here on: loads the dictionary if it never was. Not on the main thread. */
+    fun prepare(): Boolean = ready || tokenizerNow() != null
+
+    /** The dictionary for a name that isn't kept: waited for, but not on the main thread nor the first time. */
+    private fun dictionary(): com.atilika.kuromoji.ipadic.Tokenizer? {
+        if (tokenizer != null || known && android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) return tokenizerNow()
+        warmUp()
+        unread.incrementAndGet()
+        return null
+    }
+
+    private val idle = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+    @Volatile private var usedAt = 0L
+    private const val IDLE_MS = 10 * 60_000L
+
+    /** Lets go of the dictionary once nothing has been read in it for a while. */
+    private fun letGoWhenIdle() {
+        // Without the store (nothing kept) it stays.
+        if (store == null) return
+        idle.launch {
+            while (true) {
+                kotlinx.coroutines.delay(IDLE_MS / 2)
+                if (System.currentTimeMillis() - usedAt < IDLE_MS) continue
+                synchronized(this@JapaneseReading) {
+                    tokenizer = null
+                    starting.set(false)
+                }
+                com.music.bitchord.data.TrackLog.d("BitChord", "Japanese dictionary let go of: no new name to read in ${IDLE_MS / 60_000} min")
+                return@launch
+            }
+        }
+    }
 
     /** Loads the dictionary in the background, once. */
     fun warmUp() {
-        if (!starting.compareAndSet(false, true)) return
+        if (tokenizer != null || !starting.compareAndSet(false, true)) return
         Thread {
             // Through the one that waits: asked for from two places at once, it was loaded twice (40 MB each).
             if (tokenizerNow() == null) starting.set(false)
@@ -49,17 +109,29 @@ object JapaneseReading {
     /** The tokenizer, loading it here and now if the background load hasn't finished. Not on the main thread. */
     @Synchronized
     fun tokenizerNow(): com.atilika.kuromoji.ipadic.Tokenizer? {
+        usedAt = System.currentTimeMillis()
         tokenizer?.let { return it }
-        return runCatching { com.atilika.kuromoji.ipadic.Tokenizer() }.getOrNull()?.also { tokenizer = it }
+        return runCatching { com.atilika.kuromoji.ipadic.Tokenizer() }.getOrNull()?.also {
+            tokenizer = it
+            known = true
+            letGoWhenIdle()
+            com.music.bitchord.data.TrackLog.d("BitChord", "Japanese dictionary loaded in ${System.currentTimeMillis() - usedAt} ms")
+        }
     }
 
     /** A Japanese name as romaji words — 森川美穂 → {morikawa, miho} — or null. */
     fun romajiWords(text: String): Set<String>? {
         if (!isJapanese(text)) return null
-        val t = tokenizer ?: run { warmUp(); return null }
         wordsCache[text]?.let { return it.ifEmpty { null } }
-        if (wordsCache.size > 20_000) wordsCache.clear()
-        return wordsOf(t, text).also { wordsCache[text] = it.orEmpty() }
+        if (wordsCache.size > KEPT_IN_MEMORY) wordsCache.clear()
+        store?.get(text, ReadingStore.Kind.WORDS)?.let { kept ->
+            return kept.split(' ').filterTo(LinkedHashSet()) { it.isNotEmpty() }.also { wordsCache[text] = it }.ifEmpty { null }
+        }
+        val t = dictionary() ?: return null
+        return wordsOf(t, text).also {
+            wordsCache[text] = it.orEmpty()
+            store?.put(text, ReadingStore.Kind.WORDS, it.orEmpty().joinToString(" "))
+        }
     }
 
     /** Names read once: an artist page weighs every liked song's credit against it. */
@@ -77,15 +149,18 @@ object JapaneseReading {
     /** [text] in romaji, or null while the dictionary isn't loaded. */
     fun romaji(text: String): String? {
         if (!isJapanese(text)) return text
-        val t = tokenizer ?: run { warmUp(); return null }
-        if (cache.size > 20_000) cache.clear()
-        return cache.getOrPut(text) {
-            val kana = runCatching {
-                t.tokenize(text).joinToString("") { tok ->
-                    tok.reading?.takeIf { it.isNotBlank() && it != "*" } ?: tok.surface
-                }
-            }.getOrDefault(text)
-            TrackMatcher.romajiOf(kana)
+        cache[text]?.let { return it }
+        if (cache.size > KEPT_IN_MEMORY) cache.clear()
+        store?.get(text, ReadingStore.Kind.ROMAJI)?.let { cache[text] = it; return it }
+        val t = dictionary() ?: return null
+        val kana = runCatching {
+            t.tokenize(text).joinToString("") { tok ->
+                tok.reading?.takeIf { it.isNotBlank() && it != "*" } ?: tok.surface
+            }
+        }.getOrNull() ?: return TrackMatcher.romajiOf(text)
+        return TrackMatcher.romajiOf(kana).also {
+            cache[text] = it
+            store?.put(text, ReadingStore.Kind.ROMAJI, it)
         }
     }
 
@@ -98,7 +173,7 @@ object JapaneseReading {
      */
     fun spanSounding(text: String, key: String): String? {
         if (key.length < 4 || !isJapanese(text)) return null
-        val t = tokenizer ?: run { warmUp(); return null }
+        val t = dictionary() ?: return null
         val tokens = runCatching { t.tokenize(text) }.getOrNull() ?: return null
         val readings = tokens.map { tok ->
             TrackMatcher.romajiOf(tok.reading?.takeIf { it.isNotBlank() && it != "*" } ?: tok.surface)

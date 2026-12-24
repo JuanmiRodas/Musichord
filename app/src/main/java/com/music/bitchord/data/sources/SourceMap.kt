@@ -353,7 +353,7 @@ object SourceMap {
                 return@work
             }
             // Japanese titles are matched by reading; wait for the dictionary.
-            JapaneseReading.tokenizerNow()
+            JapaneseReading.prepare()
             TrackLog.d(TAG, "source map: matching ${todo.size} of ${songs.size} liked songs")
             todo.forEachIndexed { i, s ->
                 if (!com.music.bitchord.data.NightShift.breathe()) {

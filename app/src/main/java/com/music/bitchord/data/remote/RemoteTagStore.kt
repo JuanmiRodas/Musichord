@@ -4,7 +4,6 @@ import android.content.Context
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * BitChord Audio: the tags already read from remote files, kept on the device.
@@ -36,9 +35,11 @@ object RemoteTagStore {
         decode = { o ->
             Entry(Stamp(o.optLong("size", -1).takeIf { it >= 0 }, o.optString("mod").ifBlank { null }), tagsFrom(o.getJSONObject("t")))
         },
-        slim = { e -> Slim(e.stamp, e.tags.bitchordId, !e.tags.lossless && e.tags.codec != null && e.tags.kbps == null) },
+        slim = { e -> Slim(e.stamp, e.tags.bitchordId, lossyWithoutRate(e.tags)) },
         freshUntil = { 0L },
         recent = 256,
+        // BitChord Audio: 38,680 files' sizes, dates and ids took 20 MB; read from the database, one by one.
+        keepMetaInMemory = false,
         slimEncode = { s ->
             JSONObject().apply {
                 s.stamp.size?.let { put("s", it) }
@@ -80,6 +81,7 @@ object RemoteTagStore {
                 }
                 entries.dropFile(f)
             }
+            entries.indexSlim("b", ID_LENGTH)
             loaded = true
         }
     }
@@ -87,13 +89,15 @@ object RemoteTagStore {
     /** The tags for [url] if they were read from this same version of the file. */
     fun get(url: String, stamp: Stamp): RemoteTags.Tags? {
         ensureLoaded()
-        val slim = entries.slimOf(url) ?: return null
+        val entry = entries[url] ?: return null
         // Read before bitrates were: a lossy file without one is read again,
         // since its bitrate decides whether it plays over YouTube.
-        if (slim.lossyWithoutRate && stamp.size != null) return null
-        if (!(slim.stamp == stamp || (stamp.size == null && stamp.modified == null))) return null
-        return entries[url]?.tags
+        if (lossyWithoutRate(entry.tags) && stamp.size != null) return null
+        if (!(entry.stamp == stamp || (stamp.size == null && stamp.modified == null))) return null
+        return entry.tags
     }
+
+    private fun lossyWithoutRate(t: RemoteTags.Tags) = !t.lossless && t.codec != null && t.kbps == null
 
     /** The file's size as last listed, for a bitrate before its tags are read. */
     fun sizeOf(url: String): Long? {
@@ -116,7 +120,6 @@ object RemoteTagStore {
     fun put(url: String, stamp: Stamp, tags: RemoteTags.Tags) {
         ensureLoaded()
         entries[url] = Entry(stamp, tags)
-        tags.bitchordId?.let { byBitchordId?.put(it, url) }
     }
 
     /** BitChord Audio: the BITCHORD_ID read from the file at [url], if its tags have been read. */
@@ -125,18 +128,14 @@ object RemoteTagStore {
         return entries.slimOf(url)?.bitchordId
     }
 
-    /** BitChord Audio: BITCHORD_ID → the file's address, from the tags read; built on first use. */
-    @Volatile private var byBitchordId: ConcurrentHashMap<String, String>? = null
-
     /** BitChord Audio: the address of the file tagged [id] (BITCHORD_ID), when its tags have been read. */
     fun urlOfBitchordId(id: String): String? {
         ensureLoaded()
-        val map = byBitchordId ?: ConcurrentHashMap<String, String>().also { m ->
-            entries.slimEntries().forEach { (url, sl) -> sl.bitchordId?.let { m[it] = url } }
-            byBitchordId = m
-        }
-        return map[id]
+        if (id.length != ID_LENGTH) return null
+        return entries.keyWith("b", id)
     }
+
+    private const val ID_LENGTH = 36
 
     /** Writes the store out; called once a batch of reads is done, not per file. */
     @Synchronized

@@ -214,7 +214,7 @@ object JapaneseNames {
         // "Backstabber" isn't asked for as ケシャ.
         val wantArtist = wantTitle && mayHaveJapaneseArtist(artist)
         if (!wantTitle && !wantArtist) return@withContext Names.NONE
-        JapaneseReading.tokenizerNow()
+        JapaneseReading.prepare()
         val sound = soundOf(title)
         val tKey = sound?.let { "$it|${artistKey(artist)}" }
         val aKey = artistKey(artist)
@@ -256,7 +256,7 @@ object JapaneseNames {
         artists[artistKey(artist)]?.filterNot(::katakanaOnly)?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
         val missKey = "artist|${artistKey(artist)}|$online"
         if (missKey in missed) return@withContext emptyList()
-        JapaneseReading.tokenizerNow()
+        JapaneseReading.prepare()
         val found = Found(null, artist, null)
         runCatching { artistFromLibrary(artist, found) }
         if (online && AppSettings.meteredConnection.value != null) runCatching { artistFromCatalogues(artist, found) }

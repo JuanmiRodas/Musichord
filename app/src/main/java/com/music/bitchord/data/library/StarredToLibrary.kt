@@ -462,7 +462,7 @@ object StarredToLibrary {
             readFolders(drive.base)
             if (known()) return folders
         }
-        JapaneseReading.tokenizerNow() // The names in kanji are compared by their reading.
+        JapaneseReading.prepare() // The names in kanji are compared by their reading.
         val top = drive.inside(drive.base)
         val all = LinkedHashMap(top)
         val sorts = LinkedHashMap<String, String>()

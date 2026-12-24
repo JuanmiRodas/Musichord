@@ -101,9 +101,9 @@ object OwnFileMatcher {
 
     internal fun allKeys(title: String): Set<String> {
         allKeysCache[title]?.let { return it }
-        val out = titleKeys(title) + soundKeys(title)
+        val (out, whole) = JapaneseReading.reading { titleKeys(title) + soundKeys(title) }
         // Kept once the reading dictionary is loaded (before, the readings are missing).
-        if (JapaneseReading.ready) {
+        if (whole) {
             if (allKeysCache.size > 30_000) allKeysCache.clear()
             allKeysCache[title] = out
         }
@@ -227,7 +227,7 @@ object OwnFileMatcher {
 
     private fun build(): Map<String, List<String>> {
         // The kanji readings first: without them it was built, and built again as soon as they came.
-        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) JapaneseReading.tokenizerNow()
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) JapaneseReading.prepare()
         val names = namesVersion()
         val version = WebDavRepository.version()
         val map = HashMap<String, MutableList<String>>()

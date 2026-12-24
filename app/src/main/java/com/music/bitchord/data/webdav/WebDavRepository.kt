@@ -173,7 +173,7 @@ object WebDavRepository {
         com.music.bitchord.data.lyrics.EditedLyrics.init(context)
         com.music.bitchord.data.lyrics.BadLyrics.init(context)
         startPrefs = context.getSharedPreferences("bitchord_library_refresh", Context.MODE_PRIVATE)
-        if (isConfigured()) com.music.bitchord.data.sources.JapaneseReading.warmUp()
+        if (isConfigured() && !com.music.bitchord.data.sources.JapaneseReading.ready) com.music.bitchord.data.sources.JapaneseReading.warmUp()
         // The lyrics folders' file list as last seen, so lyrics are found
         // before the library has been opened this session.
         runCatching { lyricsIndexFile?.takeIf { it.isFile }?.readLines()?.filter { it.isNotBlank() } }

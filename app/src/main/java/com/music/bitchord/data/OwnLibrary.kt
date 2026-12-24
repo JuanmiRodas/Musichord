@@ -215,8 +215,8 @@ object OwnLibrary {
     private fun keysOf(name: String): Set<String> {
         keyCache[name]?.let { return it }
         if (keyCache.size > 20_000) keyCache.clear()
-        val keys = OwnFileMatcher.allKeys(name)
-        if (com.music.bitchord.data.sources.JapaneseReading.ready) keyCache[name] = keys
+        val (keys, whole) = com.music.bitchord.data.sources.JapaneseReading.reading { OwnFileMatcher.allKeys(name) }
+        if (whole) keyCache[name] = keys
         return keys
     }
 
@@ -781,10 +781,12 @@ object OwnLibrary {
         if (a == b) return true
         val pair = if (a < b) a to b else b to a
         personMemo[pair]?.let { return it }
-        val theirs = writings(b)
-        val same = writings(a).any { x -> theirs.any { y -> sameName(x, y) || spoken(x).let { it.isNotEmpty() && it == spoken(y) } } }
+        val (same, whole) = com.music.bitchord.data.sources.JapaneseReading.reading {
+            val theirs = writings(b)
+            writings(a).any { x -> theirs.any { y -> sameName(x, y) || spoken(x).let { it.isNotEmpty() && it == spoken(y) } } }
+        }
         // Without the reading dictionary yet, a "no" may be only that.
-        if (same || com.music.bitchord.data.sources.JapaneseReading.ready) {
+        if (same || whole) {
             if (personMemo.size > 20_000) personMemo.clear()
             personMemo[pair] = same
         }

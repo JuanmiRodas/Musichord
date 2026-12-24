@@ -173,7 +173,7 @@ object DownloadLayout {
             if (!JapaneseReading.isJapanese(a) && JapaneseReading.isJapanese(b)) return "$a ($b)"
         }
         val romaji = runCatching {
-            JapaneseReading.tokenizerNow()
+            JapaneseReading.prepare()
             JapaneseReading.romaji(t)
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: return t
         return "${titleCase(romaji)} ($t)"

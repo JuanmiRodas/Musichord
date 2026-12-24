@@ -286,6 +286,21 @@ internal class PackedMap<T : Any, S : Any>(
         }.getOrDefault(0L)
     }
 
+    /** Has the entries findable by the text [field] of their slim form, [length] letters long ([keyWith]). */
+    fun indexSlim(field: String, length: Int) {
+        runCatching { db()?.execSQL("CREATE INDEX IF NOT EXISTS slim_$field ON entries(${slimField(field, length)})") }
+    }
+
+    /** The keys of the entries whose slim form has [value] in [field] (see [indexSlim]). */
+    fun keyWith(field: String, value: String): String? = runCatching {
+        db()?.rawQuery("SELECT k FROM entries WHERE ${slimField(field, value.length)} = ? LIMIT 1", arrayOf(value))?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull()
+
+    /** The value after "field":" in the JSON kept as the slim form. */
+    private fun slimField(field: String, length: Int) = "substr(slim, instr(slim, '\"$field\":\"') + ${field.length + 4}, $length)"
+
     /** [key]'s slim form, without opening the entry. */
     fun slimOf(key: String): S? {
         if (helper == null) return ramMap[key]?.slim
