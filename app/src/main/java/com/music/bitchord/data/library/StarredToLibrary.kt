@@ -74,6 +74,7 @@ import java.text.Normalizer
  */
 object StarredToLibrary {
     private const val TAG = "BitChord"
+    private const val LISTED_AFTER_MS = 20_000L
     private const val PREFS = "bitchord_starred_library"
     private const val CHANNEL = "starred_library"
     private const val ON = "on"
@@ -333,7 +334,7 @@ object StarredToLibrary {
         val song = whole(starred)
         if (song.title.isBlank() || song.artist.isBlank()) return Outcome.Later(Why.FAILED, "YouTube Music doesn't say what it is")
         if (UploadCredits.isNobody(song.artist)) return Outcome.Later(Why.FAILED, "only the channel that put it up is known, not who sings it")
-        if (song !== starred) inLibrary(song)?.let { return Outcome.There(it) }
+        if (song != starred) inLibrary(song)?.let { return Outcome.There(it) }
         // A file taken back by its name may have another song in it: only once it has been heard.
         val local = LibraryQuality.heard(ctx, saved) ?: return if (LibraryQuality.unsure(Downloads.localCopyOf(starred.videoId) ?: saved)) {
             Outcome.Later(Why.UNSURE, "its download may be another version of the song")
@@ -447,7 +448,8 @@ object StarredToLibrary {
             LibraryAdds.add(song.videoId, path, title, song.artist, on, seconds(song), aliases)
             TrackLog.d(TAG, "starred to pCloud: '${song.title}' put in $path" + if (aliases.isEmpty()) "" else " — alias asked for in ${aliases.joinToString()}")
             // The library knows it from now on, without waiting for the night.
-            runCatching { WebDavRepository.lookAt(root) }.onFailure { if (it is CancellationException) throw it }
+            // pCloud takes some seconds to list a file in a folder just made: then once more.
+            runCatching { if (!WebDavRepository.lookAt(root)) { delay(LISTED_AFTER_MS); WebDavRepository.lookAt(root) } }.onFailure { if (it is CancellationException) throw it }
             return if (was) Outcome.There(path) else Outcome.Added(path)
         } finally {
             ready.delete()
@@ -467,7 +469,8 @@ object StarredToLibrary {
 
     /** [s] with its artists and album, from YouTube Music when the row it was starred on didn't say; a video as the song it is of. */
     private suspend fun whole(s: Song): Song {
-        var song = s
+        // BitChord Audio: starred on a series' page, its album is the page's, which YouTube Music doesn't know.
+        var song = s.copy(albumId = LibraryFiling.youtubeAlbum(s.albumId))
         if (song.isVideo) YtMusicRepository.songReleaseOf(song)?.let { song = it.copy(videoId = s.videoId) }
         if (song.title.isBlank() || UploadCredits.isNobody(song.artist) || song.albumId == null || song.artists.isEmpty()) {
             val l = YtMusicRepository.trackLinks(song.videoId).getOrThrow()
@@ -520,7 +523,7 @@ object StarredToLibrary {
             return url
         }
 
-        suspend fun tree(url: String): List<WebDavClient.Entry> = WebDavClient.tree(url.trimEnd('/') + "/", user, pass).getOrThrow()
+        suspend fun tree(url: String): List<WebDavClient.Entry> = WebDavClient.wholeTree(url.trimEnd('/') + "/", user, pass).getOrThrow()
 
         /** The address of the folder [path], made with the ones above it when it isn't there; those in [known] by the address pCloud gave them. */
         suspend fun folder(path: String, known: Map<String, String>): String {

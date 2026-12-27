@@ -154,4 +154,11 @@ class LibraryFilingTest {
         assertTrue(LibraryQuality.isUnsure(0.32))
         assertFalse(LibraryQuality.isUnsure(0.45))
     }
+
+    @Test
+    fun `an album of a series page is not asked of YouTube Music`() {
+        assertEquals(null, LibraryFiling.youtubeAlbum("series:anime/hack#album/rel:0593372020d9"))
+        assertEquals("MPREb_abc", LibraryFiling.youtubeAlbum("MPREb_abc"))
+        assertEquals(null, LibraryFiling.youtubeAlbum(null))
+    }
 }

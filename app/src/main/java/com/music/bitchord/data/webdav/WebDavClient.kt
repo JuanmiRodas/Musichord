@@ -387,10 +387,27 @@ object WebDavClient {
         propfind(dirUrl, username, password, depth = "infinity").mapCatching { all ->
             val base = dirUrl.trimEnd('/').count { it == '/' } + 1
             fun level(e: Entry) = e.url.trimEnd('/').count { it == '/' }
-            if (all.any { it.isCollection } && all.none { level(it) > base }) throw WebDavException("Only the first level was listed")
+            if (all.any { it.isCollection } && all.none { level(it) > base }) throw WebDavException(FIRST_LEVEL_ONLY)
             all
         }
     }
+
+    /**
+     * BitChord Audio: [tree], also of a folder whose folders are all empty, as one made seconds ago is
+     * in pCloud's answer: when only the first level came, each folder in it is asked for by itself.
+     */
+    suspend fun wholeTree(dirUrl: String, username: String, password: String): Result<List<Entry>> = withContext(Dispatchers.IO) {
+        runCatching {
+            tree(dirUrl, username, password).getOrElse { error ->
+                if (error !is WebDavException || error.message != FIRST_LEVEL_ONLY) throw error
+                propfind(dirUrl, username, password).getOrThrow().flatMap { e ->
+                    if (e.isCollection) listOf(e) + wholeTree(e.url.trimEnd('/') + "/", username, password).getOrThrow() else listOf(e)
+                }
+            }
+        }
+    }
+
+    private const val FIRST_LEVEL_ONLY = "Only the first level was listed"
 
     /** "Wed, 25 Nov 2026 13:58:16 +0000" (pCloud) or "2026-11-25T13:58:16Z" (WebDAV). */
     internal fun dateOf(text: String?): Long? {

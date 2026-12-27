@@ -143,6 +143,9 @@ object LibraryFiling {
         return "${singles ?: root}/$name"
     }
 
+    /** The album [id] when YouTube Music has it; null for one of a series' page ("series:anime/hack#album/rel:…"). */
+    fun youtubeAlbum(id: String?): String? = id?.takeUnless { it.startsWith("series:") }
+
     private val THEMES = setOf("openings", "endings", "movies", "inserts")
 
     /**
