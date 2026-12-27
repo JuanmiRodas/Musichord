@@ -16,6 +16,8 @@ class CoverSearchTest {
         val texts = CoverSearch.queries(CoverSearch.Names(listOf(album), listOf("yomi (よーみ)"))).map(CoverSearch::textOf)
         assertEquals("Yume wa Owaranai yomi", texts[0])
         assertEquals("夢は終わらない こぼれ落ちる時の雫 よーみ", texts[1])
+        // An artist the catalogue spells otherwise: the titles alone too.
+        assertEquals(listOf("Yume wa Owaranai", "夢は終わらない こぼれ落ちる時の雫"), texts.subList(2, 4))
         // The two best are never a mix.
         assertTrue(texts.take(2).none { t -> t.any { it in 'a'..'z' } && t.any { it in '\u3040'..'\u9fff' } })
     }

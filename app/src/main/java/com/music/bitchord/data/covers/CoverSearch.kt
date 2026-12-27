@@ -21,19 +21,19 @@ object CoverSearch {
     /** The names searched by, one spelling each. */
     data class Names(val titles: List<String>, val artists: List<String>)
 
-    /** The searches for [names]: the pairs in one script first, then the mixed ones. */
-    fun queries(names: Names, max: Int = MAX_QUERIES): List<LyricsRepository.Spelling> =
-        BilingualName.pairs(names.titles, names.artists)
+    /**
+     * The searches for [names]: the best pair in each script, then those titles alone (an
+     * artist a catalogue spells some other way, "yomi" for "Yo-Mi", leaves a pair with no
+     * answer), then the other pairs.
+     */
+    fun queries(names: Names, max: Int = MAX_QUERIES): List<LyricsRepository.Spelling> {
+        val pairs = BilingualName.pairs(names.titles, names.artists)
             .map { LyricsRepository.Spelling(plain(it.title), plain(it.artist)) }
             .filter { it.title.isNotEmpty() }
+        val best = pairs.groupBy { CrossScript.hasJapanese(it.title) }.values.map { it.first() }
+        return (best + best.map { it.copy(artist = "") } + pairs)
             .distinctBy { key(it.title) to key(it.artist) }
-            .let(::bothScriptsFirst)
             .take(max)
-
-    /** The best search in each script goes first: a cut-short list still has the two. */
-    private fun bothScriptsFirst(all: List<LyricsRepository.Spelling>): List<LyricsRepository.Spelling> {
-        val firsts = all.groupBy { CrossScript.hasJapanese(it.title) }.values.map { it.first() }
-        return (firsts + all).distinct()
     }
 
     /** One spelling once: names differing only in marks ("～", "〜") are the same name. */
