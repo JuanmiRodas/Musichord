@@ -99,21 +99,28 @@ object LibraryQuality {
         var heardAdopted = 0
         var tried = 0
         var adoptedWrong = 0
-        for (s in Downloads.savedMetadataSongs()) {
-            val takenBack = s.videoId in adopted
-            if (!AudioCheck.doubted(s.videoId) && !(takenBack && tried < ADOPTED_A_NIGHT)) continue
-            if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) break
-            if (!takenBack) {
-                if (runCatching { correct(ctx, s) }.getOrDefault(false)) n++
-                continue
-            }
+        var stopped = false
+        val songs = Downloads.savedMetadataSongs()
+        // BitChord Audio: those taken back by name first, and a line in the log every night: on the
+        // 26th the pass ran for 325 minutes and no "heard tonight" line came out at all.
+        for (s in songs) {
+            if (s.videoId !in adopted || tried >= ADOPTED_A_NIGHT) continue
+            if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) { stopped = true; break }
             tried++
             val putRight = hearAdopted(ctx, s) ?: continue
             heardAdopted++
             if (putRight) { n++; adoptedWrong++ }
         }
+        if (adopted.isNotEmpty()) {
+            TrackLog.d(TAG, "taken back by name: $heardAdopted heard tonight of $tried tried, $adoptedWrong were another song (their files left where they are, no longer used); " +
+                "${adopted.size - heardAdopted} still to hear${if (stopped) " (the night's turn ended first)" else ""}")
+        }
+        if (!stopped) for (s in songs) {
+            if (!AudioCheck.doubted(s.videoId) || s.videoId in adopted) continue
+            if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) break
+            if (runCatching { correct(ctx, s) }.getOrDefault(false)) n++
+        }
         if (n > 0) TrackLog.d(TAG, "library quality: $n downloads that were another recording put right")
-        if (heardAdopted > 0) TrackLog.d(TAG, "taken back by name: $heardAdopted heard tonight, $adoptedWrong were another song (their files left where they are, no longer used); ${adopted.size - heardAdopted} still to hear")
     }
 
     private val hearing = kotlinx.coroutines.sync.Mutex()
