@@ -292,7 +292,7 @@ object LibraryQuality {
             // Never under the music.
             while (com.music.bitchord.download.DownloadUpgrader.playing == s.videoId) delay(5_000)
             if (Downloads.savedEntry(s.videoId)?.first != current) return false
-            if (!Downloads.replaceWith(ctx, s.videoId, whole, format, keepOld = takenBack)) return false
+            if (!Downloads.replaceWith(ctx, s.videoId, whole, format, keepOld = true)) return false
             com.music.bitchord.download.DownloadUpgrader.refreshQueued?.let { refresh ->
                 kotlinx.coroutines.withContext(Dispatchers.Main) { runCatching { refresh(s.videoId) } }
             }
@@ -317,22 +317,38 @@ object LibraryQuality {
         // twice a night, on 24 Dec).
         if (prefs.getString(done, null).let { it != null && (!takenBack || it == current) }) return false
         val youTube = java.io.File(ctx.cacheDir, "library-correct-${s.videoId}.audio")
-        val apart = try {
+        try {
             if (!AudioCheck.fetchYouTube(s.videoId, youTube)) return false
-            AudioCheck.berBetween(ctx, android.net.Uri.parse(current), youTube) ?: return false
+            val apart = AudioCheck.berBetween(ctx, android.net.Uri.parse(current), youTube) ?: return false
+            prefs.edit().putString(done, current).apply()
+            if (apart <= AudioCheck.OTHER_ABOVE) {
+                if (takenBack) noteUnsure(ctx, s, current, apart)
+                return false
+            }
+            TrackLog.d(TAG, "download check: '${s.title}' is another recording (bit error ${"%.2f".format(apart)}) and the library has none: downloaded again")
+            // BitChord Audio: the old file is never deleted here, and the new one is heard too: on the
+            // 26th 'El Ultimo Vals (Directo Primera Fila)' and 'Wish (Live)', live takes, came back as
+            // the studio songs the sources map them to, and the live files were gone.
+            val again = com.music.bitchord.download.DownloadUpgrader.again(ctx, s, keepOld = true)
+            if (!again) {
+                // Still the wrong song: not one that has been heard and is right.
+                if (takenBack) prefs.edit().remove(done).apply()
+                return false
+            }
+            val made = Downloads.savedEntry(s.videoId)?.first ?: return true
+            val now = AudioCheck.berBetween(ctx, android.net.Uri.parse(made), youTube)
+            if (now != null && now > AudioCheck.OTHER_ABOVE) {
+                // No nearer the song than the old one: the old one stays the download; the new file
+                // is left beside it, unused.
+                Downloads.relocate(made, current)
+                prefs.edit().putString(done, current).apply()
+                TrackLog.d(TAG, "download check: '${s.title}' downloaded again is no nearer the song (bit error ${"%.2f".format(now)}); the old download stays")
+                return false
+            }
+            return true
         } finally {
             youTube.delete()
         }
-        prefs.edit().putString(done, current).apply()
-        if (apart <= AudioCheck.OTHER_ABOVE) {
-            if (takenBack) noteUnsure(ctx, s, current, apart)
-            return false
-        }
-        TrackLog.d(TAG, "download check: '${s.title}' is another recording (bit error ${"%.2f".format(apart)}) and the library has none: downloaded again")
-        val again = com.music.bitchord.download.DownloadUpgrader.again(ctx, s, keepOld = takenBack)
-        // Still the wrong song: not one that has been heard and is right.
-        if (!again && takenBack) prefs.edit().remove(done).apply()
-        return again
     }
 
     /** BitChord Audio: downloads taken back by name heard in one night, at most. */
