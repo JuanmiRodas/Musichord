@@ -1,45 +1,69 @@
 package com.music.bitchord.ui.components
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil3.compose.AsyncImage
 import com.music.bitchord.R
 import com.music.bitchord.data.catalog.SeriesV3
 import com.music.bitchord.data.covers.CoverOverrides
+import com.music.bitchord.data.covers.CoverSearch
 import com.music.bitchord.data.covers.CoverSources
 import com.music.bitchord.data.covers.CoverWriter
+import com.music.bitchord.data.covers.OfflineCovers
 import com.music.bitchord.data.covers.ReleaseCovers
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.AlbumSources
@@ -49,6 +73,7 @@ import com.music.bitchord.data.sources.PreferredSource
 import com.music.bitchord.data.webdav.WebDavRepository
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -113,7 +138,9 @@ object CoverPicker {
 fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val app = context.applicationContext
-    var covers by remember(song.videoId) { mutableStateOf<List<CoverSources.Cover>?>(null) }
+    val focus = LocalFocusManager.current
+    val scope = rememberCoroutineScope()
+    var covers by remember(song.videoId) { mutableStateOf<List<CoverSources.Cover>>(emptyList()) }
     val broken = remember(song.videoId) { mutableStateListOf<String>() }
     val release = remember(song.videoId) { CoverPicker.release }
     var refs by remember(song.videoId) { mutableStateOf(release?.refs.orEmpty()) }
@@ -139,38 +166,78 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
         // Several songs chosen, or a release's once asked for: all of them. A song's album keeps its own.
         if (given != null) albumSongs.forEach { chosen += it.videoId }
     }
-    // BitChord Audio: the search terms can be changed and searched again.
-    var query by remember(song.videoId) { mutableStateOf(CoverSources.defaultQuery(song)) }
-    var searched by remember(song.videoId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(song.videoId, searched) {
-        covers = null
-        covers = runCatching { CoverSources.find(app, song, searched) }.getOrDefault(emptyList())
+    // BitChord Audio: the names searched by, one spelling a line — romaji and Japanese each a
+    // search of its own, as the lyrics search has them — changed and searched again at will.
+    var titles by remember(song.videoId) { mutableStateOf("") }
+    var artists by remember(song.videoId) { mutableStateOf("") }
+    var touched by remember(song.videoId) { mutableStateOf(false) }
+    // Another search each time, also with the same names: one that failed can be tried again.
+    var round by remember(song.videoId) { mutableStateOf(0) }
+    var searching by remember(song.videoId) { mutableStateOf(true) }
+    var webCovers by remember(song.videoId) { mutableStateOf<List<CoverSources.Cover>>(emptyList()) }
+    var failed by remember(song.videoId) { mutableStateOf<List<String>>(emptyList()) }
+    LaunchedEffect(song.videoId, round) {
+        searching = true
+        covers = emptyList()
+        webCovers = emptyList()
+        failed = emptyList()
+        if (round == 0) {
+            val own = CoverSources.namesOf(song)
+            if (!touched) {
+                titles = own.titles.joinToString("\n")
+                artists = own.artists.joinToString("\n")
+            }
+        }
+        val names = CoverSearch.Names(titles.lines(), artists.lines())
+        coroutineScope {
+            val screen = this
+            // As each search answers, in the order they come: nothing moves under a finger.
+            launch {
+                CoverSources.find(
+                    app, song, names,
+                    onFailed = { place -> screen.launch(Dispatchers.Main) { failed = failed + place } },
+                    onFound = { found -> screen.launch(Dispatchers.Main) { covers = (covers + found).distinctBy { it.url } } },
+                )
+            }
+            launch {
+                webCovers = CoverSources.fromWeb(names, onFailed = { place -> screen.launch(Dispatchers.Main) { failed = failed + place } })
+            }
+        }
+        searching = false
     }
     // BitChord Audio: the covers in the album's other files, beside the search's.
     var albumCovers by remember(song.videoId) { mutableStateOf<List<CoverSources.Cover>>(emptyList()) }
     LaunchedEffect(albumSongs) {
         if (albumSongs.isNotEmpty()) albumCovers = runCatching { CoverSources.fromAlbumFiles(app, albumSongs) }.getOrDefault(emptyList())
     }
-    // BitChord Audio: a web image search, when asked for.
-    var webCovers by remember(song.videoId) { mutableStateOf<List<CoverSources.Cover>?>(emptyList()) }
-    var webAsked by remember(song.videoId) { mutableStateOf<String?>(null) }
-    LaunchedEffect(webAsked) {
-        val q = webAsked ?: return@LaunchedEffect
-        webCovers = null
-        webCovers = runCatching { CoverSources.fromWeb(q) }.getOrDefault(emptyList())
-    }
     // BitChord Audio: each picture's real size, read from its header (and its weight).
-    val probes = remember(song.videoId) { androidx.compose.runtime.mutableStateMapOf<String, CoverSources.Probe>() }
-    val allCovers = (covers.orEmpty() + albumCovers + webCovers.orEmpty()).distinctBy { it.url }
+    val probes = remember(song.videoId) { mutableStateMapOf<String, CoverSources.Probe>() }
+    val allCovers = (covers + albumCovers + webCovers).distinctBy { it.url }
     LaunchedEffect(allCovers.size) {
-        val todo = allCovers.map { it.url }.filter { it !in probes }
+        val todo = allCovers.filter { it.width == null }.map { it.url }.filter { it !in probes }
         todo.chunked(6).forEach { batch ->
             batch.map { u -> launch { CoverSources.probe(u)?.let { probes[u] = it } } }.forEach { it.join() }
         }
     }
 
+    // BitChord Audio: a shop's picture is often refused outside its own pages: what is then
+    // used is the copy the image search keeps. Known before the cover can be applied.
+    val usable = remember(song.videoId) { mutableStateMapOf<String, String>() }
+    var checking by remember(song.videoId) { mutableStateOf<String?>(null) }
+    fun pick(c: CoverSources.Cover) {
+        picked = c.url
+        val copy = c.thumb
+        if (!c.web || copy == null || c.url in usable) return
+        checking = c.url
+        scope.launch {
+            val answers = CoverSources.probe(c.url)?.width != null
+            usable[c.url] = if (answers) c.url else copy
+            if (checking == c.url) checking = null
+        }
+    }
+
     fun applyCover() {
-        val url = picked ?: return
+        val url = picked?.let { usable[it] ?: it } ?: return
         if (release != null) {
             val known = refs
             CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("CoverPickerDialog")).launch {
@@ -235,173 +302,239 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
         onDismiss()
     }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text(stringResource(R.string.cover_title)) },
-        text = {
-            Column(Modifier.heightIn(max = 560.dp).verticalScroll(rememberScrollState())) {
-                Text(listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" · "), style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                Spacer(Modifier.padding(4.dp))
-                SearchTermsField(
-                    value = query,
-                    onValueChange = { query = it },
-                    onSearch = { searched = query.trim().takeIf { it.isNotEmpty() && it != CoverSources.defaultQuery(song) } },
-                )
-                Spacer(Modifier.padding(4.dp))
-                // BitChord Audio: the web, searched by hand when the rest isn't enough.
-                androidx.compose.material3.OutlinedButton(
-                    onClick = { webAsked = query.trim().ifEmpty { CoverSources.defaultQuery(song) } },
-                    enabled = webCovers != null,
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Text(stringResource(if (webCovers == null) R.string.cover_web_searching else R.string.cover_web_search))
-                }
-                Spacer(Modifier.padding(4.dp))
-                val list = covers?.let { found -> (found + albumCovers + webCovers.orEmpty()).distinctBy { it.url } }?.filter { it.url !in broken }
-                when {
-                    list == null -> Text(stringResource(R.string.cover_searching), style = MaterialTheme.typography.labelMedium)
-                    list.isEmpty() -> Text(stringResource(R.string.cover_none), style = MaterialTheme.typography.labelMedium)
-                    else -> list.chunked(3).forEach { row ->
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            row.forEach { c ->
-                                Column(Modifier.weight(1f).padding(bottom = 6.dp)) {
-                                    val selected = picked == c.url
-                                    AsyncImage(
-                                        // BitChord Audio: the picture itself, not a copy kept under its address.
-                                        model = com.music.bitchord.data.covers.OfflineCovers.real(c.url),
-                                        contentDescription = c.detail,
-                                        contentScale = ContentScale.Crop,
-                                        onError = { broken += c.url },
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .aspectRatio(1f)
-                                            .clip(RoundedCornerShape(6.dp))
-                                            .then(
-                                                if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(6.dp))
-                                                else Modifier,
-                                            )
-                                            .clickable { picked = c.url },
-                                    )
-                                    Text(c.source, style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                    probes[c.url]?.let { pr ->
-                                        val dims = if (pr.width != null && pr.height != null) "${pr.width}×${pr.height}" else null
-                                        val weight = pr.bytes?.let { b -> if (b >= 1_000_000) "%.1f MB".format(b / 1_000_000.0) else "${(b / 1000).coerceAtLeast(1)} KB" }
-                                        listOfNotNull(dims, weight).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
-                                            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
-                                        }
-                                    }
-                                    if (c.detail.isNotBlank()) {
-                                        Text(
-                                            c.detail,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis,
-                                        )
-                                    }
-                                }
-                            }
-                            repeat(3 - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
+    val shown = allCovers.filter { it.url !in broken }
+    val yours = shown.filter { !it.web && it.source in OWN_SOURCES }
+    val catalogues = shown.filter { !it.web && it.source !in OWN_SOURCES }
+    val web = shown.filter { it.web }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
+        Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+            Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(onClick = onDismiss) { Icon(Icons.Rounded.Close, stringResource(R.string.close)) }
+                    Column(Modifier.weight(1f).padding(start = 4.dp, end = 12.dp)) {
+                        Text(stringResource(R.string.cover_title), style = MaterialTheme.typography.titleLarge)
+                        Text(
+                            listOf(song.title, song.artist).filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                if (release != null && albumSongs.isNotEmpty()) {
-                    Row(
-                        Modifier.fillMaxWidth().padding(top = 10.dp).clickable { forSongs = !forSongs },
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Checkbox(checked = forSongs, onCheckedChange = null)
-                        Spacer(Modifier.width(8.dp))
-                        Column {
-                            Text(stringResource(R.string.cover_release_songs), style = MaterialTheme.typography.bodyMedium)
+                LazyVerticalGrid(
+                    columns = GridCells.Adaptive(104.dp),
+                    modifier = Modifier.weight(1f).fillMaxWidth(),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    item(key = "terms", span = { GridItemSpan(maxLineSpan) }) {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedTextField(
+                                value = titles,
+                                onValueChange = { titles = it; touched = true },
+                                label = { Text(stringResource(R.string.lyric_aliases_titles)) },
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                minLines = 2,
+                                maxLines = 6,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            OutlinedTextField(
+                                value = artists,
+                                onValueChange = { artists = it; touched = true },
+                                label = { Text(stringResource(R.string.lyric_aliases_artists)) },
+                                textStyle = MaterialTheme.typography.bodyLarge,
+                                minLines = 1,
+                                maxLines = 4,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
                             Text(
-                                stringResource(R.string.cover_release_songs_hint),
+                                stringResource(R.string.cover_names_hint),
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
-                        }
-                    }
-                }
-                if (forSongs && albumSongs.isNotEmpty()) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
-                        Text(
-                            stringResource(R.string.cover_album_songs, albumSongs.size),
-                            style = MaterialTheme.typography.titleSmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = {
-                            if (chosen.size == albumSongs.size) chosen.clear()
-                            else { chosen.clear(); albumSongs.forEach { chosen += it.videoId } }
-                        }) {
-                            Text(stringResource(if (chosen.size == albumSongs.size) R.string.cover_none_of_them else R.string.cover_all_of_them))
-                        }
-                    }
-                    Text(
-                        stringResource(R.string.cover_album_hint),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    albumSongs.forEach { s ->
-                        Row(
-                            Modifier.fillMaxWidth().clickable {
-                                if (s.videoId in chosen) chosen -= s.videoId else chosen += s.videoId
-                            }.padding(vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Checkbox(checked = s.videoId in chosen, onCheckedChange = null)
-                            Spacer(Modifier.width(8.dp))
-                            // The cover it shows now, then its title, album and artist.
-                            AsyncImage(
-                                model = rememberRemoteArtworkUrl(s),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .width(40.dp)
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(4.dp)),
-                            )
-                            Spacer(Modifier.width(10.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(s.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Button(
+                                onClick = { focus.clearFocus(); round++ },
+                                enabled = titles.isNotBlank(),
+                                modifier = Modifier.fillMaxWidth(),
+                            ) { Text(stringResource(R.string.search_again)) }
+                            if (searching) LinearProgressIndicator(Modifier.fillMaxWidth())
+                            if (failed.isNotEmpty()) {
                                 Text(
-                                    listOfNotNull(s.albumName?.takeIf { it.isNotBlank() }, s.artist.takeIf { it.isNotBlank() }).joinToString(" · "),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
+                                    stringResource(R.string.cover_no_answer, failed.distinct().joinToString(", ")),
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.error,
                                 )
+                            }
+                            if (shown.isEmpty()) {
+                                Text(stringResource(if (searching) R.string.cover_searching else R.string.cover_none), style = MaterialTheme.typography.bodyMedium)
                             }
                         }
                     }
+                    for ((title, list) in listOf(R.string.cover_yours to yours, R.string.cover_catalogues to catalogues, R.string.cover_web to web)) {
+                        if (list.isEmpty()) continue
+                        item(key = "head:$title", span = { GridItemSpan(maxLineSpan) }) {
+                            Text(stringResource(title), style = MaterialTheme.typography.titleSmall, modifier = Modifier.padding(top = 8.dp))
+                        }
+                        items(list, key = { it.url }) { c ->
+                            CoverTile(
+                                c = c,
+                                probe = probes[c.url],
+                                selected = picked == c.url,
+                                onClick = { pick(c) },
+                                onBroken = { broken += c.url },
+                            )
+                        }
+                    }
+                    item(key = "songs", span = { GridItemSpan(maxLineSpan) }) {
+                        AlsoFor(
+                            release = release != null,
+                            songs = albumSongs,
+                            chosen = chosen,
+                            forSongs = forSongs,
+                            onForSongs = { forSongs = it },
+                        )
+                    }
                 }
-                if (forSongs) Row(
-                    Modifier.fillMaxWidth().padding(top = 10.dp).clickable { saveToFiles = !saveToFiles },
+                HorizontalDivider()
+                Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    if (forSongs) Row(
+                        Modifier.fillMaxWidth().clickable { saveToFiles = !saveToFiles }.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Checkbox(checked = saveToFiles, onCheckedChange = null)
+                        Spacer(Modifier.width(8.dp))
+                        Text(stringResource(R.string.cover_save_pcloud), style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (current != null) {
+                            TextButton(onClick = {
+                                if (release != null) ReleaseCovers.clear(refs)
+                                if (forSongs) CoverOverrides.clear(listOfNotNull(song.takeIf { release == null }) + albumSongs.filter { it.videoId in chosen })
+                                onDismiss()
+                            }) { Text(stringResource(R.string.cover_reset)) }
+                        }
+                        Spacer(Modifier.weight(1f))
+                        Button(onClick = { applyCover() }, enabled = picked != null && checking == null) {
+                            Text(stringResource(R.string.cover_apply))
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** What is yours among the places covers come from: the rest are catalogues. */
+private val OWN_SOURCES = setOf("pCloud", "Album file", "Album song")
+
+/** One cover on offer: the picture, where it is from, how big it is and what of. */
+@Composable
+private fun CoverTile(c: CoverSources.Cover, probe: CoverSources.Probe?, selected: Boolean, onClick: () -> Unit, onBroken: () -> Unit) {
+    Column(Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onClick)) {
+        AsyncImage(
+            // BitChord Audio: the picture itself, not a copy kept under its address.
+            model = OfflineCovers.real(c.thumb ?: c.url),
+            contentDescription = c.detail,
+            contentScale = ContentScale.Crop,
+            onError = { onBroken() },
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(1f)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .then(if (selected) Modifier.border(3.dp, MaterialTheme.colorScheme.primary, RoundedCornerShape(8.dp)) else Modifier),
+        )
+        val width = c.width ?: probe?.width
+        val height = c.height ?: probe?.height
+        val weight = probe?.bytes?.let { b -> if (b >= 1_000_000) "%.1f MB".format(b / 1_000_000.0) else "${(b / 1000).coerceAtLeast(1)} KB" }
+        Text(c.source, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(top = 2.dp))
+        listOfNotNull(if (width != null && height != null) "$width×$height" else null, weight).joinToString(" · ").takeIf { it.isNotEmpty() }?.let {
+            Text(it, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+        }
+        if (c.detail.isNotBlank()) {
+            Text(c.detail, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** The songs of the album (or release) that get the cover too: which, ticked one by one. */
+@Composable
+private fun AlsoFor(release: Boolean, songs: List<Song>, chosen: MutableList<String>, forSongs: Boolean, onForSongs: (Boolean) -> Unit) {
+    if (songs.isEmpty()) return
+    Column {
+        if (release) {
+            Row(
+                Modifier.fillMaxWidth().padding(top = 10.dp).clickable { onForSongs(!forSongs) },
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Checkbox(checked = forSongs, onCheckedChange = null)
+                Spacer(Modifier.width(8.dp))
+                Column {
+                    Text(stringResource(R.string.cover_release_songs), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        stringResource(R.string.cover_release_songs_hint),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+        if (forSongs) {
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 10.dp)) {
+                Text(
+                    stringResource(R.string.cover_album_songs, songs.size),
+                    style = MaterialTheme.typography.titleSmall,
+                    modifier = Modifier.weight(1f),
+                )
+                TextButton(onClick = {
+                    if (chosen.size == songs.size) chosen.clear()
+                    else { chosen.clear(); songs.forEach { chosen += it.videoId } }
+                }) {
+                    Text(stringResource(if (chosen.size == songs.size) R.string.cover_none_of_them else R.string.cover_all_of_them))
+                }
+            }
+            Text(
+                stringResource(R.string.cover_album_hint),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            songs.forEach { s ->
+                Row(
+                    Modifier.fillMaxWidth().clickable {
+                        if (s.videoId in chosen) chosen -= s.videoId else chosen += s.videoId
+                    }.padding(vertical = 3.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Checkbox(checked = saveToFiles, onCheckedChange = null)
+                    Checkbox(checked = s.videoId in chosen, onCheckedChange = null)
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.cover_save_pcloud), style = MaterialTheme.typography.bodyMedium)
+                    // The cover it shows now, then its title, album and artist.
+                    AsyncImage(
+                        model = rememberRemoteArtworkUrl(s),
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .width(40.dp)
+                            .aspectRatio(1f)
+                            .clip(RoundedCornerShape(4.dp)),
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column(Modifier.weight(1f)) {
+                        Text(s.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            listOfNotNull(s.albumName?.takeIf { it.isNotBlank() }, s.artist.takeIf { it.isNotBlank() }).joinToString(" · "),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
-        },
-        confirmButton = {
-            TextButton(onClick = { applyCover() }, enabled = picked != null) {
-                Text(stringResource(R.string.cover_apply))
-            }
-        },
-        dismissButton = {
-            Row {
-                if (current != null) {
-                    TextButton(onClick = {
-                        if (release != null) ReleaseCovers.clear(refs)
-                        if (forSongs) CoverOverrides.clear(listOfNotNull(song.takeIf { release == null }) + albumSongs.filter { it.videoId in chosen })
-                        onDismiss()
-                    }) { Text(stringResource(R.string.cover_reset)) }
-                }
-                TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) }
-            }
-        },
-    )
+        }
+    }
 }
 
 /** The other songs of [song]'s album: in your likes and library, and among your pCloud files. */
@@ -420,19 +553,23 @@ private fun albumOf(song: Song): List<Song> {
 }
 
 
-/** BitChord Audio: search terms you can change, and a button to search with them. */
+/** BitChord Audio: search terms you can change — all of them in sight — and a button to search with them. */
 @Composable
 fun SearchTermsField(value: String, onValueChange: (String) -> Unit, onSearch: () -> Unit) {
-    androidx.compose.material3.OutlinedTextField(
-        value = value,
-        onValueChange = onValueChange,
-        singleLine = true,
-        label = { Text(stringResource(R.string.search_terms)) },
-        trailingIcon = {
-            androidx.compose.material3.TextButton(onClick = onSearch) { Text(stringResource(R.string.search_again)) }
-        },
-        keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Search),
-        keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSearch = { onSearch() }),
-        modifier = Modifier.fillMaxWidth(),
-    )
+    Column {
+        OutlinedTextField(
+            value = value,
+            onValueChange = { onValueChange(it.replace('\n', ' ')) },
+            minLines = 2,
+            maxLines = 5,
+            label = { Text(stringResource(R.string.search_terms)) },
+            textStyle = MaterialTheme.typography.bodyLarge,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearch() }),
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Button(onClick = onSearch, enabled = value.isNotBlank(), modifier = Modifier.fillMaxWidth().padding(top = 8.dp)) {
+            Text(stringResource(R.string.search_again))
+        }
+    }
 }

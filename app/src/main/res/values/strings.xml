@@ -2141,8 +2141,11 @@
     <string name="artist_gallery_empty">No pictures found</string>
     <string name="artist_gallery_open">Open</string>
     <string name="qa_smart_suggestion">Smart shuffle suggestion</string>
-    <string name="cover_web_search">Search images on the web</string>
-    <string name="cover_web_searching">Searching the web…</string>
+    <string name="cover_names_hint">Each line is searched by itself: romaji on one, Japanese on another.</string>
+    <string name="cover_yours">Your files</string>
+    <string name="cover_catalogues">Music catalogues</string>
+    <string name="cover_web">Images on the web</string>
+    <string name="cover_no_answer">Didn\'t answer: %1$s. Search again to retry.</string>
     <string name="rounded_edge_video">Rounded edge-to-edge video</string>
     <string name="rounded_edge_video_sub">The video across the whole width keeps rounded corners</string>
     <string name="pcloud_settings_library">Library</string>

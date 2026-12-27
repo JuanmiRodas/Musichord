@@ -2161,8 +2161,11 @@
     <string name="artist_gallery_empty">No se han encontrado imágenes</string>
     <string name="artist_gallery_open">Abrir</string>
     <string name="qa_smart_suggestion">Sugerencia del shuffle inteligente</string>
-    <string name="cover_web_search">Buscar imágenes en Internet</string>
-    <string name="cover_web_searching">Buscando en Internet…</string>
+    <string name="cover_names_hint">Cada línea se busca por separado: el romaji en una y el japonés en otra.</string>
+    <string name="cover_yours">Tus archivos</string>
+    <string name="cover_catalogues">Catálogos de música</string>
+    <string name="cover_web">Imágenes de Internet</string>
+    <string name="cover_no_answer">Sin respuesta de: %1$s. Pulsa Buscar para reintentarlo.</string>
     <string name="rounded_edge_video">Vídeo de borde a borde redondeado</string>
     <string name="rounded_edge_video_sub">El vídeo a todo el ancho mantiene las esquinas redondeadas</string>
     <string name="pcloud_settings_library">Biblioteca</string>
