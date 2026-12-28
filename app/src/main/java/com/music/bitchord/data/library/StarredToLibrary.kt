@@ -74,6 +74,7 @@ import java.text.Normalizer
  */
 object StarredToLibrary {
     private const val TAG = "BitChord"
+    private const val VERSION = "version"
     private const val LISTED_AFTER_MS = 20_000L
     private const val PREFS = "bitchord_starred_library"
     private const val CHANNEL = "starred_library"
@@ -139,6 +140,12 @@ object StarredToLibrary {
         _on.value = p.getBoolean(ON, true)
         _newArtists.value = p.getBoolean(NEW_ARTISTS, true)
         LibraryAdds.init(context)
+        // BitChord Audio: what stopped a song may be fixed in a new version: it is looked at then, not
+        // days later. Its tries stay counted, so nothing is said twice.
+        if (p.getInt(VERSION, 0) != com.music.bitchord.BuildConfig.VERSION_CODE) {
+            items().filter { it.next > 0L }.forEach { keep(Item(it.song, it.at, it.tries, why = it.why)) }
+            p.edit().putInt(VERSION, com.music.bitchord.BuildConfig.VERSION_CODE).apply()
+        }
         count()
         scope.launch {
             delay(45_000)
