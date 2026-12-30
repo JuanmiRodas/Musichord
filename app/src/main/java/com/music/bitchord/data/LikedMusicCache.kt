@@ -132,11 +132,14 @@ object LikedMusicCache {
             page.songs.filterTo(all) { seen.add(it.videoId) }
             next = page.continuation
         }
-        LikeBook.youtubeListed(all, whole = true, since = since)
-        val kept = withHeld(alive(all), _likedSongs.value)
+        val noted = LikeBook.youtubeListed(all, whole = true, since = since)
+        val here = alive(all)
+        val kept = withHeld(here, _likedSongs.value)
         save(profile, kept)
         walkedWhole()
         TrackLog.d("BitChord", "liked music: whole list walked — ${kept.size} songs saved (${all.size - kept.size} un-liked here left out)")
+        noted?.join() // Which of them are new is asked of the list of likes.
+        onWalked?.invoke(here)
         return true
     }
 
@@ -153,6 +156,10 @@ object LikedMusicCache {
      * last ([mergeRemote]).
      */
     private var likedAt: android.content.SharedPreferences? = null
+
+    /** BitChord Audio: told the songs of YouTube's whole list, each time it was read to its end. */
+    @Volatile
+    var onWalked: ((List<Song>) -> Unit)? = null
 
     /** Told when YouTube still lists songs un-liked here, so they are un-liked there again. */
     @Volatile

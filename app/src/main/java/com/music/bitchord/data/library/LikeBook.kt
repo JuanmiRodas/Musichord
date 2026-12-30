@@ -266,9 +266,9 @@ object LikeBook {
         after(b)
     }
 
-    private fun later(settle: Boolean = true, block: (LikeLedger) -> Unit) {
-        if (!mine()) return
-        scope.launch {
+    private fun later(settle: Boolean = true, block: (LikeLedger) -> Unit): Job? {
+        if (!mine()) return null
+        return scope.launch {
             val b = book ?: return@launch
             runCatching { block(b); if (settle) after(b) }.onFailure { TrackLog.w(TAG, "like book: ${it.message}") }
         }
@@ -507,7 +507,7 @@ object LikeBook {
      * What YouTube Music lists as liked, just read; [whole]: all of it, asked for at [since];
      * [missing]: the songs its first page should have and hasn't ([LikedMusicCache.merge]).
      */
-    fun youtubeListed(songs: List<Song>, whole: Boolean, since: Long = System.currentTimeMillis(), missing: Set<String> = emptySet()) = later { b ->
+    fun youtubeListed(songs: List<Song>, whole: Boolean, since: Long = System.currentTimeMillis(), missing: Set<String> = emptySet()): Job? = later { b ->
         val sure = if (whole) emptySet() else {
             // Only those it had listed: one it was just told of may take a while to show.
             val out = missing.filterTo(HashSet()) { id -> b.entryOf(id)?.let { it.liked && it.seen.isNotEmpty() } == true }

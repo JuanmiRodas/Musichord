@@ -28,6 +28,7 @@ import androidx.work.workDataOf
 import com.music.bitchord.R
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.LikeState
+import com.music.bitchord.data.LikedMusicCache
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.library.LikeBook
 import com.music.bitchord.data.library.LikeHistory
@@ -42,6 +43,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.TimeUnit
 
 /**
@@ -54,7 +56,11 @@ import java.util.concurrent.TimeUnit
  * any other. What sets it apart is that the setting stands in for the tap: the
  * first check fetches the whole of it without asking, and a like made in the
  * app brings a quick look at its newest page instead of waiting for the next
- * scheduled check.
+ * whole read.
+ *
+ * BitChord Audio: Liked Music is no part of the scheduled check. Its whole list
+ * is read once, each night, for the list of likes ([LikeBook]), and what that
+ * read finds is downloaded then ([likedRead]); opening the app looks at the newest page.
  *
  * What is new is worked out fresh on every check and nothing about it is stored
  * until it has been dealt with. That is what makes a check safe to lose at any
@@ -72,13 +78,14 @@ object PlaylistSync {
     private const val LIKED_WORK = "liked_sync_soon"
     private const val PREFS = "bitchord_playlist_sync"
     private const val KEY_LAST_CHECK = "last_complete_check"
-    private const val KEY_LAST_DEDUPE = "last_repeated_downloads_check"
     private const val KEY_LAST_ATTEMPT = "last_attempt" // fork
     private const val CHANNEL_ID = "playlist_updates"
     internal const val KEY_APPROVED = "approved"
     /** Fork: the record a "New songs in X" tap approves; only that one fetches its big batch. */
     internal const val KEY_APPROVED_ID = "approved_id"
     internal const val KEY_LIKED_ONLY = "liked_only"
+    /** BitChord Audio: the setting for Liked Music was just turned on: its whole list, now. */
+    internal const val KEY_LIKED_WHOLE = "liked_whole"
 
     /** Android batches this with whatever else is waking the phone in the last [FLEX_HOURS]. */
     private const val PERIOD_HOURS = 12L
@@ -125,12 +132,14 @@ object PlaylistSync {
                     val (playlists, liked) = settings
                     val before = was
                     if (playlists || liked) {
-                        schedule(app, wifiOnly, replace = before != null)
+                        // BitChord Audio: only playlists are on a schedule; the likes come with each night's read.
+                        if (playlists) schedule(app, wifiOnly, replace = before != null)
+                        else WorkManager.getInstance(app).cancelUniqueWork(PERIODIC_WORK)
                         // Only a switch just turned on, not every launch with
                         // one already on: the catch-up below handles those.
                         val turnedOn = before != null &&
                             ((playlists && !before.first) || (liked && !before.second))
-                        if (turnedOn) checkNow(app)
+                        if (turnedOn) checkNow(app, likedWhole = liked && before?.second == false)
                     } else if (before != null) {
                         cancel(app)
                     }
@@ -151,9 +160,16 @@ object PlaylistSync {
                 if (newlyLiked && AppSettings.downloadLikedSongs.value) checkLikedSoon(app)
             }
         }
+        LikedMusicCache.onWalked = { songs ->
+            scope.launch {
+                runCatching { likedRead(app, songs) }.onFailure { Log.w(TAG, "liked songs of the night: ${it.message}") }
+            }
+        }
         ProcessLifecycleOwner.get().lifecycle.addObserver(object : DefaultLifecycleObserver {
             override fun onStart(owner: LifecycleOwner) {
-                if (enabled && catchUpDue(app)) checkNow(app)
+                if (!enabled || !catchUpDue(app)) return
+                if (AppSettings.syncDownloadedPlaylists.value) checkNow(app)
+                if (AppSettings.downloadLikedSongs.value) checkLikedSoon(app)
             }
         })
     }
@@ -164,14 +180,14 @@ object PlaylistSync {
      * @param approvedId the playlist whose batch over [ASK_ABOVE] is fetched (only that one), replacing a
      *   check still waiting so that the answer is not lost to one that won't.
      */
-    fun checkNow(context: Context, approvedId: String? = null) { // fork: was approved: Boolean, which approved every playlist's batch
+    fun checkNow(context: Context, approvedId: String? = null, likedWhole: Boolean = false) { // fork: was approved: Boolean, which approved every playlist's batch
         val approved = approvedId != null
         val request = OneTimeWorkRequestBuilder<PlaylistSyncWorker>()
             .setConstraints(constraints(AppSettings.wifiOnlyDownloads.value))
-            .setInputData(workDataOf(KEY_APPROVED to approved, KEY_APPROVED_ID to approvedId))
+            .setInputData(workDataOf(KEY_APPROVED to approved, KEY_APPROVED_ID to approvedId, KEY_LIKED_WHOLE to likedWhole))
             .addTag(ONE_OFF_WORK) // fork: approvals are unique per playlist; cancel() reaches them by tag
             .build()
-        val policy = if (approved) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
+        val policy = if (approved || likedWhole) ExistingWorkPolicy.REPLACE else ExistingWorkPolicy.KEEP
         // fork: one unique work per approved playlist, so a second tap doesn't replace the first one's
         WorkManager.getInstance(context).enqueueUniqueWork(if (approved) "${ONE_OFF_WORK}_$approvedId" else ONE_OFF_WORK, policy, request)
     }
@@ -237,15 +253,16 @@ object PlaylistSync {
     // ---- A check ------------------------------------------------------------
 
     /**
-     * Goes through every eligible playlist in turn, then Liked Music.
+     * Goes through every eligible playlist in turn, then Liked Music when that is asked for.
      *
      * Only a check that read every playlist to its end is stamped as done, so
      * one that failed partway is due again the next time the app is opened.
      *
      * @param likedOnly the quick look after a like: the newest page of Liked
      *   Music and nothing else. Never stamped, since it reads no whole list.
+     * @param likedWhole BitChord Audio: all of Liked Music too (its setting just turned on).
      */
-    internal suspend fun check(context: Context, approvedId: String?, likedOnly: Boolean = false) { // fork: was approved: Boolean
+    internal suspend fun check(context: Context, approvedId: String?, likedOnly: Boolean = false, likedWhole: Boolean = false) { // fork: was approved: Boolean
         val approved = approvedId != null
         // An approval or a like waits its turn: the check already running may
         // be past the part that would have covered it. Anything else would only
@@ -275,7 +292,7 @@ object PlaylistSync {
                     delay(PAUSE_MILLIS)
                 }
             }
-            if (AppSettings.downloadLikedSongs.value && approvedId == null) {
+            if (AppSettings.downloadLikedSongs.value && approvedId == null && (likedOnly || likedWhole)) {
                 if (!AppSettings.downloadsAllowedNow || !checkLiked(context, approved, likedOnly)) whole = false
             }
             // fork: one playlist read isn't a complete check
@@ -291,7 +308,7 @@ object PlaylistSync {
      * With no record of it yet this is the first fill, which reads the whole
      * list and fetches it without asking: turning the setting on was the ask.
      * After that a [newestOnly] look reads one page, since a like always lands
-     * at the top, and leaves anything deeper to the scheduled whole check.
+     * at the top, and leaves anything deeper to the night's whole read ([likedRead]).
      *
      * Only ever adds, like the playlists: un-liking a song keeps its file.
      *
@@ -309,6 +326,23 @@ object PlaylistSync {
                 more = { YtMusicRepository.moreSongs(it) },
             )
         }
+        likedListed(context, existing, listing, approved, announce = !newestOnly)
+        return listing.complete
+    }
+
+    /**
+     * BitChord Audio: Liked Music was just read whole for the list of likes (each night): its songs
+     * not downloaded yet are, without the list being read a second time.
+     */
+    private suspend fun likedRead(context: Context, songs: List<Song>) {
+        if (!AppSettings.downloadLikedSongs.value || !AppSettings.downloadsAllowedNow || !storageWritable(context)) return
+        running.withLock {
+            val existing = Downloads.collections.value[YtMusicRepository.LIKED_MUSIC]
+            likedListed(context, existing, Listing(songs, complete = true), approved = false, announce = true)
+        }
+    }
+
+    private suspend fun likedListed(context: Context, existing: SavedCollection?, listing: Listing, approved: Boolean, announce: Boolean) {
         val record = existing ?: SavedCollection(
             id = YtMusicRepository.LIKED_MUSIC,
             title = context.getString(R.string.auto_liked),
@@ -323,9 +357,8 @@ object PlaylistSync {
             create = existing == null,
             // The download following each like is answer enough; a
             // notification for every heart would be noise.
-            announce = !newestOnly,
+            announce = announce,
         )
-        return listing.complete
     }
 
     /**
@@ -401,12 +434,6 @@ object PlaylistSync {
         val told = if (isLiked) arrivedSongs.filter { likeOrigin(it) != null } else arrivedSongs
         if (announce && told.isNotEmpty() && (!isLiked || AppSettings.likedSyncNotifications.value)) {
             post(context, notification, doneNotification(context, record.title, told, isLiked))
-        }
-        // BitChord Audio: the same recording downloaded more than once, cleaned up once a day.
-        if (isLiked && System.currentTimeMillis() - prefs(context).getLong(KEY_LAST_DEDUPE, 0L) > 24L * 60 * 60 * 1000) {
-            prefs(context).edit().putLong(KEY_LAST_DEDUPE, System.currentTimeMillis()).apply()
-            runCatching { Downloads.deleteRepeatedRecordings(context) }
-                .onFailure { Log.w(TAG, "repeated downloads: ${it.message}") }
         }
     }
 
@@ -591,6 +618,7 @@ class PlaylistSyncWorker(context: Context, params: WorkerParameters) : Coroutine
             applicationContext,
             inputData.getString(PlaylistSync.KEY_APPROVED_ID), // fork: the approved playlist only
             likedOnly = inputData.getBoolean(PlaylistSync.KEY_LIKED_ONLY, false),
+            likedWhole = inputData.getBoolean(PlaylistSync.KEY_LIKED_WHOLE, false),
         )
         // Never a retry: an incomplete check is due again when the app next
         // opens, and a playlist that has been deleted online would otherwise
