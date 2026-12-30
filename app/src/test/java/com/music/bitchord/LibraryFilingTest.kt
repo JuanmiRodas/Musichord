@@ -96,6 +96,18 @@ class LibraryFilingTest {
     }
 
     @Test
+    fun `a new name fits as the Mac's drive writes it, with its marks apart`() {
+        val bytes = com.music.bitchord.data.text.FileNameBytes
+        assertEquals(6, bytes.of("ガ"))
+        for (c in listOf("ガ", "é", "각", "長")) {
+            val name = LibraryFiling.fileName(1, c.repeat(200), c.repeat(200), Release(c.repeat(200), 2026, false), "flac")
+            assertTrue(name, java.text.Normalizer.normalize(name, java.text.Normalizer.Form.NFD).toByteArray().size <= 250)
+        }
+        assertEquals("ガガ", bytes.fit("ガガガ", 17))
+        assertEquals("one that fits is left as it is", "ガ é", bytes.fit("ガ é", 250))
+    }
+
+    @Test
     fun `the song itself in the folder under another number, but not its instrumental`() {
         val here = listOf("$sawano/Singles/2026 - UN-APEX/02 - UN-APEX (Instrumental) - S - UN-APEX - 2026.m4a")
         assertNull(LibraryFiling.sameSong("UN-APEX", here))

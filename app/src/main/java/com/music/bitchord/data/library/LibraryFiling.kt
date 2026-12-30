@@ -170,21 +170,10 @@ object LibraryFiling {
 
     private val NOT_IN_A_NAME = Regex("""[\\/:*?"<>|\x00-\x1F]""")
 
-    /** [s] as a name in the library, of at most [bytes] bytes. */
+    /** [s] as a name in the library, of at most [bytes] bytes, as [FileNameBytes] counts them. */
     internal fun clean(s: String, bytes: Int): String {
         val t = Normalizer.normalize(s, Normalizer.Form.NFC).replace(NOT_IN_A_NAME, "_").replace(Regex("""\s+"""), " ").trim()
-        val out = StringBuilder()
-        var n = 0
-        var i = 0
-        while (i < t.length) {
-            val c = t.codePointAt(i)
-            val size = String(Character.toChars(c)).toByteArray().size
-            if (n + size > bytes) break
-            out.appendCodePoint(c)
-            n += size
-            i += Character.charCount(c)
-        }
-        return out.toString().trim(' ', '.').ifEmpty { "_" }
+        return com.music.bitchord.data.text.FileNameBytes.fit(t, bytes).trim(' ', '.').ifEmpty { "_" }
     }
 
     /** The file or alias of [files] that is [title] already, whatever its number and album. */

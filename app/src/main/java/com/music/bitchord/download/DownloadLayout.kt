@@ -80,8 +80,12 @@ object DownloadLayout {
             if (year != null) append(" - ").append(year)
         }
         val albumDir = album?.let { (if (year != null) "$year - $it" else it).take(80) }
-        val folder = if (albumDir != null) "${fitBytes(artist, 80)}/${fitBytes(albumDir, 120)}" else fitBytes(artist, 80)
-        return Place(folder, "${fitBytes(stem.take(MAX_STEM).trimEnd(), MAX_NAME_BYTES - 1 - extension.toByteArray().size)}.$extension")
+        // Measured as the Mac's drive writes them too, or it doesn't list them. Not the names above:
+        // those are the library's own, and cut shorter here they would be another file's.
+        fun fit(s: String, max: Int) = com.music.bitchord.data.text.FileNameBytes.fit(s, max)
+        val artistDir = fit(fitBytes(artist, 80), MAX_NAME_BYTES)
+        val folder = if (albumDir != null) "$artistDir/${fit(fitBytes(albumDir, 120), MAX_NAME_BYTES)}" else artistDir
+        return Place(folder, "${fit(stem.take(MAX_STEM).trimEnd(), MAX_NAME_BYTES - 1 - extension.toByteArray().size)}.$extension")
     }
 
     /**
