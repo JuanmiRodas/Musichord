@@ -88,6 +88,24 @@ object SeriesLinks {
         return withoutVersion(copy(entry).put("song", now), song.optString("rec"))
     }
 
+    /** The file of Biblioteca [song] is ("Yawara/…m4a"); null for one that isn't there, or has no BITCHORD_ID to be known by. */
+    fun fileOf(song: JSONObject?): String? =
+        song?.optJSONObject("library")?.optString("path")?.takeIf { it.isNotBlank() && !it.startsWith("PCLOUD:") && song.optString("rec").startsWith("bc:") }
+
+    /** [entry], one recording with two files, playing the one of [song]; the other goes in `also.files`. */
+    fun playing(entry: JSONObject, song: JSONObject): JSONObject {
+        val old = entry.optJSONObject("song") ?: return entry
+        val path = fileOf(song) ?: return entry
+        val had = fileOf(old)
+        if (had == path) return entry
+        val also = old.optJSONObject("also")?.let(::copy) ?: JSONObject()
+        val files = strings(also.optJSONArray("files")).apply { remove(path); had?.let(::add) }
+        if (files.isEmpty()) also.remove("files") else also.put("files", JSONArray(files.toList()))
+        val now = copy(old).put("rec", song.opt("rec")).put("library", song.opt("library")).put("play", "library")
+        if (also.length() > 0) now.put("also", also) else now.remove("also")
+        return copy(entry).put("song", now)
+    }
+
     /** [entry] with [song] among its versions, as [version]. */
     fun withVersion(entry: JSONObject, song: JSONObject, version: String?): JSONObject {
         val rec = song.optString("rec")

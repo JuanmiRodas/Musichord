@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
@@ -17,15 +18,20 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -64,7 +70,11 @@ fun SeriesLinkHost() {
                     Text(stringResource(if (s.state == State.NO_AI) R.string.series_link_no_ai else R.string.series_link_not_found), style = MaterialTheme.typography.bodyLarge)
                     s.note?.let { Dim(it) }
                 }
-                State.DONE -> s.done?.let { Text(stringResource(R.string.series_link_done, placeOf(it)), style = MaterialTheme.typography.bodyLarge) }
+                State.DONE -> {
+                    s.done?.let { Text(stringResource(R.string.series_link_done, placeOf(it)), style = MaterialTheme.typography.bodyLarge) }
+                    if (s.changes > 1) Dim(stringResource(R.string.series_link_retired))
+                    s.twins?.let { TwinsCard(it) }
+                }
             }
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 if (s.state == State.DONE) TextButton(onClick = SeriesLinker::undo) { Text(stringResource(R.string.series_undo)) }
@@ -82,8 +92,10 @@ fun SeriesLinkHost() {
 @Composable
 private fun placeOf(p: SeriesLinker.Proposal): String = listOfNotNull(
     p.page.title,
-    p.page.shows.takeIf { it.size > 1 }?.let { p.page.showTitle(p.show ?: p.page.firstShow) },
-    Regex("(OP|ED)(\\d+)").matchEntire(p.slot)?.groupValues?.get(2)?.let { n -> stringResource(if (p.ending) R.string.series_ending else R.string.series_opening) + " " + n } ?: p.slot,
+    p.movie,
+    p.page.shows.takeIf { it.size > 1 && p.movie == null }?.let { p.page.showTitle(p.show ?: p.page.firstShow) },
+    if (p.there == There.LISTED) stringResource(SeriesEditor.nameOf(p.use))
+    else p.use.prefix?.let { Regex("$it(\\d+)").matchEntire(p.slot) }?.groupValues?.get(1)?.let { n -> stringResource(SeriesEditor.nameOf(p.use)) + " " + n } ?: p.slot,
 ).joinToString(" · ")
 
 @Composable
@@ -101,7 +113,7 @@ private fun ProposalCard(p: SeriesLinker.Proposal) {
             },
         )
         if (!p.sure) Text(stringResource(R.string.series_link_unsure), style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.error)
-        p.track?.takeIf { p.there != There.ITSELF }?.let { t ->
+        p.track?.takeIf { p.there != There.ITSELF && p.there != There.LISTED }?.let { t ->
             Text(
                 stringResource(R.string.series_link_now, listOfNotNull(t.title, t.subtitle.takeIf { it.isNotBlank() }, t.song?.durationText).joinToString(" · ")),
                 style = MaterialTheme.typography.bodyMedium, maxLines = 3, overflow = TextOverflow.Ellipsis,
@@ -112,6 +124,7 @@ private fun ProposalCard(p: SeriesLinker.Proposal) {
                 when (p.there) {
                     There.NOTHING -> R.string.series_link_free
                     There.ITSELF -> if (p.asVersion != null) R.string.series_link_itself_version else R.string.series_link_itself
+                    There.LISTED -> R.string.series_link_listed
                     There.SAME -> R.string.series_link_same
                     There.VERSION -> R.string.series_link_version
                     There.OTHER -> R.string.series_link_other
@@ -122,6 +135,7 @@ private fun ProposalCard(p: SeriesLinker.Proposal) {
         when (p.there) {
             There.NOTHING -> Main(R.string.series_link_do_add) { SeriesLinker.add(p) }
             There.ITSELF -> Other(R.string.series_link_do_remove_this) { SeriesLinker.remove(p) }
+            There.LISTED -> Unit
             There.SAME -> {
                 Main(R.string.series_link_do_link) { SeriesLinker.link(p, MergeProposal::offer) }
                 Other(R.string.series_link_do_version) { SeriesLinker.version(p) }
@@ -137,6 +151,29 @@ private fun ProposalCard(p: SeriesLinker.Proposal) {
             }
         }
         if (p.there == There.SAME || p.there == There.VERSION || p.there == There.OTHER) Other(R.string.series_link_do_remove) { SeriesLinker.remove(p) }
+    }
+}
+
+/** Two files of the song in Biblioteca: which one stays, said before either is put away. */
+@Composable
+private fun TwinsCard(t: SeriesLinker.Twins) {
+    var keep by remember(t) { mutableIntStateOf(0) }
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(18.dp)).background(MaterialTheme.colorScheme.surfaceContainerHighest).padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(stringResource(R.string.series_link_twins), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        t.songs.indices.forEach { i ->
+            Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).selectable(keep == i, role = Role.RadioButton) { keep = i }.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(keep == i, onClick = null)
+                Column(Modifier.weight(1f).padding(start = 12.dp)) {
+                    Text(t.pathOf(i), style = MaterialTheme.typography.bodyMedium)
+                    t.kbpsOf(i)?.let { Dim("≈ $it kbps") }
+                }
+            }
+        }
+        Dim(stringResource(R.string.series_link_twins_what))
+        Main(R.string.series_link_do_retire) { SeriesLinker.retire(keep) }
     }
 }
 

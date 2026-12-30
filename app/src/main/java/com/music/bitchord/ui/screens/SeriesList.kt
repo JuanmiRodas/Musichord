@@ -49,6 +49,7 @@ import coil3.compose.AsyncImage
 import com.music.bitchord.R
 import com.music.bitchord.data.catalog.Sagas
 import com.music.bitchord.data.catalog.SeriesCatalog
+import com.music.bitchord.data.catalog.SeriesEdits
 import com.music.bitchord.data.catalog.SeriesV3
 import com.music.bitchord.data.catalog.SeriesV3.Item
 import com.music.bitchord.data.covers.FoundCovers
@@ -117,6 +118,8 @@ private const val DISCOGRAPHY = "discography"
 
 /** The tabs listed in order (OP1, OP2…) with nothing grouping their songs; a dub language's own tab is another. */
 private val UNGROUPED = setOf("openings", "endings")
+/** The other tabs whose songs have a place, and can be changed in the app. */
+private val PLACED = setOf(SeriesEdits.MOVIES, SeriesEdits.INSERTS, SeriesEdits.MAIN)
 
 /**
  * BitChord Audio: a catalog v3 series page (SERIES_PAGES_SPEC.md §10): its names, the pages
@@ -248,7 +251,7 @@ internal fun seriesFocusOffset(view: SeriesView): Int {
 }
 
 /** Whether the tab shown is one whose songs can be changed in the app. */
-private fun editable(view: SeriesView): Boolean = view.tab in UNGROUPED
+private fun editable(view: SeriesView): Boolean = view.tab in UNGROUPED || view.tab in PLACED
 
 /** Opens the editor of the page's openings and endings. */
 @Composable

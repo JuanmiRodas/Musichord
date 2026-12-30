@@ -45,11 +45,28 @@ object SeriesEdits {
     private const val MAX_BYTES = 16 * 1024 * 1024
     const val OPENINGS = "openings"
     const val ENDINGS = "endings"
+    const val MOVIES = "movies"
+    const val INSERTS = "inserts"
+    /** The main themes that are neither an opening nor an ending. */
+    const val MAIN = "themes"
+
+    /** What a song is to its series. [prefix]: of its label ("IN2"); a film's songs have no number. */
+    enum class Use(val section: String, val prefix: String?) {
+        OPENING(OPENINGS, "OP"), ENDING(ENDINGS, "ED"), INSERT(INSERTS, "IN"), THEME(MAIN, "MAIN"), MOVIE(MOVIES, null)
+    }
+
+    /** What the song listed in [section] as [slot] is: a page in sagas has its endings among its openings. */
+    fun useOf(section: String?, slot: String?): Use =
+        Use.entries.firstOrNull { it.section == section && it != Use.OPENING } ?: if (ThemeEdits.kindOf(slot).startsWith("ED")) Use.ENDING else Use.OPENING
+
     private const val CREATE = "series"
     private const val AUTO = "auto"
     /** A YouTube Music song (`y`) is the recording `rec`, and that taken back: for the Mac's links, no list changes. */
     private const val LINK = "link"
     private const val UNLINK = "unlink"
+    /** Files of Biblioteca that are another copy of `rec`, which plays `keep`: put away by the Mac, once you said so. */
+    private const val RETIRE = "retire"
+    private const val UNRETIRE = "unretire"
 
     /** Where a row of a page comes from: its section and its entry in the catalog, its season named. */
     class Place(val section: String, val entry: JSONObject) {
@@ -63,9 +80,9 @@ object SeriesEdits {
         val series = json.optString("series")
         val op = json.optString("op")
         val section = json.text("section")
-        val key get() = ThemeEdits.Key(json.text("show"), json.text("slot"), json.text("rec"))
         val entry: JSONObject? = json.optJSONObject("entry")
         val before: JSONObject? = json.optJSONObject("before")
+        val key get() = ThemeEdits.Key(json.text("show"), slotIn(section, json.text("slot"), before ?: entry), json.text("rec"))
         val undoes = json.text("undoes")
         /** Two lines that are one change (an opening made an ending) have the same one. */
         val group = json.text("group")
@@ -156,7 +173,7 @@ object SeriesEdits {
             val op = when (e.op) { "set" -> ThemeEdits.Op.SET; "add" -> ThemeEdits.Op.ADD; "remove" -> ThemeEdits.Op.REMOVE; else -> return@mapNotNull null }
             ThemeEdits.Step(op, e.key, e.entry, e.auto)
         }
-        return if (steps.isEmpty()) base else ThemeEdits.apply(base, steps, shows, ::keyOf)
+        return if (steps.isEmpty()) base else ThemeEdits.apply(base, steps, shows, exact = section == MOVIES) { keyOf(it, section) }
     }
 
     /** Whether you had taken off what was at the place of [e] before the app found it. */
@@ -206,7 +223,11 @@ object SeriesEdits {
 
     private fun Edit.isAt(e: Edit) = section == e.section && key.show == e.key.show && key.slot == e.key.slot
 
-    private fun keyOf(entry: JSONObject) = ThemeEdits.Key(entry.text("show"), entry.text("slot"), entry.optJSONObject("song")?.text("rec"))
+    private fun keyOf(entry: JSONObject, section: String?) = ThemeEdits.Key(entry.text("show"), slotIn(section, entry.text("slot"), entry), entry.optJSONObject("song")?.text("rec"))
+
+    /** The label [slot] of [entry] that tells it apart: most films' songs are "Movie 1", and what each is there is its `theme`. */
+    private fun slotIn(section: String?, slot: String?, entry: JSONObject?): String? =
+        entry?.text("theme")?.takeIf { section == MOVIES }?.let { "${slot.orEmpty()} · $it" } ?: slot
 
     /** The pages made here that the catalog hasn't got, as its index would list them. */
     fun created(kind: String): List<JSONObject> = pending.filter { it.op == CREATE && it.series.substringBefore('/') == kind }.map { e ->
@@ -225,7 +246,7 @@ object SeriesEdits {
         for (e in pending.asReversed()) {
             val entry = e.entry ?: continue
             if (e.section == null || songIdOf(entry.optJSONObject("song")) != videoId) continue
-            val gone = pending.any { it.at > e.at && it.series == e.series && it.section == e.section && it.op != "add" && it.key == keyOf(entry) }
+            val gone = pending.any { it.at > e.at && it.series == e.series && it.section == e.section && it.op != "add" && it.key == keyOf(entry, e.section) }
             if (!gone) return e.series to Place(e.section, entry)
         }
         return null
@@ -241,7 +262,7 @@ object SeriesEdits {
         for (e in all) {
             val entry = e.entry ?: continue
             if (e.section == null || !holds(entry, videoId)) continue
-            val key = keyOf(entry)
+            val key = keyOf(entry, e.section)
             if (all.none { it.at > e.at && it.series == e.series && it.section == e.section && it.op != "add" && it.key == key }) return e.series to Place(e.section, entry)
         }
         return null
@@ -260,7 +281,7 @@ object SeriesEdits {
     // ── Changes ────────────────────────────────────────────────────────────
 
     /** The section an opening ([ending]: an ending) of [page] goes in: a page in sagas has both in one. */
-    fun sectionFor(page: SeriesV3.Page, ending: Boolean): String = if (ending && page.sagas.isEmpty()) ENDINGS else OPENINGS
+    fun sectionFor(page: SeriesV3.Page, use: Use): String = if (use == Use.ENDING && page.sagas.isNotEmpty()) OPENINGS else use.section
 
     /** [song] in the place of the one at [place]. */
     fun replace(page: SeriesV3.Page, place: Place, song: JSONObject) {
@@ -277,8 +298,8 @@ object SeriesEdits {
         set(page, place, entry)
     }
 
-    /** [song] is another copy of the very recording at [place]: the entry stays one, playing the better of them. */
-    fun link(page: SeriesV3.Page, place: Place, song: JSONObject) {
+    /** [song] is another copy of the very recording at [place]: the entry stays one, playing the better of them. Returns it. */
+    fun link(page: SeriesV3.Page, place: Place, song: JSONObject): Place {
         val entry = SeriesLinks.sameRecording(place.entry, song)
         // A YouTube Music song that is a file of the library is for the library's links too, which
         // every list goes by: a line of its own, that the Mac puts in song-links.json if it agrees.
@@ -292,6 +313,23 @@ object SeriesEdits {
         if (!entry.has("no")) ThemeEdits.numberOf(entry.text("slot"))?.let { entry.put("no", it) }
         ids.forEach { y -> record(tie(page, LINK, rec!!, y).put("group", whole)) }
         record(line(page, "set", place.section, place.entry).put("entry", entry).put("before", place.entry).also { o -> whole?.let { o.put("group", it) } })
+        return Place(place.section, entry)
+    }
+
+    /**
+     * Of the two files the recording at [place] has, [keep] stays and [gone] is put away. Only when
+     * you said so with both in front of you: the Mac hears them first, and moves the file to `removed/`.
+     */
+    fun retire(page: SeriesV3.Page, place: Place, keep: JSONObject, gone: JSONObject) {
+        val stays = SeriesLinks.fileOf(keep) ?: return
+        val goes = SeriesLinks.fileOf(gone)?.takeIf { it != stays } ?: return
+        val group = System.currentTimeMillis().toString(36)
+        val entry = SeriesLinks.playing(place.entry, keep)
+        if (entry !== place.entry) record(line(page, "set", place.section, place.entry).put("entry", entry).put("before", place.entry).put("group", group))
+        record(
+            blank("${page.kind}/${page.id}", page.canonical, RETIRE).put("rec", keep.optString("rec")).put("keep", stays)
+                .put("files", JSONArray(listOf(goes))).put("confirmedAt", System.currentTimeMillis()).put("group", group),
+        )
     }
 
     private fun tie(page: SeriesV3.Page, op: String, rec: String, y: String): JSONObject =
@@ -309,6 +347,7 @@ object SeriesEdits {
     fun move(page: SeriesV3.Page, place: Place, section: String, show: String?, slot: String, episodes: String?) {
         val entry = named(copy(place.entry), show, slot, episodes)
         if (section == place.section) return set(page, place, entry)
+        entry.remove("movie")
         // An opening made an ending is one taken off and one added.
         val both = System.currentTimeMillis().toString(36)
         record(line(page, "remove", place.section, place.entry).put("before", place.entry).put("group", both))
@@ -318,6 +357,21 @@ object SeriesEdits {
     /** [song] added to [section] as [slot] ("ED2") of the season [show]. */
     fun add(page: SeriesV3.Page, section: String, show: String?, slot: String, episodes: String?, song: JSONObject) =
         addEntry(page, section, named(JSONObject(), show, slot, episodes).put("song", song))
+
+    /** [song] added as [role] ("Ending") to the film the song at [beside] is of, written as that one is. */
+    fun addToMovie(page: SeriesV3.Page, beside: Place, role: String, song: JSONObject) {
+        val inFilm = numberedFilm(beside.entry)
+        val entry = named(JSONObject(), beside.show, if (inFilm) beside.slot.orEmpty() else role, null).put("song", song)
+        if (inFilm) entry.put("theme", role)
+        beside.entry.optJSONObject("movie")?.let { entry.put("movie", it) }
+        addEntry(page, MOVIES, entry)
+    }
+
+    /** Whether the label of a film's song is the film ("Movie 1", its `theme` saying what the song is there) and not what the song is ("Ending", its `show` being the film). */
+    fun numberedFilm(entry: JSONObject): Boolean = ThemeEdits.kindOf(entry.text("slot")) == "MOVIE" && ThemeEdits.numberOf(entry.text("slot")) != null
+
+    /** What a film's song is there: "Theme", "Ending"… */
+    fun roleOf(entry: JSONObject): String? = entry.text("theme") ?: entry.text("slot")
 
     private fun named(entry: JSONObject, show: String?, slot: String, episodes: String?): JSONObject {
         entry.put("slot", slot)
@@ -381,7 +435,7 @@ object SeriesEdits {
     }
 
     private fun line(page: SeriesV3.Page, op: String, section: String, at: JSONObject): JSONObject {
-        val key = keyOf(at)
+        val key = keyOf(at, null)
         return blank("${page.kind}/${page.id}", page.canonical, op).put("section", section)
             .put("show", key.show ?: JSONObject.NULL).put("slot", key.slot ?: JSONObject.NULL).put("rec", key.rec ?: JSONObject.NULL)
     }
@@ -413,6 +467,7 @@ object SeriesEdits {
         val whole = if (last.group == null) listOf(last) else mine.filter { it.group == last.group && it.series == last.series }.asReversed()
         val back = whole.map { e ->
             if (e.op == LINK) return@map tie(page, UNLINK, e.json.optString("rec"), e.json.optString("y")) to e.id
+            if (e.op == RETIRE) return@map blank(e.series, page.canonical, UNRETIRE).put("rec", e.json.opt("rec")).put("keep", e.json.opt("keep")).put("files", e.json.opt("files")) to e.id
             val section = e.section ?: return false
             when (e.op) {
                 "set" -> line(page, "set", section, e.entry ?: return false).put("entry", e.before ?: return false).put("before", e.entry)

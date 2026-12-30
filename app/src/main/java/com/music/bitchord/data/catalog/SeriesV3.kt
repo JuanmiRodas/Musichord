@@ -261,13 +261,18 @@ object SeriesV3 {
             val t = s.optJSONObject("title")
             val name = t?.optString(lang)?.takeIf { it.isNotBlank() } ?: t?.optString("en")?.takeIf { it.isNotBlank() }
                 ?: sid.replaceFirstChar { it.uppercase() }
-            Section(sid, name, (s.optInt("count", 0) + if (sid in THEMES) SeriesEdits.delta("$kind/$id", sid) else 0).coerceAtLeast(0), files.map { "$kind/$id/$it" })
+            Section(sid, name, (s.optInt("count", 0) + if (sid in EDITED) SeriesEdits.delta("$kind/$id", sid) else 0).coerceAtLeast(0), files.map { "$kind/$id/$it" })
         }.toMutableList()
-        // The first opening or ending of the page, put in the app: its tab, with no file yet.
-        for ((i, sid) in THEMES.withIndex()) {
+        // The first opening or ending of the page (or its first of any other), put in the app: its tab, with no file yet.
+        for ((i, sid) in EDITED.withIndex()) {
             if (sections.any { it.id == sid } || !SeriesEdits.touches("$kind/$id", sid)) continue
-            val name = if (lang == "ja") listOf("オープニング", "エンディング")[i] else listOf("Openings", "Endings")[i]
-            val at = if (i == 0) 0 else sections.indexOfFirst { it.id == THEMES[0] } + 1
+            val name = when (lang) {
+                "ja" -> listOf("オープニング", "エンディング", "映画", "挿入歌", "主題歌")
+                "es" -> listOf("Openings", "Endings", "Películas", "Insert songs", "Temas principales")
+                else -> listOf("Openings", "Endings", "Movies", "Insert songs", "Main themes")
+            }[i]
+            // After those that go before it.
+            val at = sections.indexOfLast { s -> EDITED.indexOf(s.id) in 0 until i } + 1
             sections.add(at, Section(sid, name, SeriesEdits.delta("$kind/$id", sid).coerceAtLeast(0), emptyList()))
         }
         val related = ArrayList<Pair<String, String>>()
@@ -344,11 +349,17 @@ object SeriesV3 {
 
     /** The sections whose songs can be changed in the app. */
     private val THEMES = listOf(SeriesEdits.OPENINGS, SeriesEdits.ENDINGS)
+    private val EDITED = THEMES + listOf(SeriesEdits.MOVIES, SeriesEdits.INSERTS, SeriesEdits.MAIN)
 
     /** The page's openings and endings, each section's in its own order, to be changed: its section id and its songs. */
-    suspend fun themes(page: Page): List<Pair<String, List<Item.Track>>> {
+    suspend fun themes(page: Page): List<Pair<String, List<Item.Track>>> = songsOf(page, THEMES)
+
+    /** As [themes], with the songs of its films, its insert songs and its main themes. */
+    suspend fun placed(page: Page): List<Pair<String, List<Item.Track>>> = songsOf(page, EDITED)
+
+    private suspend fun songsOf(page: Page, sections: List<String>): List<Pair<String, List<Item.Track>>> {
         val library = LibraryJoin(page.kind, page.id)
-        val ids = if (page.sagas.isEmpty()) THEMES else THEMES.take(1)
+        val ids = if (page.sagas.isEmpty()) sections else sections - SeriesEdits.ENDINGS
         val known = page.sections.flatMap { listOfNotNull(it, it.endings) }
         return ids.map { id ->
             id to known.firstOrNull { it.id == id }?.let { read(page, it, library) }.orEmpty().filterIsInstance<Item.Track>()
@@ -356,7 +367,7 @@ object SeriesV3 {
     }
 
     private suspend fun read(page: Page, section: Section, library: LibraryJoin): List<Item>? {
-        if (section.id in THEMES) return readThemes(page, section, library)
+        if (section.id in EDITED) return readThemes(page, section, library)
         val out = ArrayList<Item>()
         var read = 0
         var lastShow: String? = null

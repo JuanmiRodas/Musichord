@@ -80,6 +80,7 @@ import com.music.bitchord.R
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.catalog.SeriesCatalog
 import com.music.bitchord.data.catalog.SeriesEdits
+import com.music.bitchord.data.catalog.SeriesEdits.Use
 import com.music.bitchord.data.catalog.SeriesShelf
 import com.music.bitchord.data.catalog.SeriesV3
 import com.music.bitchord.data.catalog.SeriesV3.Item
@@ -373,8 +374,8 @@ private fun NewPageDialog(name: String, placing: SeriesEditor.Placing, onDone: (
     var kind by remember { mutableStateOf("anime") }
     var placed by remember { mutableStateOf(false) }
     if (placed) {
-        PlaceDialog(null, emptyList(), PlaceStart(ending = false, show = null, slot = null, episodes = null), onDismiss = { placed = false }) { ending, _, slot, episodes ->
-            SeriesEditor.create(kind, title.trim(), japanese, placing, ending, slot, episodes)
+        PlaceDialog(null, emptyList(), PlaceStart(Use.OPENING, show = null, slot = null, episodes = null), onDismiss = { placed = false }) { use, _, slot, episodes ->
+            SeriesEditor.create(kind, title.trim(), japanese, placing, use, slot, episodes)
             onDone()
         }
         return
@@ -399,10 +400,10 @@ private fun NewPageDialog(name: String, placing: SeriesEditor.Placing, onDone: (
 
 // ── Where a song goes ────────────────────────────────────────────────────
 
-private class PlaceStart(val ending: Boolean, val show: String?, val slot: String?, val episodes: String?)
+private class PlaceStart(val use: Use, val show: String?, val slot: String?, val episodes: String?)
 
 /**
- * Opening or ending, its number, its season and its episodes. [tracks]: what the page has now, to
+ * Opening, ending, insert song or main theme (a film's song stays one, with its label), its number, its season and its episodes. [tracks]: what the page has now, to
  * give the next number and to say when one is taken ([own]: the song being moved, which isn't).
  */
 @Composable
@@ -412,31 +413,32 @@ private fun PlaceDialog(
     start: PlaceStart,
     own: Item.Track? = null,
     onDismiss: () -> Unit,
-    onDone: (ending: Boolean, show: String?, slot: String, episodes: String?) -> Unit,
+    onDone: (use: Use, show: String?, slot: String, episodes: String?) -> Unit,
 ) {
-    var ending by remember { mutableStateOf(start.ending) }
+    var use by remember { mutableStateOf(start.use) }
     var show by remember { mutableStateOf(start.show) }
     var episodes by remember { mutableStateOf(start.episodes.orEmpty()) }
     // "OP-SNES", "Theme": a label that isn't a number is written as it is.
-    val free = start.slot != null && !Regex("(OP|ED)\\d+").matches(start.slot)
+    val free = start.use == Use.MOVIE || start.slot != null && !Regex("(OP|ED|IN|MAIN)\\d+").matches(start.slot)
     var label by remember { mutableStateOf(start.slot.orEmpty()) }
-    fun next(): String = ThemeEdits.nextNumber(if (ending) "ED" else "OP", tracks.filter { it.place?.show == show }.map { it.slot }).toString()
-    var number by remember { mutableStateOf(start.slot?.takeIf { !free }?.drop(2) ?: next()) }
+    fun next(): String = ThemeEdits.nextNumber(use.prefix.orEmpty(), tracks.filter { it.place?.show == show && it.place?.section != SeriesEdits.MOVIES }.map { it.slot }).toString()
+    var number by remember { mutableStateOf(start.slot?.takeIf { !free }?.dropWhile { !it.isDigit() } ?: next()) }
     var typed by remember { mutableStateOf(start.slot != null) }
-    val slot = if (free) label.trim() else (if (ending) "ED" else "OP") + (number.toIntOrNull() ?: 0)
+    val slot = if (free) label.trim() else use.prefix.orEmpty() + (number.toIntOrNull() ?: 0)
     val valid = if (free) slot.isNotEmpty() else (number.toIntOrNull() ?: 0) > 0
-    val taken = tracks.firstOrNull { it !== own && it.place?.show == show && it.slot == slot }
+    val taken = tracks.firstOrNull { it !== own && it.place?.show == show && it.slot == slot && (start.use == Use.MOVIE) == (it.place?.section == SeriesEdits.MOVIES) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (valid) SeriesEditor.labelOf(slot, page?.title.orEmpty()).trimEnd(' ', '·') else page?.title.orEmpty()) },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState())) {
-                if (!free) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    FilterChip(!ending, { ending = false; if (!typed) number = next() }, { Text(stringResource(R.string.series_opening)) })
-                    FilterChip(ending, { ending = true; if (!typed) number = next() }, { Text(stringResource(R.string.series_ending)) })
+                if (!free) Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Use.entries.filter { it.prefix != null }.forEach { u ->
+                        FilterChip(use == u, { use = u; if (!typed) number = next() }, { Text(stringResource(SeriesEditor.nameOf(u))) })
+                    }
                 }
                 val shows = page?.shows.orEmpty()
-                if (shows.size > 1) {
+                if (shows.size > 1 && start.use != Use.MOVIE) {
                     Text(stringResource(R.string.series_season), style = MaterialTheme.typography.labelMedium, modifier = Modifier.padding(top = 10.dp))
                     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         shows.forEach { s -> FilterChip(show == s.id, { show = s.id; if (!typed) number = next() }, { Text(s.title, maxLines = 1) }) }
@@ -456,7 +458,7 @@ private fun PlaceDialog(
                 )
             }
         },
-        confirmButton = { TextButton(enabled = valid, onClick = { onDone(ending, show, slot, episodes.trim().ifEmpty { null }) }) { Text(stringResource(R.string.series_save)) } },
+        confirmButton = { TextButton(enabled = valid, onClick = { onDone(use, show, slot, episodes.trim().ifEmpty { null }) }) { Text(stringResource(R.string.series_save)) } },
         dismissButton = { TextButton(onClick = onDismiss) { Text(stringResource(R.string.cancel)) } },
     )
 }
@@ -467,8 +469,8 @@ private class Themes(val page: SeriesV3.Page, val sections: List<Pair<String, Li
     val all = sections.flatMap { it.second }
 }
 
-/** A song to be added: as the catalog writes it, and whether as an ending. */
-private class Adding(val json: org.json.JSONObject, val ending: Boolean)
+/** A song to be added: as the catalog writes it, and as what. */
+private class Adding(val json: org.json.JSONObject, val use: Use)
 
 @Composable
 private fun ThemesEditor(request: SeriesEditor.Edit, preview: SongPreview, onOpenPage: (String, String) -> Unit, onClose: () -> Unit) {
@@ -480,7 +482,7 @@ private fun ThemesEditor(request: SeriesEditor.Edit, preview: SongPreview, onOpe
     LaunchedEffect(Unit) { SeriesEdits.changed.collect { if (it == request.series) version++ } }
     LaunchedEffect(version) {
         val read = withContext(Dispatchers.IO) {
-            runCatching { SeriesV3.page(kind, id)?.let { Themes(it, SeriesV3.themes(it)) } }.getOrNull()
+            runCatching { SeriesV3.page(kind, id)?.let { Themes(it, SeriesV3.placed(it).map { (id, list) -> id to list.filter { t -> t.place != null } }) } }.getOrNull()
         }
         if (read != null) themes = read else if (themes == null) failed = true
     }
@@ -519,32 +521,34 @@ private fun ThemesEditor(request: SeriesEditor.Edit, preview: SongPreview, onOpe
                     t == null -> Working()
                     else -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 16.dp, end = 8.dp, bottom = 32.dp)) {
                         // An ending of a page in sagas is among its openings: each goes under its own name.
-                        for (ending in listOf(false, true)) {
-                            val list = t.all.filter { SeriesEditor.isEnding(it) == ending }
-                            item(key = "head-$ending") {
+                        for (use in Use.entries) {
+                            val list = t.all.filter { SeriesEditor.useOf(it) == use }
+                            // A film's songs are changed here; a new one is proposed by «Vincular con su serie», which knows the film.
+                            if (use == Use.MOVIE && list.isEmpty()) continue
+                            item(key = "head-$use") {
                                 Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                                     Text(
-                                        stringResource(if (ending) R.string.series_shelf_endings else R.string.series_shelf_openings) + " · ${list.size}",
+                                        stringResource(shelfOf(use)) + " · ${list.size}",
                                         style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f),
                                     )
-                                    FilledTonalButton(onClick = {
+                                    if (use != Use.MOVIE) FilledTonalButton(onClick = {
                                         val p = placing
-                                        if (p != null) adding = Adding(p.json, ending)
+                                        if (p != null) adding = Adding(p.json, use)
                                         else SeriesEditor.pick.value = SeriesEditor.Pick(
-                                            SeriesEditor.labelOf(context.getString(if (ending) R.string.series_ending else R.string.series_opening), t.page.title), null, "", "",
-                                        ) { song -> SeriesEditor.json(song, sameRecording = false) { adding = Adding(it, ending) } }
+                                            SeriesEditor.labelOf(context.getString(SeriesEditor.nameOf(use)), t.page.title), null, "", "",
+                                        ) { song -> SeriesEditor.json(song, sameRecording = false) { adding = Adding(it, use) } }
                                     }) {
                                         Icon(Icons.Rounded.Add, null, Modifier.size(18.dp))
                                         Spacer(Modifier.width(6.dp))
-                                        Text(stringResource(if (ending) R.string.series_add_ending else R.string.series_add_opening))
+                                        Text(stringResource(addOf(use)))
                                     }
                                 }
                             }
-                            if (list.isEmpty()) item(key = "none-$ending") {
+                            if (list.isEmpty()) item(key = "none-$use") {
                                 Text(stringResource(R.string.series_none_yet), color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(vertical = 8.dp))
                             }
                             val seasons = list.map { it.show }.distinct().size > 1
-                            itemsIndexed(list, key = { i, track -> "$ending-$i-${track.key}" }) { i, track ->
+                            itemsIndexed(list, key = { i, track -> "$use-$i-${track.key}" }) { i, track ->
                                 if (seasons && (i == 0 || list[i - 1].show != track.show)) {
                                     Text(t.page.showTitle(track.show).orEmpty(), style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary, modifier = Modifier.padding(top = 10.dp, bottom = 2.dp))
                                 }
@@ -568,9 +572,9 @@ private fun ThemesEditor(request: SeriesEditor.Edit, preview: SongPreview, onOpe
         val t = themes
         if (t != null) {
             adding?.let { a ->
-                val here = t.all.filter { SeriesEditor.isEnding(it) == a.ending }
-                PlaceDialog(t.page, t.all, PlaceStart(a.ending, SeriesEditor.seasonFor(t.page, here.ifEmpty { t.all }), null, null), onDismiss = { adding = null }) { ending, show, slot, episodes ->
-                    SeriesEdits.add(t.page, SeriesEdits.sectionFor(t.page, ending), show, slot, episodes, a.json)
+                val here = t.all.filter { SeriesEditor.useOf(it) == a.use }
+                PlaceDialog(t.page, t.all, PlaceStart(a.use, SeriesEditor.seasonFor(t.page, here.ifEmpty { t.all.filter { it.place?.section != SeriesEdits.MOVIES } }), null, null), onDismiss = { adding = null }) { use, show, slot, episodes ->
+                    SeriesEdits.add(t.page, SeriesEdits.sectionFor(t.page, use), show, slot, episodes, a.json)
                     SeriesEditor.done(slot, t.page.title)
                     adding = null
                     placing = null
@@ -580,11 +584,11 @@ private fun ThemesEditor(request: SeriesEditor.Edit, preview: SongPreview, onOpe
                 val place = track.place
                 if (place == null) moving = null
                 else PlaceDialog(
-                    t.page, t.all, PlaceStart(SeriesEditor.isEnding(track), place.show, track.slot, place.entry.optString("episodes").takeIf { it != "null" }),
+                    t.page, t.all, PlaceStart(SeriesEditor.useOf(track), place.show, track.slot, place.entry.optString("episodes").takeIf { it != "null" }),
                     own = track, onDismiss = { moving = null },
-                ) { ending, show, slot, episodes ->
+                ) { use, show, slot, episodes ->
                     // A label of its own ("Theme") stays in the list it was in.
-                    val section = if (ending == SeriesEditor.isEnding(track)) place.section else SeriesEdits.sectionFor(t.page, ending)
+                    val section = if (use == SeriesEditor.useOf(track)) place.section else SeriesEdits.sectionFor(t.page, use)
                     SeriesEdits.move(t.page, place, section, show, slot, episodes)
                     moving = null
                 }
@@ -610,6 +614,20 @@ private fun ThemesEditor(request: SeriesEditor.Edit, preview: SongPreview, onOpe
     }
 }
 
+private fun shelfOf(use: Use): Int = when (use) {
+    Use.OPENING -> R.string.series_shelf_openings
+    Use.ENDING -> R.string.series_shelf_endings
+    Use.INSERT -> R.string.series_shelf_inserts
+    Use.THEME -> R.string.series_shelf_main
+    Use.MOVIE -> R.string.series_shelf_movies
+}
+
+private fun addOf(use: Use): Int = when (use) {
+    Use.OPENING -> R.string.series_add_opening
+    Use.ENDING -> R.string.series_add_ending
+    else -> R.string.series_add_song
+}
+
 @Composable
 private fun ThemeRow(track: Item.Track, preview: SongPreview, onTap: (() -> Unit)?, onReplace: () -> Unit, onMove: () -> Unit, onRemove: () -> Unit) {
     var menu by remember { mutableStateOf(false) }
@@ -620,7 +638,7 @@ private fun ThemeRow(track: Item.Track, preview: SongPreview, onTap: (() -> Unit
         ) {
             Text(
                 track.slot.orEmpty(), style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(46.dp),
+                color = MaterialTheme.colorScheme.primary, modifier = Modifier.width(58.dp),
             )
             PreviewCover(track.cover, track.song, preview)
             Column(Modifier.weight(1f).padding(start = 12.dp)) {

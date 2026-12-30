@@ -406,6 +406,32 @@ objeto `song` completo, con su propio `rec`, `library`, `ytm`, `seconds` y `vers
 cambia. Una versión **nunca** se une al archivo ni a la entrada de `song-links.json` de la original, ni cuenta
 como duplicada de ella. En la app sale en «Cambiar versión».
 
+**Insert songs y temas principales.** Las mismas líneas, con `section: "inserts"` (`slot` `IN1`, `IN2`…) y
+`section: "themes"` (`MAIN1`, `MAIN2`…). El número es el siguiente al más alto de su `show` y nunca se renumera.
+El generador crea la sección con su primera canción. Los `groups` que ya tuviera se conservan, con `entries` al lado
+en el mismo archivo. En juegos, `themes` conserva los `slot` que ya tiene.
+
+**Películas** (`section: "movies"`). La entrada es la que tiene los mismos `show`, `slot`, `theme` **y** `rec`; el
+`theme` se lee de `before` (en `set` y `remove`), y uno que falta solo es igual a otro que falta. Si no hay ninguna, o
+hay más de una, el cambio va a `failed`: nunca se busca con menos. Un `add` está ya aplicado si existe una entrada con
+los cuatro iguales. La app no crea películas: añade la canción a una que ya está, escrita como las suyas:
+
+- `slot` «Movie N»: la película es el `slot`. La nueva lleva el mismo `slot` (y `show`, si hay) y su papel en `theme`
+  («Theme», «Ending», «Opening», «Insert»).
+- Cualquier otro `slot`: la película es `show`. La nueva lleva el mismo `show` y su papel en `slot`, sin `theme`.
+- Sin `show` y sin número («Movie» a secas) no se sabe la película: la app cambia o quita esa canción, pero no añade otra.
+
+**Archivos repetidos.** Cuando una grabación tiene dos archivos en Biblioteca, la app enseña los dos y Juanmi elige:
+
+```jsonc
+{ "id": "e-…", "op": "retire", "series": "anime/yawara", "rec": "bc:<el que se queda>", "keep": "Yawara/…/a.mp3",
+  "files": ["Yawara/…/b.mp3"], "confirmedAt": 1766504331000, "group": "…" }
+```
+
+- El Mac compara el sonido y mueve `files` a `removed/`. Si no es la misma grabación, a `failed`. No borra nada.
+- Si `keep` no es el archivo que ya sonaba, va además un `set` con el mismo `group`.
+- `op: "unretire"`, con los mismos `rec`, `keep` y `files`, lo devuelve a su sitio mientras siga en `removed/`.
+
 ### 8.2 Openings y endings nuevos, encontrados por la app
 
 Al abrir la página de un anime, si ha pasado al menos una semana desde la última comprobación de esa

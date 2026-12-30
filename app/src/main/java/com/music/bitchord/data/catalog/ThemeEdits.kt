@@ -20,10 +20,15 @@ object ThemeEdits {
      */
     class Step<E>(val op: Op, val key: Key, val entry: E?, val auto: Boolean = false)
 
-    /** [base] with [steps] applied in order. [shows]: the page's seasons, in its order. */
-    fun <E> apply(base: List<E>, steps: List<Step<E>>, shows: List<String>, keyOf: (E) -> Key): List<E> {
+    /**
+     * [base] with [steps] applied in order. [shows]: the page's seasons, in its order. [exact]: a
+     * place isn't its season and label alone (a film's songs are all "Theme"): only the entry with
+     * that very recording is changed, and none when two have it.
+     */
+    fun <E> apply(base: List<E>, steps: List<Step<E>>, shows: List<String>, exact: Boolean = false, keyOf: (E) -> Key): List<E> {
         val out = base.toMutableList()
         for (step in steps) {
+            if (exact && step.op != Op.ADD && out.count { keyOf(it) == step.key } != 1) continue
             when (step.op) {
                 Op.REMOVE -> out.indexOfFirst { keyOf(it) == step.key }.takeIf { it >= 0 }?.let(out::removeAt)
                 Op.ADD -> step.entry?.let { e ->

@@ -67,4 +67,14 @@ class ThemeEditsTest {
         assertEquals("pokemon-2", ThemeEdits.slug("Pokémon", setOf("pokemon")))
         assertEquals("serie", ThemeEdits.slug("だぁ!だぁ!だぁ!", emptySet()))
     }
+
+    /** Every song of a film is "Theme": without its recording there, nobody else's place is taken. */
+    @Test fun aFilmsSongIsOnlyChangedByItsRecording() {
+        val films = listOf(Key("f1", "Theme", "a"), Key("f1", "Theme", "b"))
+        fun on(key: Key, op: Op, to: Key? = null, base: List<Key> = films) = ThemeEdits.apply(base, listOf(Step(op, key, to)), listOf("f1"), exact = true) { it }
+        assertEquals(films, on(Key("f1", "Theme", "gone"), Op.SET, Key("f1", "Theme", "new")))
+        assertEquals(listOf(films[0], Key("f1", "Theme", "new")), on(films[1], Op.SET, Key("f1", "Theme", "new")))
+        assertEquals(listOf(films[0], films[0]), on(films[0], Op.REMOVE, base = listOf(films[0], films[0])))
+        assertEquals(films + Key("f1", "Theme", "c"), on(Key("f1", "Theme", "c"), Op.ADD, Key("f1", "Theme", "c")))
+    }
 }

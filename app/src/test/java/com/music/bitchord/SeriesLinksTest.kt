@@ -1,5 +1,6 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.catalog.SeriesEdits
 import com.music.bitchord.data.catalog.SeriesLinker
 import com.music.bitchord.data.catalog.SeriesLinks
 import com.music.bitchord.data.catalog.SeriesLinks.Copy
@@ -93,7 +94,9 @@ class SeriesLinksTest {
         assertEquals("ED3", SeriesLinker.slotOf("ED3v2"))
         assertNull(SeriesLinker.slotOf("Theme"))
         assertNull(SeriesLinker.slotOf("OP-SNES"))
-        assertNull(SeriesLinker.slotFrom("insert", 1))
+        assertEquals("IN", SeriesLinker.slotFrom("insert", 1))
+        assertEquals("MAIN", SeriesLinker.slotFrom("theme", 0))
+        assertNull(SeriesLinker.slotFrom("other", 1))
         assertEquals("ED2", SeriesLinker.slotFrom("ending", 2))
     }
 
@@ -102,5 +105,42 @@ class SeriesLinksTest {
         assertEquals("s2" to true, SeriesLinker.season("SERIE 2", two))
         assertEquals("s1" to false, SeriesLinker.season("Serie Final", two))
         assertEquals(null to true, SeriesLinker.season("x", emptyList()))
+    }
+
+    /** A film is found by any of its names; one that only resembles it is said not to be sure, and two are none. */
+    @Test fun aFilmIsFoundByItsNames() {
+        val films = listOf(listOf("Serie: The Lost Island", "シリーズ 失われた島"), listOf("Serie: The Red Moon"), listOf("Serie: The Red Moon Returns"))
+        assertEquals(0 to true, SeriesLinker.film("SERIE The Lost Island", films, loosely = false))
+        assertEquals(0 to false, SeriesLinker.film("The Lost Island", films, loosely = true))
+        assertNull(SeriesLinker.film("The Lost Island", films, loosely = false))
+        assertNull(SeriesLinker.film("The Red Moon", films, loosely = true))
+        assertEquals("Ending", SeriesLinker.slotOfFilm("ED1"))
+        assertEquals("Movie", SeriesLinker.slotOfFilm("Movie"))
+    }
+
+    /** A film's songs say their film in `show`, or only its number in the label. */
+    @Test fun aFilmIsWhatItsSongsSayItIs() {
+        val byShow = JSONObject().put("show", "Serie: The Lost Island").put("slot", "Ending")
+        val byNumber = JSONObject().put("slot", "Movie 1").put("theme", "Theme")
+        assertEquals(listOf("Serie: The Lost Island"), SeriesLinker.movieNames(byShow))
+        assertEquals(emptyList<String>(), SeriesLinker.movieNames(byNumber))
+        assertFalse(SeriesEdits.numberedFilm(byShow))
+        assertEquals(true, SeriesEdits.numberedFilm(byNumber))
+        assertFalse(SeriesEdits.numberedFilm(JSONObject().put("slot", "Movie")))
+        assertEquals("Ending", SeriesEdits.roleOf(byShow))
+        assertEquals("Theme", SeriesEdits.roleOf(byNumber))
+    }
+
+    @Test fun whichFilePlaysCanBeChosenAndTheOtherIsRemembered() {
+        val entry = SeriesLinks.sameRecording(JSONObject().put("slot", "OP1").put("song", song("bc:a", "S/a.mp3", "ytA")), song("bc:b", "S/b.mp3"))
+        val now = SeriesLinks.playing(entry, song("bc:b", "S/b.mp3")).getJSONObject("song")
+        assertEquals("bc:b", now.getString("rec"))
+        assertEquals("S/b.mp3", now.getJSONObject("library").getString("path"))
+        assertEquals("ytA", now.getJSONObject("ytm").getString("videoId"))
+        assertEquals("""["S/a.mp3"]""", now.getJSONObject("also").getJSONArray("files").toString().replace("\\/", "/"))
+        // The entry it came from, which the change is taken back to, is as it was.
+        assertEquals("bc:a", entry.getJSONObject("song").getString("rec"))
+        // Out of Biblioteca, or known by nothing: never one to put away.
+        assertNull(SeriesLinks.fileOf(song("file:x", "PCLOUD:x.mp3")))
     }
 }

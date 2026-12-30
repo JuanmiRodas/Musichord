@@ -2,9 +2,9 @@ package com.music.bitchord.ui.components
 
 import com.music.bitchord.R
 import com.music.bitchord.data.catalog.SeriesEdits
+import com.music.bitchord.data.catalog.SeriesEdits.Use
 import com.music.bitchord.data.catalog.SeriesLinker
 import com.music.bitchord.data.catalog.SeriesV3
-import com.music.bitchord.data.catalog.ThemeEdits
 import com.music.bitchord.data.model.Song
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -97,13 +97,13 @@ object SeriesEditor {
     }
 
     /** A page called [title] made, with [placing] in it as [slot]. */
-    fun create(kind: String, title: String, japanese: String?, placing: Placing, ending: Boolean, slot: String, episodes: String?) {
+    fun create(kind: String, title: String, japanese: String?, placing: Placing, use: Use, slot: String, episodes: String?) {
         scope.launch {
             val series = withContext(Dispatchers.IO) {
                 val cover = placing.json.optJSONObject("release")?.optString("cover")?.takeIf { it.isNotBlank() }
                 val series = SeriesEdits.create(kind, title, japanese, cover)
                 val page = SeriesV3.page(kind, series.substringAfter('/'))
-                if (page != null) SeriesEdits.add(page, SeriesEdits.sectionFor(page, ending), null, slot, episodes, placing.json)
+                if (page != null) SeriesEdits.add(page, SeriesEdits.sectionFor(page, use), null, slot, episodes, placing.json)
                 series
             }
             done(slot, title)
@@ -115,9 +115,17 @@ object SeriesEditor {
 
     fun labelOf(slot: String?, title: String): String = listOfNotNull(slot, title).joinToString(" · ")
 
-    /** Whether [track] is an ending: by its section, or by its label on a page that has both in one. */
-    fun isEnding(track: SeriesV3.Item.Track): Boolean =
-        track.place?.section == SeriesEdits.ENDINGS || ThemeEdits.kindOf(track.slot).startsWith("ED")
+    /** What [track] is to its series: by its section, or by its label on a page that has endings among its openings. */
+    fun useOf(track: SeriesV3.Item.Track): Use = SeriesEdits.useOf(track.place?.section, track.slot)
+
+    /** "Opening", "Insert song"… */
+    fun nameOf(use: Use): Int = when (use) {
+        Use.OPENING -> R.string.series_opening
+        Use.ENDING -> R.string.series_ending
+        Use.INSERT -> R.string.series_insert
+        Use.THEME -> R.string.series_main_theme
+        Use.MOVIE -> R.string.series_movie_song
+    }
 
     /** The season a song added next goes in: the one the last of [tracks] is in, else the page's first. */
     fun seasonFor(page: SeriesV3.Page, tracks: List<SeriesV3.Item.Track>): String? =
