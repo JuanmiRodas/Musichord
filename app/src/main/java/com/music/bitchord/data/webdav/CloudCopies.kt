@@ -113,10 +113,9 @@ object CloudCopies {
 
     /**
      * The copy itself: tagged, into the artist's folder, and the songs that went (or were
-     * already there) returned. [auto]: the downloads' sync — no track numbers (the songs
-     * aren't a whole album in order), and a name already taken on pCloud is left as it is.
+     * already there) returned.
      */
-    internal suspend fun send(app: Context, songs: List<Song>, artist: String, title: String, playlist: Boolean, auto: Boolean = false): Set<String> {
+    internal suspend fun send(app: Context, songs: List<Song>, artist: String, title: String, playlist: Boolean): Set<String> {
         return run {
             val todo = songs.filter { s ->
                 !WebDavConfig.isWebDavId(s.videoId) &&
@@ -128,10 +127,10 @@ object CloudCopies {
             val already = songs.map { it.videoId }.toSet() - todo.map { it.videoId }.toSet()
             if (todo.isEmpty()) return already
             // On the phone first (the backup sends only what is on it already).
-            if (!auto) todo.filter { Downloads.localCopyOf(it.videoId) == null }.let { missing ->
+            todo.filter { Downloads.localCopyOf(it.videoId) == null }.let { missing ->
                 if (missing.isNotEmpty()) Downloads.enqueueAll(app, missing, title)
             }
-            val readyAll = if (auto) todo.filter { it.localUri != null } else todo.mapNotNull { s ->
+            val readyAll = todo.mapNotNull { s ->
                 val uri = Downloads.localCopyOf(s.videoId) ?: withTimeoutOrNull(10 * 60_000L) {
                     Downloads.saved.first { s.videoId in it }
                     Downloads.localCopyOf(s.videoId)
@@ -155,7 +154,7 @@ object CloudCopies {
             }
             if (held.isNotEmpty()) {
                 TrackLog.d(TAG, "cloud copy: '$title' — ${held.size} not sent: taken back by name and not known to be the song yet (${held.take(5).joinToString { "'${it.title}'" }})")
-                if (!auto) keepForLater(songs, artist, title, playlist)
+                keepForLater(songs, artist, title, playlist)
             }
             // BitChord Audio: every file goes up as it is — m4a, opus and webm too (the Mac's clean
             // library takes them from pCloud and decides there).
@@ -165,8 +164,6 @@ object CloudCopies {
             // Tagged first — title, artist, album, track number and the cover — so the files are
             // whole wherever they go (a JioSaavn copy is saved without tags).
             ready.forEach { s ->
-                // Only the app's own downloads are tagged: your other music files stay untouched.
-                if (auto && Downloads.localCopyOf(s.videoId) == null) return@forEach
                 runCatching {
                     val cover = (com.music.bitchord.data.covers.OfflineCovers.localFor(s.thumbnailUrl ?: "")?.let { android.net.Uri.fromFile(it).toString() }
                         ?: Downloads.savedArtwork(s.videoId)
@@ -181,7 +178,7 @@ object CloudCopies {
                                 artist = s.artist,
                                 album = if (playlist) s.albumName else (s.albumName ?: title),
                                 albumArtist = if (playlist) null else artist,
-                                track = if (playlist || auto) null else (songs.indexOfFirst { it.videoId == s.videoId } + 1).toString(),
+                                track = if (playlist) null else (songs.indexOfFirst { it.videoId == s.videoId } + 1).toString(),
                             ),
                             cover = cover,
                         ),
@@ -191,25 +188,22 @@ object CloudCopies {
             // Into your music folder on pCloud: the artist's own folder when you have one there,
             // else a new one in your first music folder.
             val base = artistDir(artist)
-            var folder = when {
+            val folder = when {
                 playlist -> listOf("Playlists", title)
                 base != null -> listOf(title)
                 else -> listOf(artist.ifBlank { "Unknown" }, title)
             }
-            // The backup: "Music/Artist/Album" at the top of your pCloud.
-            val music = if (auto) com.music.bitchord.data.video.PcloudVideos.serverRoot() else null
-            val root = music ?: base ?: LibraryFolders.musicFolders().firstOrNull()?.url
-            if (music != null) folder = listOf("Music", artist.ifBlank { "Unknown" }, title)
+            val root = base ?: LibraryFolders.musicFolders().firstOrNull()?.url
             TrackLog.d(TAG, "cloud copy: '$title' into ${root ?: "the top of pCloud"} / ${folder.joinToString("/")}")
             val summary = runCatching {
                 // BitChord Audio: an album or a song you copy goes into Biblioteca where it belongs
-                // (Artist/Year - Album, its names as Biblioteca's); a playlist and the backup as before.
-                WebDavUploads.upload(app, ready, folder, root?.let(WebDavConfig::normalizeUrl), unattended = if (auto) WebDavUploads.Choice.SKIP else null, toLibrary = !auto && !playlist, albumArtist = artist.takeIf { songs.size > 1 })
+                // (Artist/Year - Album, its names as Biblioteca's); a playlist as before.
+                WebDavUploads.upload(app, ready, folder, root?.let(WebDavConfig::normalizeUrl), toLibrary = !playlist, albumArtist = artist.takeIf { songs.size > 1 })
             }
                 .onFailure { TrackLog.w(TAG, "cloud copy: '$title' failed: ${it.message}") }
                 .getOrNull() ?: return already
             TrackLog.d(TAG, "cloud copy: '$title' — ${summary.uploaded} uploaded, ${summary.skipped} skipped, ${summary.failed} failed")
-            if (!auto) runCatching { WebDavRepository.getSongs() }
+            runCatching { WebDavRepository.getSongs() }
             val states = WebDavUploads.active.value
             return already + ready.filter { s ->
                 states[s.videoId].let { it is WebDavUploads.TrackState.Done || it is WebDavUploads.TrackState.Skipped }

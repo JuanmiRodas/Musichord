@@ -1836,20 +1836,27 @@
     <string name="video_pcloud_browse_tab">Browse</string>
     <string name="video_pcloud_is_video_folder">Video folder</string>
     <string name="video_pcloud_empty_folder">No folders or videos here</string>
-    <string name="starred_library_title">Save starred songs to the pCloud library</string>
-    <string name="starred_library_subtitle">Each one goes to its artist and album folder once it is downloaded</string>
+    <string name="starred_library_title">Save downloads and starred songs to the pCloud library</string>
+    <string name="starred_library_subtitle">What pCloud does not have goes to its artist or series folder. What it has is only linked</string>
     <plurals name="starred_library_waiting">
         <item quantity="one">%1$d song waiting</item>
         <item quantity="other">%1$d songs waiting</item>
     </plurals>
     <string name="starred_library_last">Last one: %1$s</string>
     <string name="starred_library_new_artists">Create folders for new artists</string>
-    <string name="starred_library_new_artists_subtitle">Starred songs whose main artist has no folder go to Otros artistas. When off, they wait</string>
-    <string name="starred_library_waiting_title">Starred songs not in pCloud yet</string>
+    <string name="starred_library_new_artists_subtitle">Songs whose main artist has no folder go to Otros artistas. When off, they wait</string>
+    <string name="starred_library_waiting_title">Songs not in the pCloud library yet</string>
     <string name="starred_library_none_waiting">None waiting</string>
+    <string name="starred_library_dismiss">Do not save</string>
+    <string name="starred_library_say_single">Save as a single</string>
+    <string name="starred_library_say_sure">It is the song, save it</string>
+    <plurals name="starred_library_unclear">
+        <item quantity="one">%d download is waiting for you</item>
+        <item quantity="other">%d downloads are waiting for you</item>
+    </plurals>
     <string name="starred_library_retry">Try again now</string>
     <string name="starred_library_not_saved">%1$s is not in the pCloud library yet</string>
-    <string name="starred_library_where">See it in Settings, Starred songs not in pCloud yet</string>
+    <string name="starred_library_where">See it in Settings, Songs not in the pCloud library yet</string>
     <string name="starred_library_why_turn">Waiting its turn, or for Wi-Fi</string>
     <string name="starred_library_why_download">Waiting for its download</string>
     <string name="starred_library_why_no_folder">Its main artist has no folder in the library</string>
@@ -1858,10 +1865,6 @@
     <string name="starred_library_why_hear">Waiting until its download is known to be the song</string>
     <string name="starred_library_why_unsure">Its download may be another version of the song, such as a karaoke. It is not uploaded</string>
     <string name="starred_library_why_failed">It could not be uploaded. The app will try again</string>
-    <string name="phone_backup_title">Mirror the music on this phone in pCloud (Music folder, on Wi-Fi)</string>
-    <string name="phone_backup_running">Sending %1$s, %2$d left</string>
-    <string name="phone_backup_waiting">%1$d in pCloud, %2$d waiting for Wi-Fi</string>
-    <string name="phone_backup_idle">All synced: %1$d songs in pCloud</string>
     <!-- BitChord Audio: the song DNA page -->
     <string name="song_dna_title">Song DNA</string>
     <string name="song_dna_about">About the song</string>
@@ -2074,8 +2077,6 @@
     <string name="replay_year_unmute">Unmute the story</string>
     <string name="lastwave_player">Player style: LastWave</string>
     <string name="lastwave_player_subtitle">Waves that move with the bass, mids and highs, liquid glass buttons and moving colours at the bottom. Off: the classic player</string>
-    <string name="phone_backup_missing">Upload what is missing</string>
-    <string name="phone_backup_missing_subtitle">Checks every file on the phone against pCloud now (on Wi-Fi) and uploads only what is not there yet</string>
     <string name="delete_phone_copy">Delete the file on this phone</string>
     <string name="delete_phone_copy_done">Deleted from the phone</string>
     <string name="delete_phone_copy_failed">Could not delete the file</string>

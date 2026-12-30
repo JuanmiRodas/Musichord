@@ -23,8 +23,7 @@ import org.json.JSONObject
  *
  * The library keeps MP3 320 only — made from lossless or bought as a real 320, never
  * AAC, m4a, opus or webm. So:
- *  - [isKeepable]: what may go up to pCloud at all (MP3 or lossless; the copies and the
- *    phone's mirror ask it before every upload);
+ *  - [isKeepable]: MP3 or lossless, by the file's name;
  *  - [upgradeNight]: a download that isn't MP3 320 or lossless is replaced by the
  *    library's file of the same recording — checked by fingerprint, and the old file
  *    deleted only once the new one is in place. Quietly, at night, on Wi-Fi; each pair
@@ -194,13 +193,29 @@ object LibraryQuality {
         val sec = seconds(s) ?: return null
         val close = OwnFileMatcher.matches(s.title, s.artist, null)
             .filter { f -> WebDavConfig.isWebDavId(f.videoId) && seconds(f)?.let { kotlin.math.abs(it - sec) in 1..OTHER_SILENCE_SEC } == true }.take(3)
+        return soundingLike(context, s.videoId, uri, close)
+    }
+
+    /**
+     * BitChord Audio: the one of the library's files [ids] with the sound in [uri], whatever it is
+     * called there: a title in kanji and the same in romaji are the same song. Only those as long as
+     * it ([sec]) are heard, and a few of them.
+     */
+    suspend fun sameSound(context: Context, id: String, sec: Int?, uri: String, ids: List<String>): Song? {
+        if (sec == null) return null
+        val close = LibraryIndex.songs(ids).mapNotNull { f -> seconds(f)?.let { f to kotlin.math.abs(it - sec) } }
+            .filter { it.second <= 1 }.sortedBy { it.second }.take(SAME_LENGTH_HEARD).map { it.first }
+        return soundingLike(context, id, uri, close)
+    }
+
+    private suspend fun soundingLike(context: Context, id: String, uri: String, close: List<Song>): Song? {
         for (f in close) {
             val url = WebDavConfig.fileUrlOf(f.videoId) ?: continue
-            val head = java.io.File(context.cacheDir, "library-there-${s.videoId}.audio")
+            val head = java.io.File(context.cacheDir, "library-there-$id.audio")
             try {
                 head.writeBytes(WebDavClient.readHead(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, HEAD_BYTES).getOrThrow())
                 val apart = AudioCheck.berBetween(context, android.net.Uri.parse(uri), head) ?: continue
-                TrackLog.d(TAG, "in the library? '${s.title}' and ${url.substringAfterLast('/')}: bit error ${"%.2f".format(apart)}")
+                TrackLog.d(TAG, "in the library? $id and ${url.substringAfterLast('/')}: bit error ${"%.2f".format(apart)}")
                 if (apart <= AudioCheck.REPLACE_BELOW) return f
             } finally {
                 head.delete()
@@ -211,6 +226,7 @@ object LibraryQuality {
 
     /** The most two releases of a recording differ in length. */
     private const val OTHER_SILENCE_SEC = 10
+    private const val SAME_LENGTH_HEARD = 6
 
     private val correcting = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 

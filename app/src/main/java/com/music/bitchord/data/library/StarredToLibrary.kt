@@ -71,6 +71,9 @@ import java.text.Normalizer
  * written over, moved or deleted, and taking the star away only forgets a song still waiting.
  * What the folders don't tell is asked of the assistant ([FilingAssistant]); with no clear answer
  * the song waits and is looked at again later.
+ *
+ * Every download goes the same way, starred or not ([noticeDownloads]): what pCloud has already is
+ * only linked, and what isn't clear stays on the list in Settings until you say ([decide], [dismiss]).
  */
 object StarredToLibrary {
     private const val TAG = "BitChord"
@@ -81,6 +84,12 @@ object StarredToLibrary {
     private const val ON = "on"
     private const val NEW_ARTISTS = "new_artists"
     private const val WAITING = "q:"
+    private const val SEEN = "downloads_seen"
+    private const val SAY = "say:"
+    /** The one notification of the downloads that wait. */
+    private const val DOWNLOADS_ID = 1
+    /** Between two songs looked up: YouTube Music is asked about each. */
+    private const val PAUSE_MS = 4_000L
     private const val MINUTE = 60_000L
     private const val HOUR = 60 * MINUTE
     private const val DAY = 24 * HOUR
@@ -104,11 +113,19 @@ object StarredToLibrary {
         FAILED(R.string.starred_library_why_failed),
     }
 
+    /** What you say of a song that waits. */
+    enum class Say(val text: Int, val of: Why) {
+        /** With no release known: among its artist's singles. */
+        SINGLE(R.string.starred_library_say_single, Why.RELEASE),
+        /** Its download is the song. */
+        SURE(R.string.starred_library_say_sure, Why.UNSURE),
+    }
+
     data class Waiting(val id: String, val title: String, val artist: String, val why: Why)
 
     data class State(val waiting: List<Waiting> = emptyList(), val last: String? = null)
 
-    private class Item(val song: Song, val at: Long, val tries: Int = 0, val next: Long = 0L, val why: Why = Why.TURN)
+    private class Item(val song: Song, val at: Long, val tries: Int = 0, val next: Long = 0L, val why: Why = Why.TURN, /** Here because it was downloaded, not for a star. */ val down: Boolean = false)
 
     private sealed interface Outcome {
         data class There(val path: String) : Outcome
@@ -143,7 +160,7 @@ object StarredToLibrary {
         // BitChord Audio: what stopped a song may be fixed in a new version: it is looked at then, not
         // days later. Its tries stay counted, so nothing is said twice.
         if (p.getInt(VERSION, 0) != com.music.bitchord.BuildConfig.VERSION_CODE) {
-            items().filter { it.next > 0L }.forEach { keep(Item(it.song, it.at, it.tries, why = it.why)) }
+            items().filter { it.next > 0L }.forEach { keep(Item(it.song, it.at, it.tries, why = it.why, down = it.down)) }
             p.edit().putInt(VERSION, com.music.bitchord.BuildConfig.VERSION_CODE).apply()
         }
         count()
@@ -151,7 +168,7 @@ object StarredToLibrary {
             delay(45_000)
             // A download that lands, Wi-Fi, a new star: a few seconds later, all at once.
             combine(Downloads.saved, AppSettings.meteredConnection, CloudCopies.wifiOnly, nudge) { s, m, w, n -> listOf(s.size, m, w, n) }
-                .debounce(8_000).collect { launch { run() } }
+                .debounce(8_000).collect { launch { noticeDownloads(); run() } }
         }
         scope.launch {
             while (true) {
@@ -176,7 +193,7 @@ object StarredToLibrary {
     /** Every song waiting, looked at again now. */
     fun retry() {
         scope.launch {
-            items().forEach { keep(Item(it.song, it.at, why = it.why)) }
+            items().forEach { keep(Item(it.song, it.at, why = it.why, down = it.down)) }
             nudge.value++
         }
     }
@@ -196,6 +213,22 @@ object StarredToLibrary {
         }
     }
 
+    /** The downloads that wait for you, all in one notification. */
+    private fun tellDownloads(ctx: Context) {
+        val n = items().count { it.down && it.why.stuck }
+        if (n > 0) runCatching {
+            val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, ctx.getString(R.string.starred_library_waiting_title), NotificationManager.IMPORTANCE_LOW))
+            manager.notify(
+                CHANNEL, DOWNLOADS_ID,
+                NotificationCompat.Builder(ctx, CHANNEL).setSmallIcon(R.drawable.ic_notification_logo)
+                    .setContentTitle(ctx.resources.getQuantityString(R.plurals.starred_library_unclear, n, n))
+                    .setContentText(ctx.getString(R.string.starred_library_where))
+                    .setSilent(true).setAutoCancel(true).build(),
+            )
+        }
+    }
+
     // ── What waits ─────────────────────────────────────────────────────────
 
     /** A star given to [id]. YouTube's songs only: a file of yours is in the library, or has its YouTube song starred with it. */
@@ -209,20 +242,71 @@ object StarredToLibrary {
     /** The star taken away: a song still waiting isn't sent. What is in pCloud stays. */
     fun unstarred(id: String) {
         val p = prefs ?: return
-        if (!p.contains(WAITING + id)) return
+        if (!p.contains(WAITING + id) || id in Downloads.saved.value) return // Downloaded, it goes all the same.
         forget(id)
     }
 
+    /**
+     * Each download is looked at once: one that isn't in the library waits here as a starred song
+     * does. The first time, what the copy to "Music" sent already is left out: those files were gone
+     * through one by one with you, and some you chose not to keep.
+     */
+    @Synchronized
+    private fun noticeDownloads() {
+        val p = prefs ?: return
+        if (!_on.value) return
+        val saved = Downloads.saved.value
+        if (saved.isEmpty()) return
+        val before = p.getStringSet(SEEN, null)
+        val new = unseen(saved, before, sentToMusic()::contains).filterTo(LinkedHashSet(), LocalLikes::isYouTubeId)
+        if (before != null && new.isEmpty()) return
+        val songs = if (new.isEmpty()) emptyList() else Downloads.savedMetadataSongs().filter { it.videoId in new }
+        // One whose record isn't written yet is seen the next time.
+        val told = songs.mapTo(HashSet()) { it.videoId }
+        val now = System.currentTimeMillis()
+        songs.filter { !p.contains(WAITING + it.videoId) }
+            .forEach { p.edit().putString(WAITING + it.videoId, text(Item(it.copy(localUri = null), now, down = true))).apply() }
+        val seen = before.orEmpty() + if (before == null) saved.keys.filter { it !in new || it in told } else told
+        p.edit().putStringSet(SEEN, seen).apply()
+        if (songs.isNotEmpty()) count()
+        TrackLog.d(TAG, "downloads to pCloud: ${songs.size} new to look for in the library" + if (before == null) " (${saved.size - new.size} from before left as they are)" else "")
+    }
+
+    /** The phone's files the copy to "Music" had sent when it was taken out: it kept them noted here. */
+    private fun sentToMusic(): Set<String> =
+        app?.getSharedPreferences("bitchord_phone_backup", Context.MODE_PRIVATE)?.getStringSet("sent", null).orEmpty()
+
+    /** The downloads not looked at yet; the first time ([seen] null), those not [sent] to "Music" either. */
+    internal fun unseen(saved: Map<String, String>, seen: Set<String>?, sent: (String) -> Boolean): Set<String> =
+        if (seen == null) saved.filterValues { !sent(it) }.keys else saved.keys - seen
+
+    /** You said what [id] is: looked at again now with that. */
+    fun decide(id: String, say: Say) {
+        prefs?.edit()?.putString(SAY + id, say.name)?.apply()
+        scope.launch {
+            items().firstOrNull { it.song.videoId == id }?.let { keep(Item(it.song, it.at, why = Why.TURN, down = it.down)) }
+            nudge.value++
+        }
+    }
+
+    /** [id] isn't to be kept in pCloud: off the list, and not looked at again. */
+    fun dismiss(id: String) {
+        TrackLog.d(TAG, "downloads to pCloud: $id is not to be kept, you said")
+        forget(id)
+    }
+
+    private fun said(id: String): Say? = prefs?.getString(SAY + id, null)?.let { n -> Say.entries.firstOrNull { it.name == n } }
+
     private fun keep(i: Item) {
-        prefs?.edit()?.putString(
-            WAITING + i.song.videoId,
-            JSONObject().put("at", i.at).put("tries", i.tries).put("next", i.next).put("why", i.why.name).put("song", SongListStore.json(i.song)).toString(),
-        )?.apply()
+        prefs?.edit()?.putString(WAITING + i.song.videoId, text(i))?.apply()
         count()
     }
 
+    private fun text(i: Item): String =
+        JSONObject().put("at", i.at).put("tries", i.tries).put("next", i.next).put("why", i.why.name).put("down", i.down).put("song", SongListStore.json(i.song)).toString()
+
     private fun forget(id: String) {
-        prefs?.edit()?.remove(WAITING + id)?.apply()
+        prefs?.edit()?.remove(WAITING + id)?.remove(SAY + id)?.apply()
         runCatching { app?.getSystemService(NotificationManager::class.java)?.cancel(CHANNEL, id.hashCode()) }
         count()
     }
@@ -230,7 +314,7 @@ object StarredToLibrary {
     private fun items(): List<Item> = prefs?.all.orEmpty().filterKeys { it.startsWith(WAITING) }.values.mapNotNull { v ->
         runCatching {
             val o = JSONObject(v as String)
-            Item(SongListStore.songFrom(o.getJSONObject("song")), o.getLong("at"), o.optInt("tries"), o.optLong("next"), Why.entries.firstOrNull { it.name == o.optString("why") } ?: Why.TURN)
+            Item(SongListStore.songFrom(o.getJSONObject("song")), o.getLong("at"), o.optInt("tries"), o.optLong("next"), Why.entries.firstOrNull { it.name == o.optString("why") } ?: Why.TURN, o.optBoolean("down"))
         }.getOrNull()
     }.sortedBy { it.at }
 
@@ -247,12 +331,21 @@ object StarredToLibrary {
         try {
             runCatching { LibraryAdds.send() }.onFailure { if (it is CancellationException) throw it; TrackLog.w(TAG, "library adds: not sent yet: ${it.message}") }
             var added = false
+            var unclear = 0
             for (i in items()) {
                 val now = System.currentTimeMillis()
                 if (i.next > now) continue
                 if (!_on.value || !CloudCopies.allowedNow() || MemoryWatch.usedMb() > MEMORY_MB) break
                 val id = i.song.videoId
-                if (LikeLookup.status(id) == LikeStatus.INDIFFERENT) { forget(id); continue }
+                // Neither starred nor downloaded any more: nothing to keep.
+                if (id !in Downloads.saved.value) {
+                    val status = LikeLookup.status(id)
+                    if (status == LikeStatus.INDIFFERENT || (i.down && status != LikeStatus.LIKE)) {
+                        forget(id)
+                        prefs?.let { p -> p.edit().putStringSet(SEEN, p.getStringSet(SEEN, emptySet()).orEmpty() - id).apply() }
+                        continue
+                    }
+                }
                 val out = try {
                     file(ctx, i.song)
                 } catch (e: CancellationException) {
@@ -277,12 +370,16 @@ object StarredToLibrary {
                     is Outcome.Later -> if (left) {
                         val tries = if (out.counts) i.tries + 1 else i.tries
                         if (out.counts) TrackLog.d(TAG, "starred to pCloud: '${i.song.title}' · ${i.song.artist} waits (try $tries): ${out.detail}")
-                        keep(Item(i.song, i.at, tries, if (out.counts) now + pause(tries) else 0L, out.why))
+                        keep(Item(i.song, i.at, tries, if (out.counts) now + pause(tries) else 0L, out.why, i.down))
                         // Said once: the first time it is stuck, or when it has failed for hours.
-                        if (out.counts && (if (out.why.stuck) i.why != out.why else tries == 3)) tell(ctx, i.song, out.why)
+                        if (out.counts && (if (out.why.stuck) i.why != out.why else tries == 3)) {
+                            if (i.down) unclear++ else tell(ctx, i.song, out.why)
+                        }
                     }
                 }
+                if (out is Outcome.Added || (out is Outcome.Later && out.counts)) delay(PAUSE_MS)
             }
+            if (unclear > 0) tellDownloads(ctx)
             if (added) runCatching { LibraryAdds.send() }.onFailure { if (it is CancellationException) throw it; TrackLog.w(TAG, "library adds: not sent yet: ${it.message}") }
         } finally {
             running.unlock()
@@ -343,7 +440,8 @@ object StarredToLibrary {
         if (UploadCredits.isNobody(song.artist)) return Outcome.Later(Why.FAILED, "only the channel that put it up is known, not who sings it")
         if (song != starred) inLibrary(song)?.let { return Outcome.There(it) }
         // A file taken back by its name may have another song in it: only once it has been heard.
-        val local = LibraryQuality.heard(ctx, saved) ?: return if (LibraryQuality.unsure(Downloads.localCopyOf(starred.videoId) ?: saved)) {
+        val say = said(starred.videoId)
+        val local = LibraryQuality.heard(ctx, saved) ?: saved.takeIf { say == Say.SURE && LibraryQuality.unsure(it) } ?: return if (LibraryQuality.unsure(Downloads.localCopyOf(starred.videoId) ?: saved)) {
             Outcome.Later(Why.UNSURE, "its download may be another version of the song")
         } else {
             Outcome.Later(Why.HEAR, "its download was taken back by its name and isn't known to be the song yet")
@@ -359,7 +457,7 @@ object StarredToLibrary {
                 return Outcome.There(p)
             }
         }
-        val release = releaseOf(song)
+        val release = releaseOf(song) ?: LibraryFiling.Release(DownloadLayout.display(song.title), null, single = true).takeIf { say == Say.SINGLE }
         val drive = Drive(base, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
         val folders = folders(drive)
         if (folders.isEmpty()) return Outcome.Later(Why.FAILED, "the library couldn't be listed")
@@ -410,7 +508,7 @@ object StarredToLibrary {
             } else { on = release!!; target = LibraryFiling.newReleaseFolder(root, dirs.keys, on.copy(title = DownloadLayout.display(on.title))) }
             is Found.Several, null -> {
                 val offered = (f as? Found.Several)?.paths ?: releases
-                val said = if (offered.isEmpty()) null else FilingAssistant.releaseFolder(song, credits, release, offered)
+                val said = if (say == Say.SINGLE) FilingAssistant.Answer(null) else if (offered.isEmpty()) null else FilingAssistant.releaseFolder(song, credits, release, offered)
                 val path = said?.path
                 // Nothing to compare its name with: what is in it has to agree too.
                 if (path != null && release == null &&
@@ -434,6 +532,13 @@ object StarredToLibrary {
         (LibraryFiling.sameSong(song.title, here) ?: LibraryFiling.sameSong(title, here))?.let { p ->
             if (!p.endsWith(".alias", ignoreCase = true)) LibraryAdds.add(song.videoId, p, title, song.artist, on, seconds(song), aliases)
             return Outcome.There(p)
+        }
+        // Or in another of theirs, under a name written in another way: as long as this one, and the same sound.
+        LibraryQuality.sameSound(ctx, song.videoId, seconds(song), local, LibraryIndex.under(LibraryRoot.name + "/" + root).values.toList())?.let { f ->
+            LibraryNames.pathOf(f.videoId)?.let { p ->
+                LibraryAdds.add(song.videoId, p, title, song.artist, namedBy(p.substringBeforeLast('/')), seconds(song), emptyList())
+                return Outcome.There(p)
+            }
         }
         val ready = prepare(ctx, song, local, title, credits.first(), on) ?: return Outcome.Later(Why.FAILED, "its file couldn't be made ready")
         try {
@@ -512,7 +617,7 @@ object StarredToLibrary {
 
     // ── The library's folders ──────────────────────────────────────────────
 
-    private class Drive(base: String, val user: String, val pass: String) {
+    internal class Drive(base: String, val user: String, val pass: String) {
         val base = base.trimEnd('/') + "/"
 
         /** The path in the library of an address pCloud gave. */

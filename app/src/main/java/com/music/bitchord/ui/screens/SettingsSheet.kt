@@ -784,9 +784,9 @@ fun SettingsScreen(
                     onCheckedChange = com.music.bitchord.data.webdav.CloudCopies::setWifiOnly,
                 )
             }
-            // BitChord Audio: a starred song into the library in pCloud, where it belongs.
+            // BitChord Audio: a download or a starred song into the library in pCloud, where it belongs.
             val starredTitle = stringResource(R.string.starred_library_title)
-            row(starredTitle, "pcloud", "biblioteca", "star", "estrella", "likes", "me gusta") {
+            row(starredTitle, "pcloud", "biblioteca", "star", "estrella", "likes", "me gusta", "downloads", "descargas", "backup", "copia") {
                 val starredOn by com.music.bitchord.data.library.StarredToLibrary.on.collectAsStateWithLifecycle()
                 val s by com.music.bitchord.data.library.StarredToLibrary.state.collectAsStateWithLifecycle()
                 SettingsSubRow(
@@ -816,8 +816,16 @@ fun SettingsScreen(
                     text = {
                         Column(Modifier.heightIn(max = 420.dp).verticalScroll(androidx.compose.foundation.rememberScrollState())) {
                             s.waiting.forEach { w ->
+                                val toLibrary = com.music.bitchord.data.library.StarredToLibrary
                                 Text(listOf(w.title, w.artist).filter { it.isNotBlank() }.joinToString(" · "))
-                                Text(stringResource(w.why.text), style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(bottom = 12.dp))
+                                Text(stringResource(w.why.text), style = MaterialTheme.typography.bodySmall)
+                                // What only you know: that it is the song, that it goes with the singles, or that you don't want it there.
+                                Row(Modifier.padding(bottom = 8.dp)) {
+                                    com.music.bitchord.data.library.StarredToLibrary.Say.entries.firstOrNull { it.of == w.why }?.let { say ->
+                                        TextButton(onClick = { toLibrary.decide(w.id, say) }) { Text(stringResource(say.text)) }
+                                    }
+                                    TextButton(onClick = { toLibrary.dismiss(w.id) }) { Text(stringResource(R.string.starred_library_dismiss)) }
+                                }
                             }
                         }
                     },
@@ -838,32 +846,6 @@ fun SettingsScreen(
                     subtitle = stringResource(R.string.starred_library_new_artists_subtitle),
                     checked = newArtists,
                     onCheckedChange = com.music.bitchord.data.library.StarredToLibrary::setNewArtists,
-                )
-            }
-            // BitChord Audio: everything on the phone backed up to pCloud's Music folder, on Wi-Fi.
-            val backupTitle = stringResource(R.string.phone_backup_title)
-            row(backupTitle, "pcloud", "backup", "copia", "wi-fi", "downloads") {
-                val backupOn by com.music.bitchord.data.webdav.PhoneBackup.on.collectAsStateWithLifecycle()
-                val b by com.music.bitchord.data.webdav.PhoneBackup.state.collectAsStateWithLifecycle()
-                SettingsSubRow(
-                    title = backupTitle,
-                    subtitle = when {
-                        b.running && b.current != null -> stringResource(R.string.phone_backup_running, b.current!!, b.waiting)
-                        b.waiting > 0 -> stringResource(R.string.phone_backup_waiting, b.sent, b.waiting)
-                        else -> stringResource(R.string.phone_backup_idle, b.sent)
-                    },
-                    checked = backupOn,
-                    onCheckedChange = com.music.bitchord.data.webdav.PhoneBackup::setOn,
-                )
-            }
-            val missingTitle = stringResource(R.string.phone_backup_missing)
-            row(missingTitle, "pcloud", "backup", "upload", "subir", "missing", "falta") {
-                val b by com.music.bitchord.data.webdav.PhoneBackup.state.collectAsStateWithLifecycle()
-                SettingsRow(
-                    icon = androidx.compose.material.icons.Icons.Rounded.FileUpload,
-                    title = missingTitle,
-                    subtitle = stringResource(R.string.phone_backup_missing_subtitle),
-                    onClick = { if (!b.running) com.music.bitchord.data.webdav.PhoneBackup.uploadMissing() },
                 )
             }
             // BitChord Audio: the AI services' keys, for "Clean with the assistant" on a song.

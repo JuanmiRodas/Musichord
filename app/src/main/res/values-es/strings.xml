@@ -1903,8 +1903,8 @@
     <string name="video_pcloud_browse_tab">Explorar</string>
     <string name="video_pcloud_is_video_folder">Carpeta de vídeos</string>
     <string name="video_pcloud_empty_folder">No hay carpetas ni vídeos aquí</string>
-    <string name="starred_library_title">Guardar las canciones con estrella en la Biblioteca de pCloud</string>
-    <string name="starred_library_subtitle">Cada una va a la carpeta de su artista y su álbum en cuanto se descarga</string>
+    <string name="starred_library_title">Guardar las descargas y las canciones con estrella en la Biblioteca de pCloud</string>
+    <string name="starred_library_subtitle">Lo que no está en pCloud va a la carpeta de su artista o su serie. Lo que ya está solo se vincula</string>
     <plurals name="starred_library_waiting">
         <item quantity="one">%1$d canción en espera</item>
         <item quantity="many">%1$d canciones en espera</item>
@@ -1913,11 +1913,19 @@
     <string name="starred_library_last">Última: %1$s</string>
     <string name="starred_library_new_artists">Crear carpetas para artistas nuevos</string>
     <string name="starred_library_new_artists_subtitle">Las canciones cuyo artista principal no tiene carpeta van a Otros artistas. Si está desactivado, se quedan en espera</string>
-    <string name="starred_library_waiting_title">Canciones con estrella que aún no están en pCloud</string>
+    <string name="starred_library_waiting_title">Canciones que aún no están en la Biblioteca de pCloud</string>
     <string name="starred_library_none_waiting">Ninguna en espera</string>
+    <string name="starred_library_dismiss">No guardar</string>
+    <string name="starred_library_say_single">Guardar como single</string>
+    <string name="starred_library_say_sure">Es la canción, guardar</string>
+    <plurals name="starred_library_unclear">
+        <item quantity="one">%d descarga espera tu decisión</item>
+        <item quantity="many">%d descargas esperan tu decisión</item>
+        <item quantity="other">%d descargas esperan tu decisión</item>
+    </plurals>
     <string name="starred_library_retry">Reintentar ahora</string>
     <string name="starred_library_not_saved">%1$s aún no está en la Biblioteca de pCloud</string>
-    <string name="starred_library_where">Puedes verlo en Ajustes, Canciones con estrella que aún no están en pCloud</string>
+    <string name="starred_library_where">Puedes verlo en Ajustes, Canciones que aún no están en la Biblioteca de pCloud</string>
     <string name="starred_library_why_turn">Espera su turno o una conexión Wi-Fi</string>
     <string name="starred_library_why_download">Espera a que termine su descarga</string>
     <string name="starred_library_why_no_folder">Su artista principal no tiene carpeta en la Biblioteca</string>
@@ -1926,10 +1934,6 @@
     <string name="starred_library_why_hear">Espera a comprobar que su descarga es la canción</string>
     <string name="starred_library_why_unsure">Su descarga podría ser otra versión de la canción, como un karaoke. No se sube</string>
     <string name="starred_library_why_failed">No se ha podido subir. La app lo intentará de nuevo</string>
-    <string name="phone_backup_title">Copia espejo de la música del móvil en pCloud (carpeta Music, con WiFi)</string>
-    <string name="phone_backup_running">Subiendo %1$s, faltan %2$d</string>
-    <string name="phone_backup_waiting">%1$d en pCloud, %2$d esperando WiFi</string>
-    <string name="phone_backup_idle">Todo sincronizado: %1$d canciones en pCloud</string>
     <!-- BitChord Audio: the song DNA page -->
     <string name="song_dna_title">ADN de la canción</string>
     <string name="song_dna_about">Sobre la canción</string>
@@ -2095,8 +2099,6 @@
     <string name="drive_over_cellular_subtitle">Si está desactivado, las sincronizaciones automáticas esperan al Wi-Fi</string>
     <string name="lastwave_player">Estilo del reproductor: LastWave</string>
     <string name="lastwave_player_subtitle">Ondas que se mueven con graves, medios y agudos, botones de cristal líquido y colores en movimiento abajo. Desactivado: el reproductor clásico</string>
-    <string name="phone_backup_missing">Subir lo que falta</string>
-    <string name="phone_backup_missing_subtitle">Comprueba ahora cada archivo del móvil en pCloud (con Wi-Fi) y sube solo lo que aún no está</string>
     <string name="delete_phone_copy">Borrar el archivo del móvil</string>
     <string name="delete_phone_copy_done">Borrado del móvil</string>
     <string name="delete_phone_copy_failed">No se pudo borrar el archivo</string>
