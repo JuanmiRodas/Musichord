@@ -419,6 +419,14 @@ object ListeningStats {
     private fun bucketsOf(month: YearMonth): List<StoredBucket> =
         listOfNotNull(read(month.toString())) + PeerListening.buckets(month.toString())
 
+    /** BitChord Audio: every day a song was played from [month] on, here and on your other devices. */
+    suspend fun eachDay(month: YearMonth, block: (id: String, day: LocalDate, plays: Int) -> Unit) = withContext(Dispatchers.IO) {
+        flushAndAwait()
+        for (m in allMonths()) if (m >= month) for (bucket in bucketsOf(m)) for (t in bucket.tracks) for ((day, stats) in t.days) {
+            if (stats.plays > 0) runCatching { LocalDate.parse(day) }.getOrNull()?.let { block(t.id, it, stats.plays) }
+        }
+    }
+
     /** Every month with a file, oldest first. */
     fun months(): List<YearMonth> {
         if (!ready) return emptyList()

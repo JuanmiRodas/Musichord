@@ -1836,6 +1836,15 @@
     <string name="video_pcloud_browse_tab">Browse</string>
     <string name="video_pcloud_is_video_folder">Video folder</string>
     <string name="video_pcloud_empty_folder">No folders or videos here</string>
+    <string name="replaced_files_title">Replaced songs</string>
+    <string name="replaced_files_subtitle">The old file is kept for 6 months, or until the new one has played 5 times</string>
+    <string name="replaced_files_reading">Reading the list from pCloud…</string>
+    <string name="replaced_files_none">No old files are being kept</string>
+    <string name="replaced_files_about">Replaced on %1$s. Kept until %2$s. New one played %3$d of %4$d times</string>
+    <string name="replaced_files_restore">Put back</string>
+    <string name="replaced_files_restoring">Putting it back…</string>
+    <string name="replaced_files_back">%1$s is back in the library</string>
+    <string name="replaced_files_failed">%1$s could not be put back. Nothing was lost</string>
     <string name="starred_library_title">Save downloads and starred songs to the pCloud library</string>
     <string name="starred_library_subtitle">What pCloud does not have goes to its artist or series folder. What it has is only linked</string>
     <plurals name="starred_library_waiting">

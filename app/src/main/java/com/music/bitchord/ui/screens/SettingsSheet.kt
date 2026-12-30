@@ -848,6 +848,51 @@ fun SettingsScreen(
                     onCheckedChange = com.music.bitchord.data.library.StarredToLibrary::setNewArtists,
                 )
             }
+            // BitChord Audio: the library's files a better one replaced, and the way back.
+            val replacedTitle = stringResource(R.string.replaced_files_title)
+            row(replacedTitle, "pcloud", "biblioteca", "replaced", "sustituidas", "recuperar", "restore") {
+                val replaced = com.music.bitchord.data.library.ReplacedFiles
+                val kept by replaced.kept.collectAsStateWithLifecycle()
+                val busy by replaced.busy.collectAsStateWithLifecycle()
+                var showReplaced by remember { mutableStateOf(false) }
+                SettingsRow(
+                    title = replacedTitle,
+                    subtitle = stringResource(R.string.replaced_files_subtitle),
+                    onClick = { replaced.refresh(); showReplaced = true },
+                )
+                if (showReplaced) AlertDialog(
+                    onDismissRequest = { showReplaced = false },
+                    title = { Text(replacedTitle) },
+                    text = {
+                        val list = kept
+                        if (list.isNullOrEmpty()) Text(stringResource(if (list == null) R.string.replaced_files_reading else R.string.replaced_files_none))
+                        else androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                            items(list.size, key = { list[it].id }) { i ->
+                                val k = list[i]
+                                val day = java.time.format.DateTimeFormatter.ofLocalizedDate(java.time.format.FormatStyle.MEDIUM)
+                                Text(listOf(k.title, k.artist).filter { it.isNotBlank() }.joinToString(" · "))
+                                Text(
+                                    stringResource(R.string.replaced_files_about, k.since.format(day), k.until.format(day), k.plays, com.music.bitchord.data.library.ReplacedLog.PLAYS),
+                                    style = MaterialTheme.typography.bodySmall,
+                                )
+                                TextButton(
+                                    enabled = busy == null,
+                                    onClick = {
+                                        replaced.restore(k.id) { ok ->
+                                            android.widget.Toast.makeText(
+                                                context.applicationContext,
+                                                context.getString(if (ok) R.string.replaced_files_back else R.string.replaced_files_failed, k.title),
+                                                android.widget.Toast.LENGTH_LONG,
+                                            ).show()
+                                        }
+                                    },
+                                ) { Text(stringResource(if (busy == k.id) R.string.replaced_files_restoring else R.string.replaced_files_restore)) }
+                            }
+                        }
+                    },
+                    confirmButton = { TextButton(onClick = { showReplaced = false }) { Text(stringResource(R.string.done)) } },
+                )
+            }
             // BitChord Audio: the AI services' keys, for "Clean with the assistant" on a song.
             val cleanupTitle = stringResource(R.string.ai_keys_title)
             row(cleanupTitle, "metadata", "tags", "gemini", "mistral", "ia") {

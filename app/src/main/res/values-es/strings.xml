@@ -1903,6 +1903,15 @@
     <string name="video_pcloud_browse_tab">Explorar</string>
     <string name="video_pcloud_is_video_folder">Carpeta de vídeos</string>
     <string name="video_pcloud_empty_folder">No hay carpetas ni vídeos aquí</string>
+    <string name="replaced_files_title">Canciones sustituidas</string>
+    <string name="replaced_files_subtitle">La antigua se guarda 6 meses, o hasta que la nueva suene 5 veces</string>
+    <string name="replaced_files_reading">Leyendo la lista de pCloud…</string>
+    <string name="replaced_files_none">No hay ninguna canción antigua guardada</string>
+    <string name="replaced_files_about">Sustituida el %1$s. Se guarda hasta el %2$s. La nueva ha sonado %3$d de %4$d veces</string>
+    <string name="replaced_files_restore">Recuperar</string>
+    <string name="replaced_files_restoring">Recuperando…</string>
+    <string name="replaced_files_back">%1$s vuelve a estar en la Biblioteca</string>
+    <string name="replaced_files_failed">No se ha podido recuperar %1$s. No se ha perdido nada</string>
     <string name="starred_library_title">Guardar las descargas y las canciones con estrella en la Biblioteca de pCloud</string>
     <string name="starred_library_subtitle">Lo que no está en pCloud va a la carpeta de su artista o su serie. Lo que ya está solo se vincula</string>
     <plurals name="starred_library_waiting">

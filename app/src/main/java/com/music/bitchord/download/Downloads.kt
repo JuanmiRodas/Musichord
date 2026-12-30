@@ -1139,6 +1139,9 @@ object Downloads {
     /** BitChord Audio: how many [savedMetadataSongs] there are. */
     fun savedCount(): Int = _savedMetadata.value.size
 
+    /** BitChord Audio: when the download of [videoId] was made (ms), when it is known. */
+    fun savedAt(videoId: String): Long? = _savedMetadata.value[videoId]?.dateAddedSeconds?.let { it * 1000 }
+
     fun savedMetadataSongs(): List<Song> = _savedMetadata.value.values.map { m ->
         Song(
             videoId = m.videoId,
