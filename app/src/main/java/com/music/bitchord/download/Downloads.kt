@@ -451,7 +451,12 @@ object Downloads {
     fun localCopyOf(videoId: String): String? {
         verifiedSavedUri(videoId)?.let { return it }
         val saved = _saved.value
-        if (saved.isEmpty()) return null
+        return copiesOf(videoId, saved).firstOrNull()?.let(::verifiedSavedUri)
+    }
+
+    /** The downloads among [saved], under other ids, that play for the song [videoId] is. */
+    private fun copiesOf(videoId: String, saved: Map<String, String>): List<String> {
+        if (saved.isEmpty()) return emptyList()
         val ids = LinkedHashSet<String>()
         runCatching { ids += com.music.bitchord.data.LocalLikes.sameAs(videoId) }
         // BitChord Audio: every id song-links.json gives the recording (another YouTube release
@@ -466,7 +471,7 @@ object Downloads {
         // (3:50, downloaded under its YouTube id) to nobodyknows+'s original in Biblioteca (4:12),
         // and the phone played the one for the other. Unknown lengths change nothing.
         val expected = expectedSeconds(videoId)
-        return ids.firstOrNull { it in saved && sameLength(videoId, it, expected) }?.let(::verifiedSavedUri)
+        return ids.filter { it in saved && sameLength(videoId, it, expected) }
     }
 
     /** BitChord Audio: how long the song [videoId] is, from the song links (Biblioteca's file) or Liked Music. */
@@ -626,9 +631,11 @@ object Downloads {
     /**
      * BitChord Audio: the same recording downloaded more than once under different ids
      * («Plastic Love» three times: one YouTube release after another, each liked in turn) —
-     * only the best copy is kept (lossless first, then the higher bitrate, then the bigger
-     * file); the others are deleted. Only copies song-links.json says are the same recording
-     * (its BITCHORD_ID), never ones that merely share a title.
+     * only the best copy is kept (the one made from your file in Biblioteca, then the higher
+     * bitrate as its file says, then the bigger file; see [RepeatedDownloads]); the others are
+     * deleted. Only copies song-links.json says are the same recording (its BITCHORD_ID), never
+     * ones that merely share a title, and only where a kept one plays for the deleted id too
+     * ([copiesOf]): any other was missed at the next look at the list, and downloaded again.
      * @return how many files were deleted.
      */
     suspend fun deleteRepeatedRecordings(context: Context): Int = withContext(Dispatchers.IO) {
@@ -642,27 +649,33 @@ object Downloads {
             if (runCatching { links.membersOf(id) }.getOrDefault(emptySet()).isEmpty()) continue
             groups.getOrPut(ref) { ArrayList() } += id
         }
-        fun quality(id: String): Long {
-            val badge = meta[id]?.downloadFormat.orEmpty()
-            // BitChord Audio: a FLAC is never the copy kept (Biblioteca and the phone keep none);
-            // among the rest, the higher bitrate, then the bigger file.
-            val flac = badge.contains("FLAC", true) || android.net.Uri.decode(saved[id].orEmpty()).endsWith(".flac", true)
-            val kbps = KBPS_BADGE.find(badge)?.groupValues?.get(1)?.toLongOrNull() ?: 0L
-            val size = saved[id]?.toUri()?.takeIf { it.scheme == "file" }?.path?.let(::File)?.length() ?: 0L
-            return (if (flac) 0L else 1L shl 50) + (kbps shl 32) + size.coerceAtMost(0xFFFFFFFFL)
-        }
         val extra = LinkedHashSet<String>()
         for ((ref, ids) in groups) {
             if (ids.size < 2) continue
-            val best = ids.maxByOrNull(::quality) ?: continue
-            val keptUri = saved[best]
-            for (id in ids) {
-                if (id == best) continue
-                if (com.music.bitchord.data.sources.NotSame.blocked(best, id)) continue
-                val uri = saved[id] ?: continue
-                if (uri == keptUri) continue
-                extra += id
-                Log.d(TAG, "repeated download of $ref: kept $best (${meta[best]?.downloadFormat ?: "?"}), deleting $id (${meta[id]?.downloadFormat ?: "?"}) '${meta[id]?.title}'")
+            // One without its quality on record (a copy of a library file) is no worse for it: asked of the file.
+            val badges = ids.associateWith { id ->
+                meta[id]?.downloadFormat?.takeIf { it.isNotBlank() }
+                    ?: saved[id]?.let { uri -> runCatching { badgeOf(context, uri.toUri()) }.getOrNull() }
+            }
+            val copies = ids.mapNotNull { id ->
+                val uri = saved[id] ?: return@mapNotNull null
+                RepeatedDownloads.Copy(
+                    id = id,
+                    uri = uri,
+                    fromLibrary = DownloadUpgrader.isFromLibrary(id),
+                    // A FLAC is never the copy kept: Biblioteca and the phone keep none.
+                    flac = badges[id].orEmpty().contains("FLAC", true) || Uri.decode(uri).endsWith(".flac", true),
+                    kbps = KBPS_BADGE.find(badges[id].orEmpty())?.groupValues?.get(1)?.toIntOrNull(),
+                    size = uri.toUri().takeIf { it.scheme == "file" }?.path?.let(::File)?.length() ?: 0L,
+                )
+            }
+            val deletable = RepeatedDownloads.toDelete(copies) { id, other ->
+                // Their own lengths too: a live and its studio song under one reference are two songs.
+                other in copiesOf(id, saved) && sameLength(id, other, meta[id]?.durationText?.let(::secondsOf))
+            }
+            for ((gone, kept) in deletable) {
+                extra += gone
+                Log.d(TAG, "repeated download of $ref: kept $kept (${badges[kept] ?: "?"}), deleting $gone (${badges[gone] ?: "?"}) '${meta[gone]?.title}'")
             }
         }
         val deleted = deleteAll(context, extra).size
@@ -1916,7 +1929,7 @@ object Downloads {
                 val savedUri = destination.commit()
                 pending = null
                 remember(song, track, savedUri, route.downloadFormat, artworkUri)
-                route.fromLibrary?.let { DownloadUpgrader.markFromLibrary(id, it) }
+                DownloadUpgrader.markFromLibrary(id, route.fromLibrary)
                 DownloadSession.done(id)
                 clear(id)
                 Log.d(TAG, "saved ${place.folder}/$name")
