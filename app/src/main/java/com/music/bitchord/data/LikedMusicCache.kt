@@ -35,6 +35,10 @@ object LikedMusicCache {
     @Volatile
     private var dir: File? = null
 
+    /** BitChord Audio: the account signed in, for a read before any list was opened. */
+    @Volatile
+    var activeProfile: () -> String? = { null }
+
     fun init(context: Context) {
         dir = File(context.filesDir, "liked_music_cache").apply { mkdirs() }
         placements = context.getSharedPreferences("bitchord_liked_placements", Context.MODE_PRIVATE)
@@ -118,7 +122,10 @@ object LikedMusicCache {
 
     /** All of it, a page at a time, while [goOn] (asked before each) says so. True when read to its end. */
     suspend fun walk(goOn: suspend () -> Boolean): Boolean {
-        val profile = lastProfile
+        // At night the app may not have been opened: its saved list is read first, or the likes
+        // YouTube takes and doesn't list would drop out of it and be put back on top.
+        val profile = lastProfile ?: activeProfile()
+        load(profile)
         val since = System.currentTimeMillis()
         val first = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull() ?: return false
         val seen = HashSet<String>()
@@ -132,9 +139,12 @@ object LikedMusicCache {
             page.songs.filterTo(all) { seen.add(it.videoId) }
             next = page.continuation
         }
+        saysTotal(first, all.size)
+        val twoIds = all.mapNotNull { s -> com.music.bitchord.data.innertube.RowIds.of(s.videoId).takeIf { it.isNotEmpty() }?.let { "${s.videoId} '${s.title}' ← ${it.joinToString("/")}" } }
+        if (twoIds.isNotEmpty()) TrackLog.d("BitChord", "liked music: ${twoIds.size} rows kept under another id than the one shown: " + twoIds.take(40).joinToString())
         val noted = LikeBook.youtubeListed(all, whole = true, since = since)
         val here = alive(all)
-        val kept = withHeld(here, _likedSongs.value)
+        val kept = withHeld(here, load(profile)?.songs.orEmpty())
         save(profile, kept)
         walkedWhole()
         TrackLog.d("BitChord", "liked music: whole list walked — ${kept.size} songs saved (${all.size - kept.size} un-liked here left out)")
@@ -142,6 +152,46 @@ object LikedMusicCache {
         onWalked?.invoke(here)
         return true
     }
+
+    /** How many songs YouTube says it has, beside how many it lists: whether that number can be gone by. */
+    private fun saysTotal(page: YtMusicRepository.SongPage, listed: Int?) {
+        TrackLog.d("BitChord", "liked music: YouTube says '${page.header?.stats.orEmpty()}'" + (listed?.let { "; its whole list has $it songs" } ?: "") + "; ${_likedSongs.value.size} in the saved one")
+    }
+
+    /** Told that likes made outside the app were found on opening it. */
+    @Volatile
+    var onNew: (() -> Unit)? = null
+
+    /**
+     * BitChord Audio: the likes made on YouTube Music since: its list from the newest one down to
+     * the first already saved — a page nearly always. False when it didn't answer.
+     */
+    suspend fun readNew(): Boolean {
+        val profile = lastProfile ?: activeProfile()
+        val saved = load(profile)?.songs?.takeIf { it.isNotEmpty() } ?: return false
+        val first = YtMusicRepository.browseSongs(YtMusicRepository.LIKED_MUSIC).getOrNull() ?: return false
+        saysTotal(first, null)
+        var fresh = first.songs.distinctBy { it.videoId }
+        var next = first.continuation
+        var pages = 1
+        var merged = merge(fresh, saved)
+        while (merged == null && next != null && pages < MOST_NEW_PAGES) {
+            kotlinx.coroutines.delay(3_000)
+            val page = YtMusicRepository.moreSongs(next).getOrNull() ?: return false
+            fresh = (fresh + page.songs).distinctBy { it.videoId }
+            next = page.continuation
+            pages++
+            merged = merge(fresh, saved)
+        }
+        val list = merged ?: return true // Too many at once: the whole read finds them.
+        val known = saved.mapTo(HashSet(saved.size * 2)) { it.videoId }
+        val new = alive(fresh).filter { it.videoId !in known }
+        save(profile, list)
+        TrackLog.d("BitChord", "liked music: newest read on opening the app — $pages page(s), ${new.size} new: " + new.take(10).joinToString { "'${it.title}'" })
+        if (new.isNotEmpty()) onNew?.invoke()
+        return true
+    }
+    private const val MOST_NEW_PAGES = 10
 
     // ── BitChord Audio: un-likes that stay un-liked ──────────────────────
     // An un-like is remembered (for [UNLIKE_DAYS]); a song un-liked is kept out of

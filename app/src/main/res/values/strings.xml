@@ -1250,6 +1250,14 @@
     <string name="liked_sync_notifications_subtitle">One notification with the songs downloaded and where each like came from</string>
     <string name="like_history_title">Like history</string>
     <string name="like_history_subtitle">Every like and un-like, and where it came from</string>
+    <string name="likes_pending_title">Pending on YouTube</string>
+    <plurals name="likes_pending_notice">
+        <item quantity="one">YouTube Music hasn\'t taken %1$d change to your likes</item>
+        <item quantity="other">YouTube Music hasn\'t taken %1$d changes to your likes</item>
+    </plurals>
+    <string name="likes_pending_like">like not taken</string>
+    <string name="likes_pending_unlike">still liked there</string>
+    <string name="likes_pending_retry">Try again</string>
     <string name="like_history_empty">Nothing yet.</string>
     <string name="like_history_liked">liked</string>
     <string name="like_history_unliked">un-liked</string>

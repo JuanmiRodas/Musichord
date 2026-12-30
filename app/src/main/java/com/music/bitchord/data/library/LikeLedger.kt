@@ -205,16 +205,20 @@ class LikeLedger(
 
     // ── YouTube Music ──────────────────────────────────────────────────────
 
-    /** What reading YouTube's list changed: [likes] and [unlikes] made there; [held] un-likes too many to believe. */
-    class Listed(val likes: List<Entry>, val unlikes: List<Entry>, val held: List<Entry>)
+    /**
+     * What reading YouTube's list changed: [likes] and [unlikes] made there; [held] un-likes too many
+     * to believe; [doubted]: gone from the list, still liked here until YouTube says so of each ([youtubeSays]).
+     */
+    class Listed(val likes: List<Entry>, val unlikes: List<Entry>, val held: List<Entry>, val doubted: List<Entry> = emptyList())
 
     /**
      * YouTube lists [songs], newest first; [whole]: that is all of its list, asked for at [since]
      * (a like made while it was being read isn't missing from it). When it is only its first page,
-     * [missing] are the songs that should be on it and aren't.
+     * [missing] are the songs that should be on it and aren't. [ask]: one gone from the list isn't
+     * taken as un-liked, it is only [Listed.doubted]: YouTube lists some likes under another id.
      */
     @Synchronized
-    fun youtubeListed(songs: List<Pair<String, Info>>, whole: Boolean, since: Long, by: String = "youtube", missing: Collection<String> = emptySet()): Listed {
+    fun youtubeListed(songs: List<Pair<String, Info>>, whole: Boolean, since: Long, by: String = "youtube", missing: Collection<String> = emptySet(), ask: Boolean = false): Listed {
         val likes = ArrayList<Entry>()
         val listed = songs.mapTo(HashSet(songs.size * 2)) { it.first }
         songs.forEachIndexed { place, (id, info) ->
@@ -244,7 +248,9 @@ class LikeLedger(
         }
         val gone = ArrayList<Entry>()
         val held = ArrayList<Entry>()
+        val doubted = ArrayList<Entry>()
         fun unliked(e: Entry) {
+            if (ask) { doubted += e; return }
             val now = e.copy(liked = false, on = emptySet(), seen = emptySet(), told = emptySet(), at = since, by = by, away = true)
             put(now)
             gone += now
@@ -261,7 +267,9 @@ class LikeLedger(
             else if (!seenIsListed) for (e in out) put(e.copy(seen = emptySet(), told = e.told + e.seen))
             else out.forEach(::unliked)
             if (held.isEmpty()) {
+                val asked = doubted.mapTo(HashSet()) { it.key }
                 for (e in entries.values.toList()) {
+                    if (e.key in asked) continue // As it was until YouTube answers.
                     val left = e.seen.filterTo(LinkedHashSet(), listed::contains)
                     if (left.size != e.seen.size) put(e.copy(seen = left))
                 }
@@ -271,7 +279,40 @@ class LikeLedger(
             }
         }
         write()
-        return Listed(likes, gone, held)
+        return Listed(likes, gone, held, doubted)
+    }
+
+    /**
+     * YouTube was asked about [e], [Listed.doubted] when its list was read at [since]: still [liked]
+     * there (it takes the like of it and doesn't list it), or not.
+     * @return the entry when it is un-liked by this; null when it stays, or something was done to it since.
+     */
+    @Synchronized
+    fun youtubeSays(e: Entry, liked: Boolean, since: Long, by: String = "youtube"): Entry? {
+        val now = entryOf(e.ids.first()) ?: return null
+        if (!now.liked || now.at != e.at) return null
+        put(
+            if (liked) now.copy(seen = emptySet(), told = now.told + now.seen)
+            else now.copy(liked = false, on = emptySet(), seen = emptySet(), told = emptySet(), at = since, by = by, away = true),
+        )
+        write()
+        return entryOf(e.ids.first()).takeIf { !liked }
+    }
+
+    /** [e], [Listed.doubted], was taken off YouTube by the app itself with another version: it is told of its like again. */
+    @Synchronized
+    fun lostThere(e: Entry) {
+        val now = entryOf(e.ids.first())?.takeIf { it.liked && it.at == e.at } ?: return
+        put(now.copy(seen = emptySet(), told = emptySet()))
+        write()
+    }
+
+    /** The like of [id], new in YouTube's list, is another version of one already here: not a new one. */
+    @Synchronized
+    fun listedAgain(id: String) {
+        val e = entryOf(id) ?: return
+        put(e.copy(by = AGAIN))
+        write()
     }
 
     /**
@@ -556,5 +597,6 @@ class LikeLedger(
         /** YouTube's list takes a while to show a change. */
         const val SETTLED_MS = 10 * 60_000L
         const val BEFORE = "before"
+        const val AGAIN = "again"
     }
 }

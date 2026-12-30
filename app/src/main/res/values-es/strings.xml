@@ -1000,6 +1000,15 @@
     <string name="liked_sync_notifications_subtitle">Un aviso con las canciones descargadas y de dónde viene cada Me gusta</string>
     <string name="like_history_title">Historial de Me gusta</string>
     <string name="like_history_subtitle">Cada Me gusta y cada Me gusta quitado, y de dónde vino</string>
+    <string name="likes_pending_title">Pendientes en YouTube</string>
+    <plurals name="likes_pending_notice">
+        <item quantity="one">YouTube Music no ha aceptado %1$d cambio en tus Me gusta</item>
+        <item quantity="many">YouTube Music no ha aceptado %1$d cambios en tus Me gusta</item>
+        <item quantity="other">YouTube Music no ha aceptado %1$d cambios en tus Me gusta</item>
+    </plurals>
+    <string name="likes_pending_like">Me gusta sin aceptar</string>
+    <string name="likes_pending_unlike">allí sigue con Me gusta</string>
+    <string name="likes_pending_retry">Reintentar</string>
     <string name="like_history_empty">Todavía no hay nada.</string>
     <string name="like_history_liked">Me gusta</string>
     <string name="like_history_unliked">quitado</string>

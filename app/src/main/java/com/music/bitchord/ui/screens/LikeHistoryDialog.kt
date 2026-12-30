@@ -19,6 +19,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.music.bitchord.R
+import com.music.bitchord.data.library.LikeBook
 import com.music.bitchord.data.library.LikeHistory
 import com.music.bitchord.download.PlaylistSync
 import java.text.DateFormat
@@ -68,6 +69,46 @@ internal fun LikeHistoryDialog(onDismiss: () -> Unit) {
             }
         },
         confirmButton = {
+            TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
+        },
+    )
+}
+
+/**
+ * BitChord Audio: «Pendientes en YouTube» — likes and un-likes YouTube Music didn't take after
+ * several attempts. Here they are as you left them; the button tries them all again.
+ */
+@Composable
+internal fun LikesPendingDialog(pending: List<LikeBook.Pending>, onDismiss: () -> Unit) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(stringResource(R.string.likes_pending_title)) },
+        text = {
+            LazyColumn(modifier = Modifier.fillMaxWidth().heightIn(max = 480.dp)) {
+                items(pending) { p ->
+                    Column(modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        Text(
+                            text = (if (p.like) "♥ " else "♡ ") + p.title.ifBlank { p.id },
+                            style = MaterialTheme.typography.bodyMedium,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Text(
+                            text = listOf(p.artist, stringResource(if (p.like) R.string.likes_pending_like else R.string.likes_pending_unlike))
+                                .filter { it.isNotBlank() }.joinToString(" · "),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = { LikeBook.tryPendingAgain(); onDismiss() }) { Text(stringResource(R.string.likes_pending_retry)) }
+        },
+        dismissButton = {
             TextButton(onClick = onDismiss) { Text(stringResource(R.string.close)) }
         },
     )

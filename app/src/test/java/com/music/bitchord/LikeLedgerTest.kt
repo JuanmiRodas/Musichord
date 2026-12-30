@@ -48,6 +48,33 @@ class LikeLedgerTest {
         assertTrue(many.unlikes.isEmpty()); assertTrue(l.isLiked("y1"))
     }
 
+    @Test fun `a song gone from the list stays liked until YouTube is asked`() {
+        val l = ledger()
+        val all = (1..30).map { "y$it" to Info("t$it") }
+        l.youtubeListed(all, whole = true, since = min)
+        val r = l.youtubeListed(all.drop(2), whole = true, since = 100 * min, ask = true)
+        assertTrue(r.unlikes.isEmpty()); assertEquals(listOf("y1", "y2"), r.doubted.map { it.key })
+        assertTrue(l.isLiked("y1")); assertTrue("not liked again there meanwhile", l.forYouTube(::yt).isEmpty())
+        assertEquals(null, l.youtubeSays(r.doubted[0], true, 100 * min))
+        assertEquals("y2", l.youtubeSays(r.doubted[1], false, 100 * min)!!.key)
+        assertTrue(l.isLiked("y1")); assertFalse(l.isLiked("y2")); assertTrue(l.forYouTube(::yt).isEmpty())
+        assertTrue("answered: not asked every night", l.youtubeListed(all.drop(2), whole = true, since = 200 * min, ask = true).doubted.isEmpty())
+        val x = l.youtubeListed(all.drop(2) - all[20], whole = true, since = 250 * min, ask = true).doubted.single()
+        l.lostThere(x); assertEquals(mapOf("y21" to true), l.forYouTube(::yt)); l.youtubeTold("y21", true)
+        // Something done to it while YouTube was asked wins.
+        val d = l.youtubeListed(all.drop(3), whole = true, since = 300 * min, ask = true).doubted.single()
+        l.change(true, 301 * min, "phone", listOf("y3"))
+        assertEquals(null, l.youtubeSays(d, false, 300 * min)); assertTrue(l.isLiked("y3"))
+    }
+
+    @Test fun `another version of a song liked already is not a new like`() {
+        val l = ledger()
+        l.youtubeListed(listOf("y1" to Info("a")), whole = false, since = 100 * min)
+        assertTrue(l.likedThere("y1", 0L, "youtube"))
+        l.listedAgain("y1")
+        assertFalse(l.likedThere("y1", 0L, "youtube")); assertTrue(l.isLiked("y1"))
+    }
+
     @Test fun `only a like given on YouTube is a new one from there`() {
         val l = ledger()
         l.change(true, 10 * min, "phone", listOf("f1"))

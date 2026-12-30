@@ -617,7 +617,7 @@ object InnertubeParser {
         val pageCredit = pageCredit(root)
         val songs = playlistScope?.let { playlist ->
             collectRenderers(playlist, "musicResponsiveListItemRenderer")
-                .mapNotNull { parseResponsiveListItem(it, pageCredit) }
+                .mapNotNull { row -> parseResponsiveListItem(row, pageCredit)?.also { RowIds.note(it.videoId, rowIds(row)) } }
                 .distinctBy { it.videoId }
         }.orEmpty()
         val knownSongs = songs.mapTo(HashSet()) { it.videoId }
@@ -1157,6 +1157,8 @@ object InnertubeParser {
         /** The line under it — "Album • Artist • 2024", or a playlist's blurb. */
         val subtitle: String,
         val thumbnailUrl: String?,
+        /** BitChord Audio: how many songs it says it has, and how long they last, as written there. */
+        val stats: String = "",
     )
 
     /**
@@ -1191,7 +1193,28 @@ object InnertubeParser {
             // there — so the first image under the header is the cover.
             thumbnailUrl = collectRenderers(header, "musicThumbnailRenderer").firstOrNull()
                 .o("thumbnail").a("thumbnails").best(),
+            stats = header.o("secondSubtitle").runs(),
         )
+    }
+
+    /**
+     * BitChord Audio: every id a playlist's row names its song by. YouTube shows one version of a
+     * song and may keep the row (and its like) under another: the menu's and the heart's are that one's.
+     */
+    internal fun rowIds(row: JsonElement): Set<String> {
+        val out = LinkedHashSet<String>()
+        fun walk(node: JsonElement) {
+            when (node) {
+                is JsonObject -> node.forEach { (name, value) ->
+                    if (value !is JsonPrimitive) walk(value)
+                    else if (name == "videoId" || name == "removedVideoId") value.contentOrNull?.takeIf { it.length == 11 }?.let(out::add)
+                }
+                is JsonArray -> node.forEach(::walk)
+                else -> Unit
+            }
+        }
+        walk(row)
+        return out
     }
 
     /**

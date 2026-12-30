@@ -300,6 +300,8 @@ fun SettingsScreen(
     val downloadLikedSongs by AppSettings.downloadLikedSongs.collectAsStateWithLifecycle()
     val likedSyncNotifications by AppSettings.likedSyncNotifications.collectAsStateWithLifecycle()
     var showLikeHistory by remember { mutableStateOf(false) }
+    val likesPending by com.music.bitchord.data.library.LikeBook.pending.collectAsStateWithLifecycle()
+    var showLikesPending by remember { mutableStateOf(false) }
     val stopOnTaskRemoved by AppSettings.stopOnTaskRemoved.collectAsStateWithLifecycle()
     val hideVolumeBar by AppSettings.hideVolumeBar.collectAsStateWithLifecycle()
     val hideStatusBarInPlayer by AppSettings.hideStatusBarInPlayer.collectAsStateWithLifecycle()
@@ -922,6 +924,15 @@ fun SettingsScreen(
                     title = likeHistoryTitle,
                     subtitle = stringResource(R.string.like_history_subtitle),
                     onClick = { showLikeHistory = true },
+                )
+            }
+            // BitChord Audio: the likes and un-likes YouTube Music doesn't take, while there are any.
+            val likesPendingTitle = stringResource(R.string.likes_pending_title)
+            if (likesPending.isNotEmpty()) row(likesPendingTitle, "liked", "youtube", "pending") {
+                SettingsRow(
+                    title = likesPendingTitle,
+                    subtitle = androidx.compose.ui.res.pluralStringResource(R.plurals.likes_pending_notice, likesPending.size, likesPending.size),
+                    onClick = { showLikesPending = true },
                 )
             }
         }
@@ -2661,6 +2672,7 @@ fun SettingsScreen(
     }
 
     if (showLikeHistory) LikeHistoryDialog(onDismiss = { showLikeHistory = false })
+    if (showLikesPending) LikesPendingDialog(likesPending, onDismiss = { showLikesPending = false })
 
     // Everything in the Cached songs folder goes with it, so say so first.
     if (confirmClearSongCache) {

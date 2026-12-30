@@ -169,9 +169,11 @@ object PlaylistSync {
             override fun onStart(owner: LifecycleOwner) {
                 if (!enabled || !catchUpDue(app)) return
                 if (AppSettings.syncDownloadedPlaylists.value) checkNow(app)
-                if (AppSettings.downloadLikedSongs.value) checkLikedSoon(app)
             }
         })
+        // BitChord Audio: opening the app reads the newest likes for the list of likes; here only what it found.
+        LikedMusicCache.onNew = { if (AppSettings.downloadLikedSongs.value) checkLikedSoon(app) }
+        LikeBook.onPending = { n -> post(app, PENDING_NOTICE, pendingNotification(app, n)) }
     }
 
     /**
@@ -588,6 +590,14 @@ object PlaylistSync {
             .setContentIntent(open)
             .build()
     }
+
+    /** BitChord Audio: likes YouTube Music doesn't take, once each time there is one more. */
+    private fun pendingNotification(context: Context, count: Int): Notification = builder(context)
+        .setContentTitle(context.getString(R.string.likes_pending_title))
+        .setContentText(context.resources.getQuantityString(R.plurals.likes_pending_notice, count, count))
+        .setContentIntent(context.packageManager.getLaunchIntentForPackage(context.packageName)?.let { PendingIntent.getActivity(context, 0, it, PendingIntent.FLAG_IMMUTABLE) })
+        .build()
+    private const val PENDING_NOTICE = 7_314_201
 
     /** BitChord Audio: the words for where a like came from. */
     fun originLabel(from: LikeHistory.From): Int = when (from) {
