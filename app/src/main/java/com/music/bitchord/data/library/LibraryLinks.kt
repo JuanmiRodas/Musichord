@@ -60,6 +60,10 @@ object LibraryLinks {
     private const val CACHE = "library_links.json"
     private const val WIFI_EVERY_MS = 30L * 60 * 1000
     private const val METERED_EVERY_MS = 6L * 60 * 60 * 1000
+    /** On mobile data the copy kept does for this long; then the file is fetched anyway. */
+    private const val WITHOUT_WIFI_MS = 3L * 24 * 60 * 60 * 1000
+    /** When the copy kept was last known to be pCloud's. */
+    private const val MATCHED = "matched_at"
     private const val DB = "song_links.db"
     private const val DB_VERSION = 1
     private const val PREFS = "bitchord_song_links"
@@ -186,25 +190,45 @@ object LibraryLinks {
         }
     }
 
-    /** Asks pCloud for the links again (at once when [force]; else every 30 min on Wi-Fi, 6 h on data). */
+    /**
+     * BitChord Audio: whether pCloud is asked now: every 30 min on Wi-Fi. On mobile data the file, some
+     * 10 MB each time the Mac changes it, waits for Wi-Fi: only with no copy here, or after three days
+     * without Wi-Fi ([matchedAt]), and then every 6 h until it is here.
+     */
+    internal fun asksNow(wifi: Boolean, now: Long, checkedAt: Long, matchedAt: Long, kept: Boolean): Boolean {
+        if (checkedAt != 0L && now - checkedAt < (if (wifi) WIFI_EVERY_MS else METERED_EVERY_MS)) return false
+        return wifi || !kept || now - matchedAt >= WITHOUT_WIFI_MS
+    }
+
+    private fun asksNow(): Boolean {
+        val now = System.currentTimeMillis()
+        val p = prefs
+        // Kept by a version that didn't note it: the three days count from here.
+        if (p != null && !p.contains(MATCHED)) p.edit().putLong(MATCHED, now).apply()
+        return asksNow(AppSettings.meteredConnection.value == false, now, checkedAt, p?.getLong(MATCHED, now) ?: now, count() > 0)
+    }
+
+    /** Asks pCloud for the links again (at once when [force]; else when [asksNow]). */
     suspend fun sync(force: Boolean = false) {
-        val every = if (AppSettings.meteredConnection.value == false) WIFI_EVERY_MS else METERED_EVERY_MS
-        if (!force && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return
+        if (!force && !asksNow()) return
         lock.withLock {
-            if (!force && checkedAt != 0L && System.currentTimeMillis() - checkedAt < every) return
+            if (!force && !asksNow()) return
             val url = SeriesCatalog.libraryUrl()?.let { it + SeriesCatalog.encodePath(PATH) } ?: return
             checkedAt = System.currentTimeMillis()
             // BitChord Audio: its folder listed first (a small request): the file is fetched
             // only when pCloud's size or date for it changed since the one written here.
             val stamp = WebDavClient.listFiles(url.substringBeforeLast('/') + "/", AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
                 .getOrNull()?.firstOrNull { it.displayName == PATH.substringAfterLast('/') }?.let { "${it.size}|${it.modified}" }
-            if (!force && stamp != null && stamp == prefs?.getString(STAMP, null) && count() > 0) return
+            if (!force && stamp != null && stamp == prefs?.getString(STAMP, null) && count() > 0) {
+                prefs?.edit()?.putLong(MATCHED, checkedAt)?.apply()
+                return
+            }
             val tmp = File(dir ?: return, "$CACHE.download")
             try {
                 WebDavClient.download(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, tmp)
                     .onFailure { TrackLog.w(TAG, "song links: reading $url failed: ${it.javaClass.simpleName} ${it.message}") }
                     .getOrNull()?.takeIf { it > 0 } ?: return
-                if (write(tmp, "pCloud")) prefs?.edit()?.putString(STAMP, stamp)?.apply()
+                if (write(tmp, "pCloud")) prefs?.edit()?.putString(STAMP, stamp)?.putLong(MATCHED, checkedAt)?.apply()
             } finally {
                 tmp.delete()
             }
