@@ -44,4 +44,33 @@ class PcloudChangesTest {
         assertNull(PcloudApiBridge.changes(client { """{"result":2000,"error":"Log in failed."}""" }, 10))
         assertNull(PcloudApiBridge.changes(client { "<html>" }, 10))
     }
+
+    private val tree = """{"result":0,"metadata":{"name":"Biblioteca","folderid":1,"contents":[
+        {"name":".bitchord-library","folderid":2,"contents":[{"name":"covers","folderid":3}]},
+        {"name":"Madonna","folderid":4,"contents":[{"name":"2005 - Confessions","folderid":5},{"name":"Live","folderid":6}]}]}}"""
+
+    private fun places(vararg e: String) = PcloudApiBridge.changes(client { url ->
+        if ("listfolder" in url) tree else """{"result":0,"diffid":20,"entries":[${e.joinToString()}]}"""
+    }, 10, "Biblioteca")
+
+    private fun file(kind: String, folder: Int, size: Int = 9) = """{"event":"$kind","metadata":{"name":"a.m4a","parentfolderid":$folder,"size":$size}}"""
+    private fun folder(kind: String, id: Int) = """{"event":"$kind","metadata":{"name":"X","parentfolderid":1,"folderid":$id}}"""
+
+    @Test fun `only the folders that changed are looked at`() {
+        assertEquals(setOf("Madonna/2005 - Confessions"), places(file("createfile", 5))?.places?.look)
+        assertEquals(setOf(9L), places(file("createfile", 5))?.places?.sizes)
+        // One inside another is listed with it.
+        assertEquals(setOf("Madonna"), places(file("deletefile", 4), folder("modifyfolder", 6))?.places?.look)
+    }
+
+    @Test fun `what happens outside the library or in its hidden folder isn't looked at`() {
+        val p = places(file("createfile", 77), file("createfile", 3), folder("deletefolder", 88))?.places
+        assertEquals(emptySet(), p?.look)
+        assertEquals(setOf("Madonna", "Madonna/2005 - Confessions", "Madonna/Live"), p?.all)
+    }
+
+    @Test fun `a reset or a file loose in the library can't be told where`() {
+        assertEquals(PcloudApiBridge.Changes(20, true), places("""{"event":"reset"}"""))
+        assertEquals(PcloudApiBridge.Changes(20, true), places(file("createfile", 1)))
+    }
 }

@@ -83,7 +83,8 @@ object DnaPeople {
         encode = { toJson(it) },
         decode = { fromJson(it) },
         slim = { },
-        freshUntil = { p -> p.fetchedAt + if (p.failed.isNotEmpty()) retryAfter(p.tries) else FRESH_MS },
+        // BitChord Audio: at night each person once; who didn't answer, three times more. Their page asks again when opened ([fresh]).
+        freshUntil = { p -> if (p.failed.isNotEmpty() && p.tries < 3) p.fetchedAt + retryAfter(p.tries) else Long.MAX_VALUE },
         keepMetaInMemory = false,
     )
     private val inFlight = ConcurrentHashMap<String, Deferred<Person>>()
@@ -247,7 +248,7 @@ object DnaPeople {
             }
         }
         val people = merged.entries
-            .filter { cache.freshUntil(it.key) <= System.currentTimeMillis() }
+            .filter { cache.due(it.key, System.currentTimeMillis()) }
             .map { it.value }.sortedByDescending { it.second }.map { it.first }
         var n = 0
         for (c in people.take(limit)) {

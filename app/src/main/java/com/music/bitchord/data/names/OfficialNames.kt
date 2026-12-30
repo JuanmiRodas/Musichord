@@ -33,8 +33,8 @@ import java.util.concurrent.ConcurrentHashMap
  *  - [Source.VGMDB] — the English or romaji names of anime/game releases (no longer
  *    asked: it refuses apps; what it once gave is kept);
  *  - [Source.WIKIDATA] — the English label of the artist;
- *  - [Source.AUTO] — a romanization of the original, shown marked "≈" until
- *    an official one turns up (it is looked for again after [RECHECK_MS]).
+ *  - [Source.AUTO] — a romanization of the original, shown marked "≈": no official one
+ *    was found. Each name is looked for once.
  *
  * Kept in the app's storage (`official_names.json`) and in the settings
  * snapshot that follows you through pCloud ([com.music.bitchord.data.sync.SettingsSync]).
@@ -50,7 +50,6 @@ object OfficialNames {
 
     const val FILE = "official_names.json"
     private const val TAG = "BitChord"
-    private const val RECHECK_MS = 30L * 24 * 3600 * 1000
 
     private val entries = ConcurrentHashMap<String, Entry>()
 
@@ -195,20 +194,21 @@ object OfficialNames {
         changed()
     }
 
-    private fun markChecked(kind: Kind, original: String, artist: String?) {
+    /** Nothing official found, unless someone didn't answer since [before]: then it is looked for another day. */
+    private fun markChecked(kind: Kind, original: String, artist: String?, before: Int) {
+        if (NameSources.unanswered != before) return
         val k = key(kind, original, artist)
         if (entries[k] == null) {
-            // Nothing official: the romanization is kept, so this isn't asked again for a month.
+            // Nothing official: the romanization is kept, so this isn't asked again.
             val auto = AutoLatin.of(original, artist)
             store(k, Entry(original, auto.orEmpty(), Source.AUTO, System.currentTimeMillis()))
             changed()
         }
     }
 
-    private fun due(kind: Kind, original: String, artist: String?): Boolean {
-        val e = entries[key(kind, original, artist)] ?: return true
-        return !e.source.official && System.currentTimeMillis() - e.checkedAt > RECHECK_MS
-    }
+    // BitChord Audio: once. Those with no official name were asked again after a month, and from then
+    // on every time the app started: the date they were asked was never moved on.
+    private fun due(kind: Kind, original: String, artist: String?): Boolean = !entries.containsKey(key(kind, original, artist))
 
     private fun changed() {
         _version.value++
@@ -274,24 +274,27 @@ object OfficialNames {
         // The artist.
         var artistLatin: String? = get(Kind.ARTIST, artist, null)?.takeIf { it.source.official }?.latin
         if (artist.isNotBlank() && DisplayNames.needsLatin(artist) && due(Kind.ARTIST, artist, null)) {
+            val before = NameSources.unanswered
             val found = NameSources.artist(artist)
             if (found != null) {
                 put(Kind.ARTIST, artist, null, found.first, found.second)
                 artistLatin = found.first
             } else {
-                markChecked(Kind.ARTIST, artist, null)
+                markChecked(Kind.ARTIST, artist, null, before)
             }
         }
         // The title.
         if (DisplayNames.needsLatin(song.title) && due(Kind.TITLE, song.title, artist)) {
+            val before = NameSources.unanswered
             val found = NameSources.title(song.title, artist, artistLatin)
-            if (found != null) put(Kind.TITLE, song.title, artist, found.first, found.second) else markChecked(Kind.TITLE, song.title, artist)
+            if (found != null) put(Kind.TITLE, song.title, artist, found.first, found.second) else markChecked(Kind.TITLE, song.title, artist, before)
         }
         // The album.
         val album = song.albumName?.takeIf { it.isNotBlank() }
         if (album != null && DisplayNames.needsLatin(album) && due(Kind.ALBUM, album, artist)) {
+            val before = NameSources.unanswered
             val found = NameSources.album(album, artist, artistLatin)
-            if (found != null) put(Kind.ALBUM, album, artist, found.first, found.second) else markChecked(Kind.ALBUM, album, artist)
+            if (found != null) put(Kind.ALBUM, album, artist, found.first, found.second) else markChecked(Kind.ALBUM, album, artist, before)
         }
     }
 }

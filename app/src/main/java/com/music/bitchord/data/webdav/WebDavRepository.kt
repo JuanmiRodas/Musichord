@@ -222,29 +222,92 @@ object WebDavRepository {
         LibraryFolders.folders.value.filter { it.enabled }.joinToString("|") { it.url + ":" + it.kind }
 
     /**
-     * BitChord Audio: the library walked (thousands of folders, one request each) only when
-     * pCloud says music, covers or lyrics changed since the last whole walk; once a week anyway.
+     * BitChord Audio: pCloud's history says what changed since the last time, and only the folders of
+     * the library where something did are listed again. Walking all of it (thousands of folders, one
+     * request each) is for the first time, or when pCloud can't say what changed: then once a week.
      */
     private suspend fun refreshAtNight() {
         val p = startPrefs ?: return
         val since = p.getLong("diff_id", 0L).takeIf { it > 0L && p.getString("diff_key", null) == listingKey() }
-        val changes = PcloudApiBridge.changes(com.music.bitchord.data.Http.client, since)
+        val changes = PcloudApiBridge.changes(com.music.bitchord.data.Http.client, since, LibraryRoot.name)
         val now = System.currentTimeMillis()
-        val rested = since != null && LibraryIndex.count() > 0 && !p.getBoolean("tags_pending", false) &&
-            now - p.getLong("walked_at", 0L) < WALK_ANYWAY_MS
-        if (rested && changes?.music == false) {
-            TrackLog.d(TAG, "library: nothing changed in pCloud since the last listing; not listed again")
-            p.edit().putLong("listed_at", now).putLong("diff_id", changes.diffId).apply()
-            com.music.bitchord.data.sources.SourceMap.fill()
+        val listed = since != null && LibraryIndex.count() > 0 && !p.getBoolean("tags_pending", false)
+        if (listed && changes == null && now - p.getLong("walked_at", 0L) < WALK_ANYWAY_MS) {
+            TrackLog.d(TAG, "library: pCloud didn't say what changed; asked again tomorrow")
+            p.edit().putLong("listed_at", now).apply()
             return
+        }
+        if (listed && changes != null) {
+            val again = p.getStringSet(LOOK_AGAIN, null).orEmpty().toSet()
+            val places = changes.places ?: if (changes.music) null else PcloudApiBridge.Places(emptySet(), emptySet(), emptySet())
+            if (places != null && takeChanges(places, again)) {
+                p.edit().putLong("listed_at", now).putLong("walked_at", now).putLong("diff_id", changes.diffId).apply()
+                com.music.bitchord.data.sources.SourceMap.fill()
+                return
+            }
         }
         lastComplete = false
         val before = p.getLong("listed_at", 0L)
         getSongs()
         // From where the history was before the walk: what changed during it is seen next time.
-        if (changes != null && lastComplete && p.getLong("listed_at", 0L) != before) {
-            p.edit().putLong("diff_id", changes.diffId).putString("diff_key", listingKey()).putLong("walked_at", now).apply()
+        if (lastComplete && p.getLong("listed_at", 0L) != before) {
+            p.edit().putLong("walked_at", now).remove(LOOK_AGAIN).apply {
+                if (changes != null) putLong("diff_id", changes.diffId).putString("diff_key", listingKey())
+            }.apply()
         }
+    }
+
+    /** The folders of [places] and [again] listed and taken in. False when the whole library has to be walked instead. */
+    private suspend fun takeChanges(places: PcloudApiBridge.Places, again: Set<String>): Boolean = withContext(Dispatchers.IO) {
+        val here = LibraryIndex.folders()
+        // Gone, unless that is so much that the answer can't be right.
+        val gone = if (places.all.isEmpty()) emptySet() else here.filterTo(HashSet()) { it.isNotEmpty() && it !in places.all }
+        if (gone.size > 50 && gone.size > here.size / 4) return@withContext false
+        // A file put somewhere may have come from another folder: the ones with a file of its size.
+        val from = HashSet<String>()
+        if (places.sizes.isNotEmpty()) LibraryIndex.forEachId { id ->
+            val url = WebDavConfig.fileUrlOf(id)
+            if (url != null && (RemoteTagStore.sizeOf(url) ?: sizeOf(url)) in places.sizes) {
+                LibraryRoot.relative(WebDavConfig.pathKey(id).replaceFirst("w:", "/"))?.substringBeforeLast('/', "")?.let { if (it.isNotEmpty()) from += it }
+            }
+        }
+        val look = (places.look + from + again).filterTo(HashSet()) { it !in gone && (places.all.isEmpty() || it in places.all) }
+        if (look.size > LOOK_AT_MOST) return@withContext false
+        if (look.isEmpty() && gone.isEmpty()) {
+            TrackLog.d(TAG, "library: nothing changed in it since the last look")
+            return@withContext true
+        }
+        // Read before what is gone goes: the likes of a moved file go to where it is now.
+        var done = true
+        val base = com.music.bitchord.data.catalog.SeriesCatalog.libraryUrl() ?: return@withContext false
+        val user = AppSettings.webdavUsername.value
+        val pass = AppSettings.webdavPassword.value
+        val before = LibraryIndex.count()
+        startPrefs?.edit()?.remove(LOOK_AGAIN)?.apply()
+        for (root in look) {
+            if (!com.music.bitchord.data.NightShift.breathe()) { done = false; lookAgain(root); continue }
+            lookLock.withLock {
+                val tree = WebDavClient.wholeTree(base + com.music.bitchord.data.catalog.SeriesCatalog.encodePath(root) + "/", user, pass)
+                    .onFailure { TrackLog.w(TAG, "library: '$root' couldn't be listed, left for the next look: ${it.message}") }.getOrNull()
+                if (tree == null) lookAgain(root) else take(root, tree, user, pass, again = true)
+            }
+        }
+        if (gone.isNotEmpty() && LibraryIndex.removeAll { id ->
+                LibraryRoot.relative(WebDavConfig.pathKey(id).replaceFirst("w:", "/"))?.substringBeforeLast('/', "") in gone
+            } > 0) { heldList = null; _changes.value += 1 }
+        TrackLog.d(TAG, "library: ${look.size} folders listed again, ${gone.size} no longer there; $before songs before, ${LibraryIndex.count()} now" + if (done) "" else " (the night ended; the rest waits)")
+        runCatching { com.music.bitchord.data.LocalLikes.relink(library(), startPrefs?.getStringSet(LOOK_AGAIN, null).isNullOrEmpty()) }
+            .onFailure { TrackLog.w(TAG, "likes: relinking failed: ${it.message}") }
+        true
+    }
+
+    /** Folders with something not read yet: listed again the next night, changed or not. */
+    private const val LOOK_AGAIN = "look_again"
+    private const val LOOK_AT_MOST = 400
+
+    private fun lookAgain(root: String) {
+        val p = startPrefs ?: return
+        p.edit().putStringSet(LOOK_AGAIN, p.getStringSet(LOOK_AGAIN, null).orEmpty() + root).apply()
     }
 
     private const val WALK_ANYWAY_MS = 7 * 24 * 60 * 60_000L
@@ -1147,8 +1210,8 @@ object WebDavRepository {
             ?.firstOrNull { same(artist, it.displayName) }?.let { listOf("$others/${it.displayName}") }.orEmpty()
     }
 
-    /** [tree], what pCloud has under [root] now, into the library. */
-    private suspend fun take(root: String, tree: List<WebDavClient.Entry>, user: String, pass: String): Boolean {
+    /** [tree], what pCloud has under [root] now, into the library. [again]: also the covers, the lyrics and the tags not read before. */
+    private suspend fun take(root: String, tree: List<WebDavClient.Entry>, user: String, pass: String, again: Boolean = false): Boolean {
         val shown = tree.filterNot { "/." in it.url }
         val files = shown.filterNot { it.isCollection }
         val audio = files.filter { WebDavConfig.isAudioFile(it.displayName) }
@@ -1156,23 +1219,31 @@ object WebDavRepository {
         val known = LibraryIndex.under(LibraryRoot.name + "/" + root)
         val here = audio.associateBy { WebDavConfig.pathKey(WebDavConfig.idFor(it.url)) }
         val added = here.filterKeys { it !in known }.values.filterNot { LibraryIndex.has(WebDavConfig.idFor(it.url)) }
-        // Moved, renamed or deleted. Never on an answer with no music at all.
-        val gone = if (audio.isEmpty()) emptySet() else known.filterKeys { it !in here }.values.toSet()
+        // Moved, renamed or deleted. Never on an answer with no music at all, unless pCloud's history says it changed.
+        val gone = if (audio.isEmpty() && !again) emptySet() else known.filterKeys { it !in here }.values.toSet()
         // The same file with something else in it: a preview replaced by the song, an MP3 by a FLAC.
-        val changed = here.filterKeys { it in known }.values.filter { e -> RemoteTagStore.stampOf(e.url)?.let { !sameFile(it, e) } == true }
+        val changed = here.filterKeys { it in known }.values.filter { e -> RemoteTagStore.stampOf(e.url)?.let { !sameFile(it, e) } ?: again }
+        if (again) {
+            registerLyrics(WebDavClient.Listing(audio, emptyList(), files.filter(::isLyrics)))
+            // Whose cover beside them is another now, or gone.
+            val pictures = files.filter { WebDavClient.isImageFile(it.displayName) }
+            val same = here.filterKeys { it in known }.values - changed.toSet()
+            val redone = songsOf(WebDavClient.Listing(same, pictures)).filter { s -> song(s.videoId)?.let { it.thumbnailUrl != s.thumbnailUrl } == true }
+            if (redone.isNotEmpty() && LibraryIndex.rewrite(redone)) heldList = null
+        }
         if (added.isEmpty() && gone.isEmpty() && changed.isEmpty()) return newFolders
         // What isn't read in time goes in by its file name.
         readAll(added.filter { RemoteTagStore.get(it.url, stamp(it)) == null } + changed, user, pass)
-        if (added.any { RemoteTagStore.get(it.url, stamp(it)) == null }) startPrefs?.edit()?.putBoolean("tags_pending", true)?.apply()
+        if (added.any { RemoteTagStore.get(it.url, stamp(it)) == null }) lookAgain(root)
         if (gone.isNotEmpty()) LibraryIndex.removeAll { it in gone }
-        val again = changed.filter { RemoteTagStore.get(it.url, stamp(it)) != null }
+        val reread = changed.filter { RemoteTagStore.get(it.url, stamp(it)) != null }
         val pictures = files.filter { WebDavClient.isImageFile(it.displayName) }
-        if (again.isNotEmpty()) LibraryIndex.rewrite(songsOf(WebDavClient.Listing(again, pictures)))
+        if (reread.isNotEmpty()) LibraryIndex.rewrite(songsOf(WebDavClient.Listing(reread, pictures)))
         if (added.isNotEmpty()) {
             val listing = WebDavClient.Listing(
                 audio = added,
                 images = pictures,
-                lyrics = files.filter { it.displayName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in SidecarLyrics.EXTENSIONS },
+                lyrics = files.filter(::isLyrics),
             )
             LibraryIndex.add(songsOf(listing))
             registerLyrics(listing)
@@ -1182,6 +1253,8 @@ object WebDavRepository {
         _changes.value += 1
         return true
     }
+
+    private fun isLyrics(e: WebDavClient.Entry) = e.displayName.substringAfterLast('.', "").lowercase(java.util.Locale.ROOT) in SidecarLyrics.EXTENSIONS
 
     /** Pairs each `.lrc` with the track of the same name in the same folder. */
     private fun registerLyrics(listing: WebDavClient.Listing) {

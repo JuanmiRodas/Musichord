@@ -275,6 +275,14 @@ internal class PackedMap<T : Any, S : Any>(
         synchronized(lru) { lru.remove(key) }
     }
 
+    /**
+     * BitChord Audio: whether [key] is to be looked up again by [now]. An entry kept with an earlier
+     * rule is held to today's: when it still stands, it is kept so and isn't opened for this again.
+     */
+    fun due(key: String, now: Long): Boolean = due(freshUntil(key), now) {
+        get(key)?.let { value -> freshUntil(value).also { today -> if (today > now) set(key, value) } }
+    }
+
     /** When [key]'s entry stops being fresh (0: unknown). */
     fun freshUntil(key: String): Long {
         if (helper == null) return ramMap[key]?.until ?: 0L
@@ -413,4 +421,11 @@ internal class PackedMap<T : Any, S : Any>(
             i.end()
         }
     }
+}
+
+/** Whether an entry kept as good [until] a date is due by [now]; [today]: that date by today's rule, asked only once it has passed. */
+internal fun due(until: Long, now: Long, today: () -> Long?): Boolean = when {
+    until > now -> false
+    until <= 0L -> true
+    else -> (today() ?: 0L) <= now
 }

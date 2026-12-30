@@ -393,6 +393,11 @@ object LibraryIndex {
         }
     }
 
+    /** BitChord Audio: every file's id, without the songs. */
+    fun forEachId(block: (String) -> Unit) {
+        runCatching { db()?.rawQuery("SELECT id FROM songs", null)?.use { c -> while (c.moveToNext()) block(c.getString(0)) } }
+    }
+
     /** BitChord Audio: every song's place and its length as kept ("3:45"), without reading the rest of it. */
     fun forEachLength(block: (pos: Int, length: String) -> Unit) {
         runCatching {

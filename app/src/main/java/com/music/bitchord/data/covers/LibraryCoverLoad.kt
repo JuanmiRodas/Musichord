@@ -8,7 +8,9 @@ import coil3.size.Dimension
 import com.music.bitchord.data.library.LibraryCovers
 import com.music.bitchord.data.model.CARD_ART_PX
 import com.music.bitchord.data.model.PLAYER_ART_PX
+import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.artworkAt
+import com.music.bitchord.data.remote.RemoteArtworkStore
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -18,7 +20,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * and the large one when there is none.
  *
  * A cover that can't be had — no connection, or not on pCloud yet — gives way to the address it
- * came with after a '#' ([join]): YouTube Music's, whose copy may be kept on the phone.
+ * came with after a '#' ([join]): YouTube Music's, whose copy may be kept on the phone, or the picture inside the song's file.
  */
 class LibraryCoverLoad : Interceptor {
     override suspend fun intercept(chain: Interceptor.Chain): ImageResult {
@@ -40,6 +42,10 @@ class LibraryCoverLoad : Interceptor {
         }
         val result = load(cover)
         if (result !is ErrorResult || other == null) return result
+        if (other.startsWith(RemoteArtworkStore.EMBEDDED)) {
+            val song = Song(videoId = RemoteArtworkStore.embeddedId(other), title = "", artist = "", thumbnailUrl = null)
+            return load(RemoteArtworkStore.ownPicture(request.context, song) ?: return result)
+        }
         return load(other.artworkAt(if (little) CARD_ART_PX else PLAYER_ART_PX) ?: other)
     }
 
@@ -68,7 +74,7 @@ class LibraryCoverLoad : Interceptor {
         }
 
         fun split(address: String): Pair<String, String?> =
-            address.substringBefore(OTHER) to address.substringAfter(OTHER, "").takeIf { it.startsWith("http") }
+            address.substringBefore(OTHER) to address.substringAfter(OTHER, "").takeIf { it.startsWith("http") || it.startsWith(RemoteArtworkStore.EMBEDDED) }
 
         /** The small copy of the library's cover [url]; null when it is that already. */
         fun smallOf(url: String): String? {

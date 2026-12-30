@@ -274,10 +274,10 @@ object LyricsKeeper {
             for (s in todo) {
                 if (AppSettings.meteredConnection.value != false || !NightShift.breathe()) break
                 val lines = withTimeoutOrNull(45_000) { runCatching { lookUp(s) }.getOrNull() }
-                if (lines != null) {
-                    keep(s, lines)
-                    found++
-                } else {
+                if (lines != null) keep(s, lines)
+                // Also what was found and couldn't be kept (no times, a single line): it was
+                // looked for again on every pass of every night.
+                if (EditedLyrics.has(s.videoId)) found++ else {
                     prefs?.edit()?.putLong(s.videoId, System.currentTimeMillis())?.apply()
                 }
                 delay(2_500)

@@ -51,16 +51,21 @@ object RemoteArtworkStore {
      * A drawable art URI for [song]: its own thumbnail when it has one, else
      * the extracted embedded picture, else null. Never throws.
      *
-     * BitChord Audio: the song's own picture (the one inside its file) always comes first; its
-     * folder's cover only stands in for a file with none. A folder can be a compilation, or
-     * hold several releases, and its cover is then not the song's.
+     * BitChord Audio: the song's cover in the library's covers comes first (the one you pick by
+     * hand is looked at before asking here), with the picture inside its file for when that one
+     * can't be had; without a connection, the file's first. Its folder's cover only stands in
+     * for a song with neither: a folder can be a compilation, or hold several releases, and its
+     * cover is then not the song's.
      */
     suspend fun resolveArt(context: Context, song: Song): String? {
         val given = song.thumbnailUrl
         if (given != null && !given.startsWith(EMBEDDED)) return given
         val id = given?.let(::embeddedId) ?: song.videoId
-        com.music.bitchord.data.library.LibraryCovers.coverOfLive(id)?.let { return it }
+        val cover = com.music.bitchord.data.library.LibraryCovers.ofSong(id)
+            ?.let { com.music.bitchord.data.covers.LibraryCoverLoad.join(it, embeddedUrlFor(id)) }
+        if (cover != null && com.music.bitchord.data.settings.AppSettings.meteredConnection.value != null) return cover
         return ownPicture(context, if (id == song.videoId) song else song.copy(videoId = id, localUri = null))
+            ?: cover
             ?: com.music.bitchord.data.library.LibraryCovers.coverFor(id)
             // What it falls back on can be the picture inside another file (its release's cover).
             ?: given?.let(::embeddedFallback)?.let { resolveArt(context, Song(videoId = id, title = "", artist = "", thumbnailUrl = it)) }

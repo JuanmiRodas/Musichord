@@ -502,18 +502,35 @@ object PcloudApiBridge {
     // ---- BitChord Audio: what changed in pCloud ---------------------------------------------
 
     /** [diffId]: where the account's history is now; [music]: whether something a music listing shows changed. */
-    data class Changes(val diffId: Long, val music: Boolean)
+    data class Changes(val diffId: Long, val music: Boolean, val places: Places? = null)
+
+    /**
+     * BitChord Audio: where in the library it changed, as paths under it: [look] are the folders to
+     * list again, [all] every folder there is now (one that isn't in it was moved or deleted) and
+     * [sizes] the files put somewhere: the history says where a file went, not where it was.
+     */
+    data class Places(val look: Set<String>, val all: Set<String>, val sizes: Set<Long>)
 
     /**
      * BitChord Audio: whether music, covers, lyrics or folders changed in pCloud since [since]
      * (`diff`, the account's history), so a library that hasn't changed isn't walked folder by
      * folder every night (4,973 requests). [since] null: only where the history is now. Null
-     * when pCloud can't say — then the library must be listed as always.
+     * when pCloud can't say — then the library must be listed as always. With [library], the name of
+     * its folder, only what changed inside it counts, and [Changes.places] says where; without
+     * places, it changed and can't be told where.
      */
-    fun changes(client: okhttp3.OkHttpClient, since: Long?): Changes? = runCatching {
+    fun changes(client: okhttp3.OkHttpClient, since: Long?, library: String? = null): Changes? = runCatching {
         val bearer = oauthToken?.takeIf { it.isNotBlank() } ?: return null
         val api = oauthApi ?: preferredApi ?: return null
         var at = since
+        val events = ArrayList<JsonObject>()
+        fun answer(now: Long): Changes {
+            if (events.isEmpty() || library == null) return Changes(now, events.isNotEmpty())
+            val tree = client.newCall(Request.Builder().url("https://$api/listfolder?" + authParam("", bearer) + "&recursive=1&nofiles=1&path=" + enc("/$library")).build())
+                .execute().use { r -> json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject }
+            val top = (tree["metadata"] as? JsonObject)?.takeIf { tree["result"]?.jsonPrimitive?.intOrNull == 0 }
+            return Changes(now, true, top?.let { placesIn(events, it) })
+        }
         repeat(MAX_DIFF_PAGES) {
             val from = if (at == null) "&last=0" else "&diffid=$at&limit=$DIFF_PAGE"
             val request = Request.Builder().url("https://$api/diff?" + authParam("", bearer) + from).build()
@@ -522,13 +539,46 @@ object PcloudApiBridge {
             val now = o["diffid"]?.jsonPrimitive?.longOrNull ?: return null
             if (at == null) return Changes(now, false)
             val entries = (o["entries"] as? JsonArray).orEmpty()
-            if (entries.any { musicEvent(it.jsonObject) }) return Changes(now, true)
-            if (entries.size < DIFF_PAGE || now == at) return Changes(now, false)
+            entries.forEach { e -> e.jsonObject.takeIf(::musicEvent)?.let { events += it } }
+            if (library == null && events.isNotEmpty()) return Changes(now, true)
+            if (entries.size < DIFF_PAGE || now == at) return answer(now)
             at = now
         }
         // Too much history to read: taken as changed.
         Changes(at ?: return null, true)
     }.getOrNull()
+
+    /** Where [events] happened in the library whose folders are [top]; null when that can't be told. */
+    internal fun placesIn(events: List<JsonObject>, top: JsonObject): Places? {
+        val paths = HashMap<Long, String>()
+        fun walk(folder: JsonObject, path: String) {
+            folder["folderid"]?.jsonPrimitive?.longOrNull?.let { paths[it] = path }
+            for (child in folder["contents"] as? JsonArray ?: return) {
+                val o = child.jsonObject
+                val name = Normalizer.normalize(o["name"]?.jsonPrimitive?.content ?: continue, Normalizer.Form.NFC)
+                if (!name.startsWith(".")) walk(o, if (path.isEmpty()) name else "$path/$name")
+            }
+        }
+        walk(top, "")
+        val look = HashSet<String>()
+        val sizes = HashSet<Long>()
+        for (e in events) {
+            val kind = e["event"]?.jsonPrimitive?.content.orEmpty()
+            val about = e["metadata"] as? JsonObject ?: return null
+            fun id(key: String) = about[key]?.jsonPrimitive?.longOrNull
+            if (kind.endsWith("folder")) {
+                // One deleted, or moved out, is no longer in [top].
+                if (!kind.startsWith("delete")) paths[id("folderid") ?: return null]?.let { look += it }
+                continue
+            }
+            if (!kind.startsWith("delete")) id("size")?.takeIf { it > 0 }?.let { sizes += it }
+            paths[id("parentfolderid") ?: return null]?.let { look += it }
+        }
+        // The top itself is the whole library.
+        if ("" in look) return null
+        val apart = look.filterTo(HashSet()) { p -> generateSequence(p.substringBeforeLast('/', "")) { it.substringBeforeLast('/', "") }.takeWhile { it.isNotEmpty() }.none { it in look } }
+        return Places(apart, paths.values.filterTo(HashSet()) { it.isNotEmpty() }, sizes)
+    }
 
     private const val DIFF_PAGE = 1000
     private const val MAX_DIFF_PAGES = 10

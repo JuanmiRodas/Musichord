@@ -41,4 +41,11 @@ class LibraryCoverLoadTest {
         assertFalse(LibraryCoverLoad.isLittle(544, 544))
         assertFalse(LibraryCoverLoad.isLittle(null, 156))
     }
+
+    @Test
+    fun `a song's cover in the library gives way to the picture inside its file`() {
+        val inside = com.music.bitchord.data.remote.RemoteArtworkStore.embeddedUrlFor("webdav:https://webdav.pcloud.com/Biblioteca/A/01%20%231.m4a")
+        val both = LibraryCoverLoad.join(cover, inside)!!
+        assertEquals(cover to inside, LibraryCoverLoad.split(both))
+    }
 }

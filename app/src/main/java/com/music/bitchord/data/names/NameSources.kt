@@ -25,6 +25,10 @@ object NameSources {
     private val mbGate = Mutex()
     private var mbLast = 0L
 
+    /** BitChord Audio: how many requests got no answer (no network, too busy): that says nothing about a name. */
+    @Volatile internal var unanswered = 0
+        private set
+
     private fun latin(s: String?): String? = s?.trim()?.takeIf { it.isNotEmpty() && !DisplayNames.needsLatin(it) }
 
     private fun same(a: String?, b: String?): Boolean =
@@ -43,10 +47,11 @@ object NameSources {
         runCatching {
             val request = Request.Builder().url(url).header("User-Agent", UA).header("Accept", "application/json").build()
             Http.client.newCall(request).execute().use { r ->
+                if (r.code == 429 || r.code >= 500) unanswered++
                 if (!r.isSuccessful) return@use null
                 JSONObject(r.body?.string() ?: return@use null)
             }
-        }.onFailure { TrackLog.d(TAG, "names: ${url.toHttpUrl().host} failed: ${it.message}") }.getOrNull()
+        }.onFailure { unanswered++; TrackLog.d(TAG, "names: ${url.toHttpUrl().host} failed: ${it.message}") }.getOrNull()
     }
 
     internal fun mb(path: String, vararg params: Pair<String, String>): String =

@@ -192,19 +192,29 @@ object SongDna {
                 stats = emptyMap(), links = emptyList(), sources = emptyList(), failed = emptyList(),
             )
         },
-        freshUntil = { d ->
-            if (d.version != VERSION) 0L else d.fetchedAt + when {
-                d.failed.isNotEmpty() -> retryAfter(d.tries)
-                d.empty -> FRESH_EMPTY_MS
-                else -> FRESH_MS
-            }
-        },
+        freshUntil = ::nightUntil,
         slimEncode = { toJson(it).toString() },
         slimDecode = { fromJson(JSONObject(it)) },
         // BitChord Audio: 16,700 songs' credits stayed in memory from the first song whose DNA
         // was asked for (some 100 MB more in two seconds); read from the database when needed.
         keepMetaInMemory = false,
     )
+
+    /**
+     * BitChord Audio: at night a song is looked up once: who made it doesn't change, found or not.
+     * Only the sources that didn't answer are asked again, [TRIES] times. What can change, what is
+     * said about it ([ABOUT]), is asked for when its page is opened ([timeFresh]).
+     */
+    internal fun nightUntil(d: Dna): Long = when {
+        d.version != VERSION -> 0L
+        d.failed.isNotEmpty() && d.tries < TRIES -> d.fetchedAt + retryAfter(d.tries)
+        else -> Long.MAX_VALUE
+    }
+    private const val TRIES = 3
+
+    /** The sources that say something about a song, and its connections with others. */
+    private val ABOUT = setOf("YouTube Music", "Genius", "Last.fm", "Wikipedia")
+
     private val inFlight = ConcurrentHashMap<String, Deferred<Dna>>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("SongDna"))
     @Volatile private var file: File? = null
@@ -325,11 +335,14 @@ object SongDna {
         val older = cache[key]?.takeIf { !force && it.version == 2 && timeFresh(it) }
         // BitChord Audio: known, but some sources didn't answer: only they are asked again.
         val gaps = cache[key]?.takeIf { !force && older == null && it.version == VERSION && it.failed.isNotEmpty() }
+        // BitChord Audio: known long ago: only what is said about it is asked again, not who made it.
+        val about = cache[key]?.takeIf { !force && older == null && gaps == null && it.version == VERSION && !it.empty }
         // The night's mark (if any) goes with the look-up, so its YouTube requests are paced.
         val mark = kotlin.coroutines.coroutineContext[com.music.bitchord.data.YouTubeLimit.BackgroundKey] ?: kotlin.coroutines.EmptyCoroutineContext
         val job = scope.async(mark) {
             if (older != null) withJapan(song, older)
             else if (gaps != null) filledIn(gaps, lookUp(song, key, only = gaps.failed.toSet(), old = gaps))
+            else if (about != null) aboutAgain(about, lookUp(song, key, only = ABOUT, old = about))
             else lookUp(song, key).let { new -> cache[key]?.let { old -> merged(old, new) } ?: new }
         }
         inFlight[key] = job
@@ -367,7 +380,7 @@ object SongDna {
     private suspend fun fillNight(): Boolean {
         fun wifi() = AppSettings.meteredConnection.value == false
         ensureLoaded()
-        val (todo, looked) = tonight()
+        val (todo, looked, left) = tonight()
         if (todo.isEmpty()) {
             if (wifi()) {
                 val people = DnaPeople.fillSome(300, ::wifi)
@@ -375,7 +388,7 @@ object SongDna {
             }
             return true
         }
-        TrackLog.d(TAG, "song dna: ${todo.size} songs to look up tonight${if (todo.size == A_NIGHT) " (more another night)" else ""}, of $looked looked at")
+        TrackLog.d(TAG, "song dna: ${todo.size} songs to look up tonight, of $left not known yet, of $looked in all")
         var done = 0
         _progress.value = 0 to todo.size
         for (s in todo) {
@@ -402,15 +415,19 @@ object SongDna {
      * BitChord Audio: the first [A_NIGHT] songs not known yet, and how many were gone through for
      * them. The library is read row by row: the whole of it was held all night, and all morning.
      */
-    private fun tonight(): Pair<List<Song>, Int> {
+    private fun tonight(): Triple<List<Song>, Int, Int> {
         val now = System.currentTimeMillis()
         val seen = HashSet<String>()
         val todo = ArrayList<Song>()
+        var left = 0
+        // All of them, also past the night's, to say how many are left.
         fun look(s: Song, whole: (Song) -> Song? = { it }): Boolean {
-            if (todo.size >= A_NIGHT) return false
             if (s.isVideo || s.title.isBlank()) return true
             val key = keyOf(s)
-            if (seen.add(key) && cache.freshUntil(key) <= now) whole(s)?.let { todo += it }
+            if (seen.add(key) && cache.due(key, now)) {
+                left++
+                if (todo.size < A_NIGHT) whole(s)?.let { todo += it }
+            }
             return true
         }
         LikedMusicCache.likedSongs.value.all { look(it) } &&
@@ -418,8 +435,8 @@ object SongDna {
             OwnLibrary.uploads.value.all { look(it) }
         // Its row has no length: asked for of those chosen.
         val library = com.music.bitchord.data.webdav.WebDavRepository
-        if (todo.size < A_NIGHT) runCatching { library.forEachLight { s -> look(s) { library.song(it.videoId) ?: it } } }
-        return todo to seen.size
+        runCatching { library.forEachLight { s -> look(s) { library.song(it.videoId) ?: it } } }
+        return Triple(todo, seen.size, left)
     }
 
     // ── Looking a song up ──────────────────────────────────────────────────
@@ -612,6 +629,24 @@ object SongDna {
                 com.music.bitchord.data.YouTubeLimit.active() -> old.tries
                 else -> old.tries + 1
             },
+        )
+    }
+
+    /** BitChord Audio: what is said now about a song in place of what was; its credits, release and codes stay. */
+    internal fun aboutAgain(old: Dna, new: Dna): Dna {
+        // Nobody answered: as it was, and asked another time.
+        if (new.failed.containsAll(ABOUT)) return old
+        fun <T> keep(a: List<T>, b: List<T>, n: Int, by: (T) -> Any) = (a + b).distinctBy(by).take(n)
+        val said = new.facts.mapTo(HashSet()) { it.source }
+        return old.copy(
+            fetchedAt = new.fetchedAt,
+            facts = keep(new.facts, old.facts.filter { it.source !in said }, 9) { it.text.take(60) },
+            relations = keep(new.relations, old.relations, 60) { it.kind + it.title + it.artist },
+            covers = keep(old.covers, new.covers, 24) { it.url },
+            uses = keep(old.uses, new.uses, 16) { it.lowercase() },
+            stats = old.stats + new.stats,
+            links = keep(old.links, new.links, 20) { it.url },
+            sources = (old.sources + new.sources).distinct(),
         )
     }
 

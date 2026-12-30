@@ -27,8 +27,9 @@ import java.text.Normalizer
 /**
  * BitChord Audio: the album covers the Mac chose for the library (`Biblioteca/.bitchord-library/
  * covers/covers.json`, macLibrary/COVERS_SPEC.md) — the release's own cover, for its page and
- * its card. A song shows the picture inside its file, the release it first came out on; its
- * folder's cover only when it has none ([ownFirst]), or first of all for a concert's ([coverOfLive]).
+ * its card. A song shows the cover of the release it first came out on ([ofSong]), so one put right
+ * here is seen at once; with none here, or no connection, the picture inside its file; its folder's
+ * cover when it has none ([ownFirst]), or first of all for a concert's ([coverOfLive]).
  *
  * Only what the phone needs is kept: each release's folder → its cover image
  * (`covers/img/<hash>.jpg`), and each song → the cover of the release it first came out on, for
@@ -231,6 +232,13 @@ object LibraryCovers {
             } else null
         } ?: coverOfTrack(id) ?: return null
         return base + SeriesCatalog.encodePath(DIR + cover)
+    }
+
+    /** The library's cover of the song [id] itself: its first release's, or its concert's. Null when it has none. */
+    fun ofSong(id: String?): String? = coverOfLive(id) ?: run {
+        if (folderOf(id) == null) return null
+        val base = SeriesCatalog.libraryUrl() ?: return null
+        coverOfTrack(id)?.let { base + SeriesCatalog.encodePath(DIR + it) }
     }
 
     private fun coverOfTrack(id: String?): String? {
