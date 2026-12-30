@@ -38,6 +38,17 @@ fun rememberRemoteArtworkUrl(song: Song?): String? {
             ?.let(com.music.bitchord.data.covers.OfflineCovers::fresh)
     }
     if (picked != null) return picked
+    // BitChord Audio: the cover of the release it is shown with this time; in Liked Music, its first one's.
+    val turns by com.music.bitchord.data.covers.SongCovers.version.collectAsState()
+    val of = LocalCoverOf.current
+    val turned = remember(song?.videoId, song?.isVideo, turns, coversVersion, of) {
+        when {
+            song == null || of == CoverOf.ALBUM -> null
+            of == CoverOf.FIRST_RELEASE -> com.music.bitchord.data.covers.SongCovers.fixedOf(song)
+            else -> com.music.bitchord.data.covers.SongCovers.of(song)?.url
+        }
+    }
+    if (turned != null) return turned
     val key = song?.let { it.videoId to it.thumbnailUrl }
     // BitChord Audio: a folder's cover saved with the song gives way to the song's own.
     var resolved by remember(key) { mutableStateOf(song?.let(com.music.bitchord.data.library.LibraryCovers::ownFirst)) }

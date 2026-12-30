@@ -420,7 +420,7 @@ private fun RecentTrackRow(
     CompactTrackRow(
         title = item.title,
         subtitle = item.subtitle,
-        thumbnailUrl = item.thumbnailUrl,
+        thumbnailUrl = com.music.bitchord.ui.player.PlayerPlatform.host.rememberCardCover(item.videoId.takeIf { !item.isVideo }, item.thumbnailUrl),
         onClick = onClick,
         onLongPress = onLongPress,
         isCurrent = isCurrent,
@@ -1035,7 +1035,7 @@ internal fun ShelfCard(
                         .background(MaterialTheme.colorScheme.surfaceVariant),
                 ) {
                     AsyncImage(
-                        model = item.thumbnailUrl.artworkAt(CARD_ART_PX),
+                        model = com.music.bitchord.ui.player.PlayerPlatform.host.rememberCardCover(item.videoId.takeIf { !item.isVideo }, item.thumbnailUrl).artworkAt(CARD_ART_PX),
                         contentDescription = null,
                         contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                         modifier = Modifier.fillMaxSize(),

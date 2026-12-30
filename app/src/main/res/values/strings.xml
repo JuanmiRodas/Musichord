@@ -1760,6 +1760,8 @@
     <string name="kept_downloaded_on">Downloaded — tap to stop keeping it on the phone</string>
     <string name="kept_downloaded_off">Download this list and keep it up to date</string>
     <string name="appears_on_title">Appears on…</string>
+    <string name="release_choice_title">Go to…</string>
+    <string name="release_choice_now">Shown now</string>
     <string name="appears_on_albums">Albums</string>
     <string name="appears_on_kind_single">Single</string>
     <string name="appears_on_kind_ep">EP</string>

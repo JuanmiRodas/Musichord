@@ -58,6 +58,7 @@ object BackgroundWork {
                 NightShift.work("lyrics") { runCatching { LyricsKeeper.prefetchLiked() } }
                 NightShift.work("likes linked", quiet = true) { runCatching { LikeLinker.run() } }
                 NightShift.work("album lists", quiet = true) { runCatching { LibraryAlbums.learnLists() } }
+                NightShift.work("releases of liked songs", quiet = true) { runCatching { com.music.bitchord.data.covers.SongCovers.learnLiked() } }
                 delay(30 * 60 * 1000L)
             }
         }

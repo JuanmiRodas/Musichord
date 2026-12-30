@@ -221,6 +221,17 @@ interface PlayerHost {
     @Composable
     fun rememberRemoteArtworkUrl(song: Song?): String?
 
+    /** BitChord Audio: the album [song] is shown with this time — the one its cover is of. */
+    @Composable
+    fun rememberShownAlbum(song: Song): String? = song.albumName
+
+    /** BitChord Audio: the cover of the card of a song known by its id: this time's, else [thumbnailUrl]. */
+    @Composable
+    fun rememberCardCover(videoId: String?, thumbnailUrl: String?): String? = thumbnailUrl
+
+    /** BitChord Audio: a choice of the releases [song] is on, when there are several; else [open]. */
+    fun chooseRelease(song: Song, open: () -> Unit) = open()
+
     /** The system output level the player's volume bar drives, if it drives one. */
     val volume: SystemVolume
 

@@ -1827,6 +1827,8 @@
     <string name="kept_downloaded_on">Descargada — toca para dejar de guardarla en el móvil</string>
     <string name="kept_downloaded_off">Descargar esta lista y mantenerla al día</string>
     <string name="appears_on_title">Aparece en…</string>
+    <string name="release_choice_title">Ir a…</string>
+    <string name="release_choice_now">La que se ve ahora</string>
     <string name="appears_on_albums">Álbumes</string>
     <string name="appears_on_kind_single">Single</string>
     <string name="appears_on_kind_ep">EP</string>

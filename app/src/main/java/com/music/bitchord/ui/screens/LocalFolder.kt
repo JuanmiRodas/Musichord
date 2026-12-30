@@ -522,7 +522,7 @@ private fun SongGridCard(
             CoverPlaceholder(Icons.Rounded.MusicNote, Modifier.fillMaxSize())
             if (song.thumbnailUrl != null) {
                 AsyncImage(
-                    model = song.thumbnailUrl.artworkAt(CARD_ART_PX),
+                    model = com.music.bitchord.ui.components.rememberSongCover(song, CARD_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier.fillMaxSize(),

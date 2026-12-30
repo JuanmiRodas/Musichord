@@ -650,7 +650,15 @@ fun DetailScreen(
 
                 if (reorder != null) {
                     reorder(palette)
-                } else LazyColumn(
+                } else androidx.compose.runtime.CompositionLocalProvider(
+                    // BitChord Audio: Liked Music keeps each song's first cover, an album's page its own.
+                    com.music.bitchord.ui.components.LocalCoverOf provides when {
+                        com.music.bitchord.download.KeptPlaylists.key(page.browseId) == com.music.bitchord.download.KeptPlaylists.LIKED ->
+                            com.music.bitchord.ui.components.CoverOf.FIRST_RELEASE
+                        page.type == BrowseType.ALBUM -> com.music.bitchord.ui.components.CoverOf.ALBUM
+                        else -> com.music.bitchord.ui.components.CoverOf.THIS_TIME
+                    },
+                ) { LazyColumn(
                     state = listState,
                     modifier = Modifier.fillMaxSize(),
                     // The artist photo runs edge-to-edge up under the glass bar;
@@ -1065,7 +1073,7 @@ fun DetailScreen(
                 }
             }
             if (isArtist) aboutItem()
-        }
+        } }
 
                 // BitChord Audio: MusicBeat's fast scroller on long lists — drag
                 // the thumb at the right edge; the bubble shows the letter (title
@@ -2355,7 +2363,7 @@ private fun CompactSongRow(
     ) {
         Box(Modifier.trackArtSize(48.dp, song.isVideo)) {
             AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
+                model = com.music.bitchord.ui.components.rememberSongCover(song, ROW_ART_PX),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
@@ -2419,7 +2427,7 @@ private fun SuggestedSongRow(
     ) {
         Box(Modifier.trackArtSize(52.dp, song.isVideo)) {
             AsyncImage(
-                model = song.artworkAt(ROW_ART_PX),
+                model = com.music.bitchord.ui.components.rememberSongCover(song, ROW_ART_PX),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier

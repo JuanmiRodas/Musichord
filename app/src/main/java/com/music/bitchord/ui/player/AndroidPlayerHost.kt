@@ -278,6 +278,35 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
     override fun rememberRemoteArtworkUrl(song: Song?): String? =
         com.music.bitchord.ui.components.rememberRemoteArtworkUrl(song)
 
+    @Composable
+    override fun rememberShownAlbum(song: Song): String? {
+        val turns by com.music.bitchord.data.covers.SongCovers.version.collectAsStateWithLifecycle()
+        val picks by com.music.bitchord.data.covers.CoverOverrides.version.collectAsStateWithLifecycle()
+        return androidx.compose.runtime.remember(song, turns, picks) {
+            // An album you corrected by hand stays.
+            if (com.music.bitchord.data.model.ArtworkOverrides.edited?.invoke(song) != null) song.albumName
+            else com.music.bitchord.data.covers.SongCovers.of(song)?.album ?: song.albumName
+        }
+    }
+
+    @Composable
+    override fun rememberCardCover(videoId: String?, thumbnailUrl: String?): String? {
+        val turns by com.music.bitchord.data.covers.SongCovers.version.collectAsStateWithLifecycle()
+        return androidx.compose.runtime.remember(videoId, thumbnailUrl, turns) {
+            videoId?.let { com.music.bitchord.data.covers.SongCovers.ofId(it)?.url } ?: thumbnailUrl
+        }
+    }
+
+    override fun chooseRelease(song: Song, open: () -> Unit) {
+        scope.launch(Dispatchers.IO) {
+            val known = runCatching { com.music.bitchord.data.AlbumAppearances.ofRecording(song) }.getOrDefault(emptyList()).filter { it.browseId != null }
+            // A song of the catalog: its releases there, read from the phone once the series was opened.
+            val all = if (known.size > 1 || !com.music.bitchord.data.catalog.CatalogAlbums.known(song)) known
+                else kotlinx.coroutines.withTimeoutOrNull(4_000) { runCatching { com.music.bitchord.data.AlbumAppearances.destinations(song) }.getOrNull() } ?: known
+            main.post { if (all.size > 1) com.music.bitchord.ui.components.ReleaseChoice.show(song, all) else open() }
+        }
+    }
+
     // Lazy, all three: the player is not the first thing the process does, and
     // none of these objects should be woken for a launch that never opens it.
     override val volume: SystemVolume by lazy { CastAwareVolume(MusicStreamVolume(app), scope) }

@@ -1523,6 +1523,23 @@ class PlaybackService : MediaLibraryService() {
                 live.replaceInQueue(i, item.toSong().copy(localUri = newUri).toMediaItem().withQueueIdentityOf(item))
             }
         }
+        // BitChord Audio: a song left takes its next release's cover and name wherever it is still
+        // queued, for the notification to have them when it plays again. The one playing keeps its own.
+        scope.launch {
+            com.music.bitchord.data.covers.SongCovers.version.collect {
+                val live = player ?: return@collect
+                if (ListenTogether.state.value.inParty) return@collect
+                for (i in 0 until live.mediaItemCount) {
+                    if (i == live.currentMediaItemIndex) continue
+                    val item = live.getMediaItemAt(i)
+                    val song = item.toSong()
+                    if (com.music.bitchord.data.covers.SongCovers.of(song) == null) continue
+                    val metadata = song.toMediaItem().mediaMetadata
+                    if (metadata.artworkUri == item.mediaMetadata.artworkUri && metadata.albumTitle?.toString() == item.mediaMetadata.albumTitle?.toString()) continue
+                    live.replaceInQueue(i, item.buildUpon().setMediaMetadata(metadata).build())
+                }
+            }
+        }
         // BitChord Audio: screen off while playing → the always-on music screen.
         runCatching {
             com.music.bitchord.aod.AodTrigger.attach(this) {
@@ -2308,7 +2325,7 @@ class PlaybackService : MediaLibraryService() {
             }
 
             try {
-                val artUrl = song.thumbnailUrl ?: if (
+                val artUrl = com.music.bitchord.data.covers.SongCovers.of(song)?.url ?: song.thumbnailUrl ?: if (
                     song.videoId.startsWith("webdav:") || song.videoId.startsWith("smb:")
                 ) {
                     withContext(Dispatchers.IO) { RemoteArtworkStore.resolveArt(this@PlaybackService, song) }
@@ -4633,6 +4650,7 @@ class PlaybackService : MediaLibraryService() {
         alreadyAudible: Boolean = false,
     ) {
         val exoPlayer = player ?: return
+        com.music.bitchord.data.covers.SongCovers.nowPlaying(mediaItem?.toSong())
         syncBoundedContextCursor(exoPlayer, mediaItem)
         if (boundedContextWindow != null && !ListenTogether.state.value.inParty) {
             saveBoundedContextSnapshot(exoPlayer)

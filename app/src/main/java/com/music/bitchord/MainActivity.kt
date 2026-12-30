@@ -6480,6 +6480,7 @@ private fun BitChordApp(
                 viewModel.openDetail(id, title, "", cover, BrowseType.ALBUM)
             }
         }
+        com.music.bitchord.ui.components.ReleaseChoiceHost()
         com.music.bitchord.ui.components.AppearsOnHost(
             onOpenAlbum = { id, title, cover -> viewModel.openDetail(id, title, "", cover, BrowseType.ALBUM) },
             onPlay = { s -> playFrom(listOf(s), 0, QueueSource(s.title, PlaybackSourceType.SEARCH)) },

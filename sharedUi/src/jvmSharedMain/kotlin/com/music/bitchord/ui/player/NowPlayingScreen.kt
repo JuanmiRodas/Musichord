@@ -4449,8 +4449,10 @@ fun NowPlayingScreen(
                                             indication = null,
                                             onLongClick = { PlayerPlatform.host.chooseCover(song) },
                                         ) {
-                                            val album = PlayerPlatform.host.albumPageIdOf(song) ?: song.albumId
-                                            if (album != null) onOpenAlbum(album) else PlayerPlatform.host.openAlbumOf(song)
+                                            PlayerPlatform.host.chooseRelease(song) {
+                                                val album = PlayerPlatform.host.albumPageIdOf(song) ?: song.albumId
+                                                if (album != null) onOpenAlbum(album) else PlayerPlatform.host.openAlbumOf(song)
+                                            }
                                         }
                                     },
                                 ),
@@ -4980,7 +4982,7 @@ fun NowPlayingScreen(
                                         .graphicsLayer { alpha = (1f - p() * 4f).coerceIn(0f, 1f) }
                                         .clip(RoundedCornerShape(8.dp))
                                         .background(Color.White.copy(alpha = 0.08f))
-                                        .opensPage(rememberAlbumPage(song), onOpenAlbum),
+                                        .opensPage(rememberAlbumPage(song)) { page -> PlayerPlatform.host.chooseRelease(song) { onOpenAlbum(page) } },
                                 )
                                 Spacer(Modifier.width(12.dp))
                             }
@@ -5050,7 +5052,7 @@ fun NowPlayingScreen(
                                             onOverflowChange = { titleOverflowing = it },
                                             // Only the tracks YouTube hands us a browse id for
                                             // lead anywhere; the rest stay plain text.
-                                            modifier = Modifier.opensPage(rememberAlbumPage(song), onOpenAlbum),
+                                            modifier = Modifier.opensPage(rememberAlbumPage(song)) { page -> PlayerPlatform.host.chooseRelease(song) { onOpenAlbum(page) } },
                                         )
                                         ArtistCreditsMarquee(
                                             text = shownInfo.artist,
@@ -5072,14 +5074,14 @@ fun NowPlayingScreen(
                                             onOpenArtist = { id, name -> if (!PlayerPlatform.host.goToArtist(song)) onOpenArtist(id, name) },
                                         )
                                         // BitChord Audio: and the album, under the artist.
-                                        val album = song.albumName?.takeIf { a -> a.isNotBlank() }
+                                        val album = PlayerPlatform.host.rememberShownAlbum(song)?.takeIf { a -> a.isNotBlank() }
                                         if (!compactHeader && album != null) {
                                             MarqueeText(
                                                 text = remember(album, song.artist) { com.music.bitchord.data.names.DisplayNames.album(album, song.artist) },
                                                 style = MaterialTheme.typography.bodyMedium.copy(fontSize = 13.sp, lineHeight = 15.sp, lineHeightStyle = SongInfoTrim),
                                                 color = chromeWhite(0.4f),
                                                 enabled = scrolling,
-                                                modifier = Modifier.opensPage(rememberAlbumPage(song), onOpenAlbum),
+                                                modifier = Modifier.opensPage(rememberAlbumPage(song)) { page -> PlayerPlatform.host.chooseRelease(song) { onOpenAlbum(page) } },
                                             )
                                         }
                                     }
@@ -5633,8 +5635,10 @@ fun NowPlayingScreen(
                                                 }
                                                 PlayerQuickAction.STAR -> onToggleLike()
                                                 PlayerQuickAction.ALBUM -> {
-                                                    val album = PlayerPlatform.host.albumPageIdOf(song) ?: song.albumId
-                                                    if (album != null) onOpenAlbum(album) else PlayerPlatform.host.openAlbumOf(song)
+                                                    PlayerPlatform.host.chooseRelease(song) {
+                                                        val album = PlayerPlatform.host.albumPageIdOf(song) ?: song.albumId
+                                                        if (album != null) onOpenAlbum(album) else PlayerPlatform.host.openAlbumOf(song)
+                                                    }
                                                 }
                                                 PlayerQuickAction.ARTIST -> if (!PlayerPlatform.host.goToArtist(song)) onOpenArtist(song.artistId, song.artist)
                                                 PlayerQuickAction.SOURCE -> PlayerPlatform.host.chooseSource(song)

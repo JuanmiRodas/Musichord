@@ -588,7 +588,8 @@ fun MediaItem.toSong() = Song(
     // are only what the item shows — see [toMediaItem]).
     title = mediaMetadata.extras?.getString(EXTRA_ORIG_TITLE) ?: mediaMetadata.title?.toString().orEmpty(),
     artist = mediaMetadata.extras?.getString(EXTRA_ORIG_ARTIST) ?: mediaMetadata.artist?.toString().orEmpty(),
-    thumbnailUrl = mediaMetadata.artworkUri?.toString(),
+    // BitChord Audio: the song's own cover, under that of the release it is shown with this time.
+    thumbnailUrl = mediaMetadata.extras?.getString(EXTRA_ORIG_ART).let { own -> if (own != null) own.ifEmpty { null } else mediaMetadata.artworkUri?.toString() },
     durationText = mediaMetadata.extras?.getString(EXTRA_DURATION),
     artistId = mediaMetadata.extras?.getString(EXTRA_ARTIST_ID),
     artists = mediaMetadata.extras?.artistsFromBundle() ?: emptyList(),
@@ -719,6 +720,7 @@ private const val EXTRA_DURATION = "bitchord.durationText"
 private const val EXTRA_ORIG_TITLE = "bitchord.origTitle"
 private const val EXTRA_ORIG_ARTIST = "bitchord.origArtist"
 private const val EXTRA_ORIG_ALBUM = "bitchord.origAlbum"
+private const val EXTRA_ORIG_ART = "bitchord.origArt"
 private const val EXTRA_HAS_ORIG = "bitchord.hasOrig"
 private const val EXTRA_EXPLICIT = "bitchord.explicit"
 
@@ -888,7 +890,9 @@ fun Song.toMediaItem(): MediaItem {
     }
     // BitChord Audio: details you corrected are what the player, the lock
     // screen and the speaker show; the song's own ride along in the extras.
-    val shown = com.music.bitchord.data.model.ArtworkOverrides.edited?.invoke(this)
+    // BitChord Audio: the release the song is shown with this time (its cover and its name).
+    val turn = com.music.bitchord.data.covers.SongCovers.of(this)
+    val shown = com.music.bitchord.data.model.ArtworkOverrides.edited?.invoke(this) ?: turn?.let { copy(albumName = it.album) }
     return MediaItem.Builder()
         .setMediaId(videoId)
         .setUri(resolvePlaybackUri(uriString, localPath))
@@ -920,7 +924,7 @@ fun Song.toMediaItem(): MediaItem {
             // YouTube cover goes at the size every video has: a larger one is a
             // 404 for an old upload, and a blank lock screen.
             // BitChord Audio: a cover picked for the song, or the one saved with a download, first.
-            .setArtworkUri((com.music.bitchord.data.model.ArtworkOverrides.lookup?.invoke(this)?.let { artworkAt(NOTIFICATION_ART_PX) } ?: Downloads.savedArtwork(videoId) ?: copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.ownFirst(this)).artworkAt(NOTIFICATION_ART_PX)?.let { youTubeThumbnailFallback(it) ?: it })?.toUri())
+            .setArtworkUri((com.music.bitchord.data.model.ArtworkOverrides.lookup?.invoke(this)?.let { artworkAt(NOTIFICATION_ART_PX) } ?: turn?.url?.artworkAt(NOTIFICATION_ART_PX) ?: Downloads.savedArtwork(videoId) ?: copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.ownFirst(this)).artworkAt(NOTIFICATION_ART_PX)?.let { youTubeThumbnailFallback(it) ?: it })?.toUri())
             // System media surfaces (One UI's Now Bar, Android Auto, Assistant)
             // classify a session by its media type; untyped sessions get treated
             // as generic audio and lose the music-specific card.
@@ -977,6 +981,7 @@ fun Song.toMediaItem(): MediaItem {
                             EXTRA_ORIG_TITLE to title.takeIf { shown != null },
                             EXTRA_ORIG_ARTIST to artist.takeIf { shown != null },
                             EXTRA_ORIG_ALBUM to albumName.takeIf { shown != null },
+                            EXTRA_ORIG_ART to thumbnailUrl.orEmpty().takeIf { turn != null },
                             EXTRA_HAS_ORIG to (shown != null),
                         ),
                     )

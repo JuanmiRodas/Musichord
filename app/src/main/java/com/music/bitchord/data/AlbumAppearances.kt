@@ -230,7 +230,7 @@ object AlbumAppearances {
     }
 
     /** Every id of [song]'s recording the song links and the release mapping tie to it; its own first. */
-    private fun idsOf(song: Song): Set<String> {
+    internal fun idsOf(song: Song): Set<String> {
         val links = com.music.bitchord.data.library.LibraryLinks
         val out = linkedSetOf(song.videoId)
         runCatching { out += links.membersOf(song.videoId, song) }
@@ -281,6 +281,40 @@ object AlbumAppearances {
         val copies = listOf(song) + (key?.let { idx.byKey[it].orEmpty() + idx.files[it].orEmpty() }.orEmpty())
             .distinct().mapNotNull { id -> idx.likedById[id] ?: WebDavRepository.song(id) }.filter { same(song, it) }
         return copies.mapNotNull { s -> albumOf(s, if (WebDavConfig.isWebDavId(s.videoId)) "pCloud" else "YouTube Music") }
+    }
+
+    /**
+     * The releases this very recording is on, as the Mac mapped them (of what is on the phone):
+     * nothing found by its name, which could be another take.
+     */
+    fun ofRecording(song: Song): List<Album> {
+        val ids = idsOf(song)
+        return AlbumMerge.merge(song.title, mapped(song, ids) + ofFiles(song, ids)).map { a ->
+            // The cover you picked for the release comes before the one it was given.
+            val picked = a.browseId?.let { com.music.bitchord.data.covers.ReleaseCovers.run { urlOf(listOf(idOf(it))) } }
+            if (picked != null) a.copy(cover = picked) else a
+        }
+    }
+
+    /** Has [ofRecording] answer with the newest of what the Mac says (only what changed since is fetched). */
+    suspend fun refreshRecording(song: Song) {
+        val releases = com.music.bitchord.data.library.Releases
+        withTimeoutOrNull(12_000) { idsOf(song).filter(LocalLikes::isYouTubeId).take(8).forEach { releases.of(it) } }
+        releases.refreshFolders(idsOf(song).mapNotNull(releases::folderOf).distinct().take(16))
+    }
+
+    /**
+     * Where [song]'s album button can go: the pages of the releases this very recording is on,
+     * the series catalog's among them. [soFar] gets those known at once.
+     */
+    suspend fun destinations(song: Song, soFar: (List<Album>) -> Unit = {}): List<Album> = withContext(Dispatchers.IO) {
+        fun open(all: List<Album>) = all.filter { it.browseId != null }
+        soFar(open(ofRecording(song)))
+        val catalog = runCatching { com.music.bitchord.data.catalog.CatalogAlbums.of(song) }.getOrDefault(emptyList()).map { r ->
+            Album(r.title, r.browseId, "", r.cover, r.type, r.date)
+        }
+        runCatching { refreshRecording(song) }
+        open(AlbumMerge.merge(song.title, catalog + ofRecording(song)))
     }
 
     /** The albums [song] is known to be on, from what is on the phone already. */
