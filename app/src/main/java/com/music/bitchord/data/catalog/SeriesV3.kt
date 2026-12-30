@@ -720,6 +720,7 @@ object SeriesV3 {
         CatalogSongs.put(rec, song, o.optString("work").takeIf { it.isNotBlank() }, o.optJSONArray("videos").objects().mapNotNull { v ->
             VideoRef.decode(v.optString("ref"))?.let(::playable)
         }, o.optString("version").takeIf { it.isNotBlank() && it != "null" }, ytm?.optString("videoId")?.takeIf { it.length == 11 }, library.page)
+        CatalogSongs.also(rec, song, SeriesLinks.otherIds(o))
         return rec to song
     }
 
@@ -859,6 +860,12 @@ object CatalogSongs {
         byId[song.videoId] = info
         byRec[rec] = song
         if (ytmId != null) { recByYtm[ytmId] = rec; byId.putIfAbsent(ytmId, info) }
+    }
+
+    /** [ids]: other copies of [rec] on YouTube Music, tied to it in the app. */
+    fun also(rec: String, song: Song, ids: List<String>) {
+        val info = byId[song.videoId] ?: return
+        ids.forEach { recByYtm[it] = rec; byId.putIfAbsent(it, info) }
     }
 
     /** [song] as the page lists it (an album's copy, carrying the album). */

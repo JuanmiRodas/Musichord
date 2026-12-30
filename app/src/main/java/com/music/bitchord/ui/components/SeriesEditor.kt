@@ -2,6 +2,7 @@ package com.music.bitchord.ui.components
 
 import com.music.bitchord.R
 import com.music.bitchord.data.catalog.SeriesEdits
+import com.music.bitchord.data.catalog.SeriesLinker
 import com.music.bitchord.data.catalog.SeriesV3
 import com.music.bitchord.data.catalog.ThemeEdits
 import com.music.bitchord.data.model.Song
@@ -16,7 +17,7 @@ import org.json.JSONObject
 /**
  * BitChord Audio: the openings and endings of a series changed by hand, from anywhere in the app:
  * a song of the page replaced by another ([replace]), all of them in the editor ([edit]), and the
- * song playing put on a page, an existing one or a new one ([usedAs]). What is changed is kept by
+ * song playing put on a page, where it is proposed ([link]) or where you say ([byHand]). What is changed is kept by
  * [SeriesEdits]; the windows are drawn by [SeriesEditorHost].
  */
 object SeriesEditor {
@@ -68,14 +69,21 @@ object SeriesEditor {
         }
     }
 
-    /** [song] put on a page as an opening or an ending. */
-    fun usedAs(song: Song) {
+    /** «Vincular con su serie»: where [song] goes, proposed ([SeriesLinker]). */
+    fun link(song: Song) = placing(song) { SeriesLinker.start(it.song, it.json) }
+
+    /** [song] put by hand on the page [series], or on the one you choose. */
+    fun byHand(song: Song, json: JSONObject, series: String?) {
+        if (series != null) edit.value = Edit(series, Placing(song, json)) else choose.value = Placing(song, json)
+    }
+
+    private fun placing(song: Song, then: (Placing) -> Unit) {
         scope.launch {
             val json = withContext(Dispatchers.IO) { runCatching { SeriesEdits.songJson(song, sameRecording = true) }.getOrNull() }
-            if (json != null) { choose.value = Placing(song, json); return@launch }
+            if (json != null) { then(Placing(song, json)); return@launch }
             // A copy only the phone has: which of yours, or YouTube Music's, it is.
             pick.value = Pick(null, "${song.title} · ${song.artist}", "${plain(song.title)} ${song.artist}".trim(), plain(song.title)) { chosen ->
-                json(chosen, sameRecording = false) { choose.value = Placing(chosen, it) }
+                json(chosen, sameRecording = false) { then(Placing(chosen, it)) }
             }
         }
     }

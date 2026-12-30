@@ -1,5 +1,6 @@
 package com.music.bitchord.data.catalog
 
+import com.music.bitchord.data.library.LibraryLinks
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.RemoteTagStore
 import com.music.bitchord.data.webdav.WebDavConfig
@@ -20,7 +21,8 @@ import java.util.concurrent.ConcurrentHashMap
  *    `paths/<1st hex char>.json` gives the id; then as 1.
  * 3. A YouTube Music song: `videos/<1st char>.json`.
  * 4. `folders.json` (a folder of Biblioteca → its series).
- * 5. Last of all, the series page that listed it, when it was read since the app opened.
+ * 5. The file of yours the library's links say it is the same recording as: as 1, 2 and 4.
+ * 6. Last of all, the series page that listed it, when it was read since the app opened.
  *
  * Each of those files is small and listed in the manifest: only the one needed is fetched,
  * and fetched again only when its sha1 changes ([CatalogStore]).
@@ -45,6 +47,9 @@ object SongSeries {
     /** [song]'s series as found already (no look-up). */
     fun cached(song: Song): Tag? = cache[song.videoId]
 
+    /** [videoId] was put somewhere else: looked for again the next time. */
+    fun forget(videoId: String) { cache.remove(videoId) }
+
     /** Set by the activity: closes the player and opens the page. */
     @Volatile var open: ((Tag) -> Unit)? = null
 
@@ -56,20 +61,54 @@ object SongSeries {
         }
         cache[song.videoId]?.let { return@withContext it.copy(title = SeriesCatalog.entryOf(it.page)?.title ?: it.title) }
         val url = WebDavConfig.fileUrlOf(song.videoId)
-        val tag = if (url != null) {
-            val path = libraryPath(url)
-            val id = RemoteTagStore.bitchordIdOf(url) ?: path?.let { idOfPath(it) }
-            id?.let { rec(it) } ?: path?.let { folder(it) }
-        } else {
+        val tag = find(
+            own = url?.let { u -> Copy(RemoteTagStore.bitchordIdOf(u), listOfNotNull(libraryPath(u))) },
             // YouTube Music's copy of a catalog song: by the catalog's index, else by a page read already.
-            ytm(song.videoId) ?: CatalogSongs.recOfYtm(song.videoId)?.let { rec(it) }
-        } ?: listedBy(song.videoId)
+            listed = { if (url != null) null else ytm(song.videoId) ?: CatalogSongs.recOfYtm(song.videoId)?.let { rec(it) } },
+            linked = { linkedCopy(song) },
+            byId = ::rec,
+            idOfPath = ::idOfPath,
+            byFolder = ::folder,
+        ) ?: SeriesEdits.pageWith(song.videoId)?.let { (series, place) -> tag(series, place.section, place.show, place.slot, place.entry.optJSONObject("song")?.optString("rec")) }
+            ?: listedBy(song.videoId)
         // Only what was found is kept: the catalog may list the song after its next sync.
         if (tag != null) {
             if (cache.size > 2000) cache.clear()
             cache[song.videoId] = tag
         }
         tag
+    }
+
+    /** A file of yours as the catalog's indexes know it: its BITCHORD_ID and every place in Biblioteca it is in. */
+    internal class Copy(val id: String?, val paths: List<String>)
+
+    /**
+     * The first answer there is: the song's [own] file, what the catalog lists it as ([listed]), and
+     * the file of yours it is the same recording as ([linked]). The catalog gives a recording one
+     * YouTube Music song; the others you have or play of it (another album's, a compilation's) are
+     * only in the library's links, and showed no series though their file is in its folder.
+     */
+    internal suspend fun <T : Any> find(
+        own: Copy?,
+        listed: suspend () -> T?,
+        linked: () -> Copy?,
+        byId: suspend (String) -> T?,
+        idOfPath: suspend (String) -> String?,
+        byFolder: suspend (String) -> T?,
+    ): T? {
+        suspend fun of(c: Copy): T? = c.id?.let { byId(it) }
+            ?: c.paths.firstNotNullOfOrNull { p -> idOfPath(p)?.takeIf { it != c.id }?.let { byId(it) } }
+            ?: c.paths.firstNotNullOfOrNull { byFolder(it) }
+        return own?.let { of(it) } ?: listed() ?: linked()?.let { of(it) }
+    }
+
+    /** The recording of yours [song] is, by the library's links: never one it is a cover or another version of. */
+    private fun linkedCopy(song: Song): Copy? {
+        val r = LibraryLinks.recFor(song.videoId) ?: return null
+        // Asked with no name (an upload whose singer isn't known): only one heard to be the same.
+        if (song.title.isBlank() && song.videoId !in r.sure && !WebDavConfig.isWebDavId(song.videoId)) return null
+        if (LibraryLinks.libraryFileFor(song.videoId, song) == null) return null
+        return Copy(r.id, (listOf(r.file) + r.also).map(::nfc))
     }
 
     /** recs/<1st char>.json: the series of the song [id] (a BITCHORD_ID) and where it's listed. */

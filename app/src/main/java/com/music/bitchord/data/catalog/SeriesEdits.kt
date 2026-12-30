@@ -47,6 +47,9 @@ object SeriesEdits {
     const val ENDINGS = "endings"
     private const val CREATE = "series"
     private const val AUTO = "auto"
+    /** A YouTube Music song (`y`) is the recording `rec`, and that taken back: for the Mac's links, no list changes. */
+    private const val LINK = "link"
+    private const val UNLINK = "unlink"
 
     /** Where a row of a page comes from: its section and its entry in the catalog, its season named. */
     class Place(val section: String, val entry: JSONObject) {
@@ -228,6 +231,26 @@ object SeriesEdits {
         return null
     }
 
+    /**
+     * The page a song was tied to here as a version of an opening or ending, or as another copy of
+     * its recording: the catalog lists neither as a song of its own. Looked for in every change,
+     * the ones the catalog has too.
+     */
+    fun pageWith(videoId: String): Pair<String, Place>? {
+        val all = history().distinctBy { it.id }.sortedByDescending { it.at }
+        for (e in all) {
+            val entry = e.entry ?: continue
+            if (e.section == null || !holds(entry, videoId)) continue
+            val key = keyOf(entry)
+            if (all.none { it.at > e.at && it.series == e.series && it.section == e.section && it.op != "add" && it.key == key }) return e.series to Place(e.section, entry)
+        }
+        return null
+    }
+
+    private fun holds(entry: JSONObject, videoId: String): Boolean =
+        videoId in SeriesLinks.otherIds(entry.optJSONObject("song")) ||
+            objects(entry.optJSONArray("versions")).any { songIdOf(it) == videoId || it.optJSONObject("ytm")?.text("videoId") == videoId }
+
     private fun songIdOf(song: JSONObject?): String? = when (song?.text("play")) {
         "library" -> song.optJSONObject("library")?.text("path")?.let { SeriesCatalog.songUrl(it) }?.let(WebDavConfig::idFor)
         "ytm" -> song.optJSONObject("ytm")?.text("videoId")
@@ -253,6 +276,34 @@ object SeriesEdits {
         }
         set(page, place, entry)
     }
+
+    /** [song] is another copy of the very recording at [place]: the entry stays one, playing the better of them. */
+    fun link(page: SeriesV3.Page, place: Place, song: JSONObject) {
+        val entry = SeriesLinks.sameRecording(place.entry, song)
+        // A YouTube Music song that is a file of the library is for the library's links too, which
+        // every list goes by: a line of its own, that the Mac puts in song-links.json if it agrees.
+        val now = entry.optJSONObject("song")
+        val rec = now?.text("rec")?.takeIf { it.startsWith("bc:") }
+        val had = place.entry.optJSONObject("song")
+        val known = listOfNotNull(had?.optJSONObject("ytm")?.text("videoId")).filter { had?.text("rec") == rec } + SeriesLinks.otherIds(had)
+        val ids = if (rec == null) emptyList() else (listOfNotNull(now.optJSONObject("ytm")?.text("videoId")) + SeriesLinks.otherIds(now)).distinct()
+            .filter { it !in known && "bc:" + LibraryLinks.referenceOf(it) != rec }
+        val whole = ids.takeIf { it.isNotEmpty() }?.let { System.currentTimeMillis().toString(36) }
+        if (!entry.has("no")) ThemeEdits.numberOf(entry.text("slot"))?.let { entry.put("no", it) }
+        ids.forEach { y -> record(tie(page, LINK, rec!!, y).put("group", whole)) }
+        record(line(page, "set", place.section, place.entry).put("entry", entry).put("before", place.entry).also { o -> whole?.let { o.put("group", it) } })
+    }
+
+    private fun tie(page: SeriesV3.Page, op: String, rec: String, y: String): JSONObject =
+        blank("${page.kind}/${page.id}", page.canonical, op).put("rec", rec).put("y", y)
+
+    /** [song] is another version of the one at [place]: listed with it, as a recording of its own. */
+    fun addVersion(page: SeriesV3.Page, place: Place, song: JSONObject, version: String?) =
+        set(page, place, SeriesLinks.withVersion(place.entry, song, version))
+
+    /** The version [rec] of the song at [place] taken off. */
+    fun removeVersion(page: SeriesV3.Page, place: Place, rec: String) =
+        set(page, place, SeriesLinks.withoutVersion(place.entry, rec))
 
     /** The song at [place] listed as [slot] of [show] instead, from [episodes]. */
     fun move(page: SeriesV3.Page, place: Place, section: String, show: String?, slot: String, episodes: String?) {
@@ -361,6 +412,7 @@ object SeriesEdits {
         // Both lines of a change that took two, the second one first.
         val whole = if (last.group == null) listOf(last) else mine.filter { it.group == last.group && it.series == last.series }.asReversed()
         val back = whole.map { e ->
+            if (e.op == LINK) return@map tie(page, UNLINK, e.json.optString("rec"), e.json.optString("y")) to e.id
             val section = e.section ?: return false
             when (e.op) {
                 "set" -> line(page, "set", section, e.entry ?: return false).put("entry", e.before ?: return false).put("before", e.entry)

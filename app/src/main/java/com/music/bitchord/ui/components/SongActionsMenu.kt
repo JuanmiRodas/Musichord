@@ -554,8 +554,8 @@ fun SongActionsMenu(
         ActionRow(SfIcons.Pencil, stringResource(R.string.edit_info), accent = palette.accent) {
             MetadataEditor.open(listOf(song))
         }
-        // BitChord Audio: held on a series page, another song in its place; from anywhere, put as
-        // the opening or ending of a series.
+        // BitChord Audio: held on a series page, another song in its place; from anywhere, the
+        // opening or ending it is proposed.
         val inSeries = remember(song.videoId) { SeriesEditor.heldFor(song) }
         if (inSeries != null) {
             ActionRow(
@@ -565,7 +565,7 @@ fun SongActionsMenu(
                 description = SeriesEditor.labelOf(inSeries.track.slot, inSeries.page.title),
             ) { SeriesEditor.replace(inSeries.page, inSeries.track) }
         }
-        ActionRow(SfIcons.Pencil, stringResource(R.string.series_used_as), accent = palette.accent) { SeriesEditor.usedAs(song) }
+        ActionRow(SfIcons.Pencil, stringResource(R.string.series_link), accent = palette.accent, description = stringResource(R.string.series_link_hint)) { SeriesEditor.link(song) }
         // BitChord Audio: never suggest this song (radios, AutoPlay, mixes).
         run {
             val nrContext = androidx.compose.ui.platform.LocalContext.current

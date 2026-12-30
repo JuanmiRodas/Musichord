@@ -6926,6 +6926,7 @@ private fun androidx.compose.foundation.layout.BoxScope.SplitBody(content: @Comp
 private fun BitChordAudioDialogs(viewModel: MainViewModel, controller: MediaController?) {
     // BitChord Audio: the openings and endings of a series changed by hand.
     com.music.bitchord.ui.components.SeriesEditorHost(controller)
+    com.music.bitchord.ui.components.SeriesLinkHost()
     // BitChord Audio: the mix generator (from LastWave).
     val mixOpen by com.music.bitchord.ui.components.MixGeneratorUi.open.collectAsStateWithLifecycle()
     if (mixOpen) {
@@ -6986,7 +6987,7 @@ private fun BitChordAudioDialogs(viewModel: MainViewModel, controller: MediaCont
                     stringResource(
                         R.string.merge_text,
                         proposal.keep.title,
-                        proposal.others.joinToString("\n") { "• ${it.title} · ${it.artist}" },
+                        proposal.others.joinToString("\n") { "• " + listOfNotNull(it.title, it.artist, it.albumName, it.durationText).filter(String::isNotBlank).joinToString(" · ") },
                         proposal.keep.title + (proposal.keep.albumName?.let { " · $it" } ?: ""),
                     ),
                 )

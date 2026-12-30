@@ -36,6 +36,26 @@ object MergeProposal {
         }
     }
 
+    /**
+     * The copies of one recording just tied together ([copies], ids of any of them): when more than
+     * one is liked, which one stays is shown before any is un-liked. [best]: the copy that plays.
+     */
+    fun offer(copies: Collection<String>, best: Song) {
+        CoroutineScope(Dispatchers.Default + com.music.bitchord.data.JobCost("MergeProposal")).launch {
+            runCatching {
+                val ids = copies.toSet()
+                val liked = LikedCleaner.items().filter { it.id in ids }.map { it.song }.distinctBy { it.videoId }
+                if (liked.size < 2) return@launch
+                val keep = liked.sortedWith(
+                    compareBy<Song> { if (it.isVideo) 1 else 0 }
+                        .thenBy { if (it.albumName.isNullOrBlank()) 1 else 0 }
+                        .thenByDescending { com.music.bitchord.data.LocalLikes.rank(it) },
+                ).first()
+                _state.value = Proposal(keep, liked.filter { it.videoId != keep.videoId }, best)
+            }
+        }
+    }
+
     fun check(song: Song, copy: Song) {
         CoroutineScope(Dispatchers.Default + com.music.bitchord.data.JobCost("MergeProposal")).launch {
             runCatching {

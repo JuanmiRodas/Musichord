@@ -374,6 +374,38 @@ La app nunca escribe en `catalog/`. Cada cambio es una línea que se añade a
   `{ "ids": ["e-…"], "failed": [{ "id": "e-…", "why": "…" }] }`. Hasta entonces la app aplica ella misma los
   cambios al mostrar la página (`SeriesEdits`, `ThemeEdits`); los que fallan los sigue mostrando.
 
+#### Vincular una canción a su serie
+
+«Vincular con su serie» (`SeriesLinker`, `SeriesLinks`) escribe las mismas líneas, siempre después de que
+Juanmi confirme, y dos casos más:
+
+**Otra copia de la misma grabación.** Un `set` cuya `entry.song` puede llevar `also` (el generador lo conserva):
+
+```jsonc
+"also": { "ytm": ["<videoId>"],                     // otras canciones de YouTube Music de esta grabación
+          "files": ["Serie/…/otra copia.m4a"] }     // otros archivos de Biblioteca de esta grabación
+```
+
+Si la grabación está en Biblioteca, va además una línea por cada `videoId` que `song-links.json` no tiene, con el
+mismo `group` que el `set`:
+
+```jsonc
+{ "id": "e-…", "at": 1766504331000, "via": "phone", "series": "anime/yawara", "seriesName": "Yawara!",
+  "op": "link", "rec": "bc:<BITCHORD_ID>", "y": "<videoId>", "group": "…" }
+```
+
+- El Mac añade `y` a esa grabación en `song-links.json` antes de generar. No lo hace, y lo anota en `failed`, si
+  `y` ya es de otra grabación o si la versión o la duración no cuadran.
+- `op: "unlink"`, con los mismos campos, lo deshace (`undoes` dice cuál).
+- `catalog/videos/` lleva todos los `y` de cada grabación, los de `also.ytm` y los de `versions`, no solo el
+  `ytm.videoId` de la página.
+
+**Otra versión de la canción** (TV, en directo, de otro artista…). Un `set` que la añade a `entry.versions`: un
+objeto `song` completo, con su propio `rec`, `library`, `ytm`, `seconds` y `version` (`tv_size`, `live`, `cover`,
+`remix`, `instrumental`, `karaoke`, `localized`; sin `version` si no se sabe cuál es). La `song` principal no
+cambia. Una versión **nunca** se une al archivo ni a la entrada de `song-links.json` de la original, ni cuenta
+como duplicada de ella. En la app sale en «Cambiar versión».
+
 ### 8.2 Openings y endings nuevos, encontrados por la app
 
 Al abrir la página de un anime, si ha pasado al menos una semana desde la última comprobación de esa
