@@ -331,10 +331,6 @@ object DownloadUpgrader {
         }
     }
 
-    /** BitChord Audio: whether the download of [videoId] was made from your file in Biblioteca. */
-    fun isFromLibrary(videoId: String): Boolean =
-        com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(videoId) || prefs?.contains(LIB + videoId) == true
-
     /** BitChord Audio: [videoId]'s download was just made from [library] — nothing to make again; null: not from it, so an older one's mark goes. */
     fun markFromLibrary(videoId: String, library: String?) {
         if (library == null) {

@@ -629,61 +629,6 @@ object Downloads {
     }
 
     /**
-     * BitChord Audio: the same recording downloaded more than once under different ids
-     * («Plastic Love» three times: one YouTube release after another, each liked in turn) —
-     * only the best copy is kept (the one made from your file in Biblioteca, then the higher
-     * bitrate as its file says, then the bigger file; see [RepeatedDownloads]); the others are
-     * deleted. Only copies song-links.json says are the same recording (its BITCHORD_ID), never
-     * ones that merely share a title, and only where a kept one plays for the deleted id too
-     * ([copiesOf]): any other was missed at the next look at the list, and downloaded again.
-     * @return how many files were deleted.
-     */
-    suspend fun deleteRepeatedRecordings(context: Context): Int = withContext(Dispatchers.IO) {
-        val meta = _savedMetadata.value
-        val saved = _saved.value
-        val groups = HashMap<String, MutableList<String>>()
-        for (id in saved.keys) {
-            val links = com.music.bitchord.data.library.LibraryLinks
-            val ref = runCatching { links.referenceOf(id) }.getOrNull() ?: continue
-            // A cover or another version tied to the record by mistake has no members: left alone.
-            if (runCatching { links.membersOf(id) }.getOrDefault(emptySet()).isEmpty()) continue
-            groups.getOrPut(ref) { ArrayList() } += id
-        }
-        val extra = LinkedHashSet<String>()
-        for ((ref, ids) in groups) {
-            if (ids.size < 2) continue
-            // One without its quality on record (a copy of a library file) is no worse for it: asked of the file.
-            val badges = ids.associateWith { id ->
-                meta[id]?.downloadFormat?.takeIf { it.isNotBlank() }
-                    ?: saved[id]?.let { uri -> runCatching { badgeOf(context, uri.toUri()) }.getOrNull() }
-            }
-            val copies = ids.mapNotNull { id ->
-                val uri = saved[id] ?: return@mapNotNull null
-                RepeatedDownloads.Copy(
-                    id = id,
-                    uri = uri,
-                    fromLibrary = DownloadUpgrader.isFromLibrary(id),
-                    // A FLAC is never the copy kept: Biblioteca and the phone keep none.
-                    flac = badges[id].orEmpty().contains("FLAC", true) || Uri.decode(uri).endsWith(".flac", true),
-                    kbps = KBPS_BADGE.find(badges[id].orEmpty())?.groupValues?.get(1)?.toIntOrNull(),
-                    size = uri.toUri().takeIf { it.scheme == "file" }?.path?.let(::File)?.length() ?: 0L,
-                )
-            }
-            val deletable = RepeatedDownloads.toDelete(copies) { id, other ->
-                // Their own lengths too: a live and its studio song under one reference are two songs.
-                other in copiesOf(id, saved) && sameLength(id, other, meta[id]?.durationText?.let(::secondsOf))
-            }
-            for ((gone, kept) in deletable) {
-                extra += gone
-                Log.d(TAG, "repeated download of $ref: kept $kept (${badges[kept] ?: "?"}), deleting $gone (${badges[gone] ?: "?"}) '${meta[gone]?.title}'")
-            }
-        }
-        val deleted = deleteAll(context, extra).size
-        if (deleted > 0) Log.d(TAG, "repeated downloads: $deleted copies of a recording already downloaded deleted")
-        deleted
-    }
-
-    /**
      * Drop the record for [videoId] because a read of the file it names has
      * just failed.
      *
