@@ -7,6 +7,7 @@ import com.music.bitchord.data.names.NameSources
 import com.music.bitchord.data.names.NameSources.objects
 import com.music.bitchord.data.sources.OwnFileMatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
@@ -67,21 +68,115 @@ object SongFamily {
     /**
      * [song]'s other performances: the same artist's (or a related one's — a unit, a
      * project) other recordings — live, acoustic, remix, other concerts — and other
-     * artists' versions a tribute or covers release vouches for. A live recording of the
-     * same title in your own music counts whoever is credited.
+     * artists' versions something vouches for: a tribute or covers release says so, or
+     * the artist is one of [vouched] (who sang the original, who recorded the same work).
+     * A live recording of the same title in your own music counts whoever is credited.
+     *
+     * In order: the artist's own, then who sang the original, then the other artists by
+     * how much they are played, and last the karaoke and tribute copies.
      */
-    fun performancesAmong(song: Song, pool: List<Song>, own: Set<String>): List<Song> =
-        pool.asSequence()
-            .filter { it.videoId != song.videoId && !it.isVideo }
-            .filter { sameTitle(song.title, it.title) }
-            .filter {
-                OwnFileMatcher.sameArtist(song.artist, it.artist) || relatedArtist(song.artist, it.artist) || coverOf(song, it) ||
-                    (it.videoId in own && "live" in OwnFileMatcher.kindsOf(it.title, it.albumName))
+    fun performancesAmong(song: Song, pool: List<Song>, own: Set<String>, vouched: Collection<String> = emptyList()): List<Song> {
+        val titled = pool.filter { it.videoId != song.videoId && !it.isVideo && sameTitle(song.title, it.title) }
+        val first = originals(song, titled, vouched)
+        val sure = first + vouched
+        fun mine(s: Song) = OwnFileMatcher.sameArtist(song.artist, s.artist) || relatedArtist(song.artist, s.artist)
+        fun oneOf(names: Collection<String>, s: Song) = names.any { OwnFileMatcher.sameArtist(it, s.artist) }
+
+        // The original and the other artists' real versions: one copy each, the studio one first.
+        // Two artists are two recordings, even when both last the same.
+        val others = titled.filter { !imitation(it) && !mine(it) && oneOf(sure, it) }
+            .sortedWith(
+                compareBy<Song> { OwnFileMatcher.kindsOf(it.title, it.albumName).size }
+                    .thenBy { if (it.videoId in own) 0 else 1 }
+                    .thenByDescending { it.plays ?: 0L },
+            )
+            .fold(ArrayList<Song>()) { kept, s -> if (kept.none { OwnFileMatcher.sameArtist(it.artist, s.artist) }) kept += s; kept }
+        val copies = titled.filter { s ->
+            !mine(s) && !oneOf(others.map { it.artist }, s) &&
+                (coverOf(song, s) && ofThisSong(song, s, sure) || (s.videoId in own && "live" in OwnFileMatcher.kindsOf(s.title, s.albumName)))
+        }
+        fun different(s: Song) = !OwnFileMatcher.sameRecording(song.title, song.albumName, seconds(song), s.title, s.albumName, seconds(s))
+
+        val rank = compareBy<Song> { s ->
+            when {
+                mine(s) -> 0
+                oneOf(first, s) && !imitation(s) -> 1
+                !imitation(s) -> 2
+                else -> 3
             }
-            .filter { !OwnFileMatcher.sameRecording(song.title, song.albumName, seconds(song), it.title, it.albumName, seconds(it)) }
-            .distinctBy { OwnFileMatcher.kindsOf(it.title, it.albumName).sorted().joinToString() + "|" + it.albumName.orEmpty().lowercase() + "|" + ((seconds(it) ?: 0) / 3) }
+        }.thenByDescending { if (mine(it)) 0L else it.plays ?: 0L }
+        return (titled.filter { mine(it) && different(it) } + others + copies.filter(::different))
+            .distinctBy { it.videoId }
+            .sortedWith(rank)
+            .distinctBy { s ->
+                (if (mine(s) || imitation(s)) "" else OwnFileMatcher.key(s.artist) + "|") +
+                    OwnFileMatcher.kindsOf(s.title, s.albumName).sorted().joinToString() + "|" + s.albumName.orEmpty().lowercase() + "|" + ((seconds(s) ?: 0) / 3)
+            }
             .take(20)
-            .toList()
+    }
+
+    // ── BitChord Audio: whose song it is. A karaoke or tribute copy always says it; the
+    // original itself never does, so it is found through what the copies say. ─────────
+
+    private const val NAME = """['"‘“]?([^)\]}（）】"”•|~]+)"""
+    private val NAMES_ORIGINAL = listOf(
+        Regex("""\b(?:originally|as)\s+(?:performed|recorded|sung|made\s+(?:famous|popular))\s+by\s+$NAME""", RegexOption.IGNORE_CASE),
+        Regex("""\bin\s+the\s+style\s+of\s+$NAME""", RegexOption.IGNORE_CASE),
+        Regex("""\bmade\s+(?:famous|popular)\s+by\s+$NAME""", RegexOption.IGNORE_CASE),
+        Regex("""\btribute\s+to\s+$NAME""", RegexOption.IGNORE_CASE),
+        Regex("""(?:原曲|オリジナル)(?:歌手|アーティスト)?\s*[:：]\s*$NAME"""),
+    )
+    private val NAME_ENDS = Regex("""\s*[,:]?\s*(?:\bvol(?:ume)?\b|\bpt\b|\bpart\b|\s[-–—]\s|\bkaraoke\b|\binstrumental\b).*$""", RegexOption.IGNORE_CASE)
+    private val SOUNDS_LIKE = Regex("""\bsound[\s-]?a[\s-]?likes?\b|\bbacking tracks?\b""", RegexOption.IGNORE_CASE)
+
+    /** The artist [s]'s title or album says the song is from: "(Originally Performed By X)", "A Tribute to X". */
+    internal fun originalNamedBy(s: Song): String? = listOf(s.title, s.albumName.orEmpty()).firstNotNullOfOrNull { text ->
+        NAMES_ORIGINAL.firstNotNullOfOrNull { it.find(text)?.groupValues?.get(1) }
+            ?.replace(NAME_ENDS, "")?.trim(' ', '\'', '’', '‘', ',', '.')?.takeIf { it.length >= 2 }
+    }
+
+    /** A copy made to pass for another's: karaoke, a tribute, a sound-alike. */
+    private fun imitation(s: Song): Boolean =
+        OwnFileMatcher.kindsOf(s.title, s.albumName).let { "tribute" in it || "karaoke" in it } ||
+            SOUNDS_LIKE.containsMatchIn(s.title + " " + s.albumName.orEmpty()) || originalNamedBy(s) != null
+
+    /**
+     * Whether a title is long enough that two songs hardly share it: "I Should Be So Lucky"
+     * is one song, "Happy" or "Without You" are many.
+     */
+    internal fun tellingTitle(title: String): Boolean {
+        val bare = com.music.bitchord.data.dna.SongDna.bareTitle(title)
+        return if (OwnFileMatcher.hasCjk(bare)) OwnFileMatcher.key(bare).length >= 6
+        else bare.split(Regex("""\s+""")).count { w -> w.any(Char::isLetterOrDigit) } >= 4
+    }
+
+    /**
+     * Who sang [song] first, other than its own artist, from what the copies in [titled] name.
+     * With a common title ([tellingTitle]) they may speak of another song: only a name that is
+     * also in [vouched] counts.
+     */
+    private fun originals(song: Song, titled: List<Song>, vouched: Collection<String>): List<String> {
+        val telling = tellingTitle(song.title)
+        return (listOf(song) + titled).mapNotNull(::originalNamedBy).distinctBy { OwnFileMatcher.key(it) }
+            .filter { n -> !OwnFileMatcher.sameArtist(n, song.artist) && (telling || vouched.any { OwnFileMatcher.sameArtist(it, n) }) }
+    }
+
+    /** A copy that names whose song it is, under a common title, is only a version when that is this song's family. */
+    private fun ofThisSong(song: Song, copy: Song, sure: Collection<String>): Boolean {
+        val named = originalNamedBy(copy) ?: return true
+        return tellingTitle(song.title) || OwnFileMatcher.sameArtist(named, song.artist) || sure.any { OwnFileMatcher.sameArtist(it, named) }
+    }
+
+    /** Artists known to have recorded this very song: Genius's "cover of", MusicBrainz's same work. */
+    private fun vouchedFor(song: Song): List<String> =
+        com.music.bitchord.data.dna.SongDna.cached(song)?.relations.orEmpty()
+            .filter { it.kind == com.music.bitchord.data.dna.SongDna.COVER_OF || it.kind == com.music.bitchord.data.dna.SongDna.COVERED_BY }
+            .map { it.artist }.filter { it.isNotBlank() } +
+            index[familyKey(song)]?.second.orEmpty().map { it.artist }
+
+    /** [others] without the artists whose version is already among [performances]. */
+    fun notAmong(others: List<Other>, performances: List<Song>): List<Other> =
+        others.filter { o -> performances.none { !imitation(it) && OwnFileMatcher.sameArtist(it.artist, o.artist) } }
 
     /** Ready at once when the background mapping ([mapAll]) has been through this song. */
     fun cachedPerformances(song: Song): List<Song>? {
@@ -102,25 +197,43 @@ object SongFamily {
         // Only those of its title: the rest of the library is never its other performance.
         runCatching { pool += com.music.bitchord.data.webdav.WebDavRepository.findAll { sameTitle(song.title, it.title) } }
         pool += OwnLibrary.uploads.value
-        // Asked with the artist, and by the title alone (other artists' versions).
-        val bare = song.title.replace(Regex("""\s*[(\[（【].*?[)\]）】]\s*"""), " ").trim()
-        val found = (withTimeoutOrNull(8_000) {
-            YtMusicRepository.search("${song.title} ${song.artist}", SearchFilter.SONGS).getOrNull()
-        }.orEmpty() + withTimeoutOrNull(8_000) {
-            YtMusicRepository.search(bare, SearchFilter.SONGS).getOrNull()
-        }.orEmpty()).mapNotNull { r ->
-            when (r) {
-                is SearchResult.Track -> r.song
-                is SearchResult.TopTrack -> r.song
-                else -> null
-            }
-        }
+        val found = found(song)
         pool += found
         val own = HashSet<String>().apply {
             com.music.bitchord.data.webdav.WebDavRepository.forEachLight { add(it.videoId) }
             OwnLibrary.uploads.value.forEach { add(it.videoId) }
         }
-        performancesAmong(song, pool, own).also { remember(song, perf = it) }
+        val vouched = vouchedFor(song)
+        // Named by the copies but not among what was found: asked for by name.
+        val missing = originals(song, pool.filter { sameTitle(song.title, it.title) }, vouched).take(2)
+            .filter { n -> pool.none { !it.isVideo && !imitation(it) && sameTitle(song.title, it.title) && OwnFileMatcher.sameArtist(n, it.artist) } }
+        for (n in missing) pool += songsFor("${com.music.bitchord.data.dna.SongDna.bareTitle(song.title)} $n")
+        performancesAmong(song, pool, own, vouched).also { remember(song, perf = it) }
+    }
+
+    /** What YouTube Music finds for [song], asked once for its performances and for who sang it first. */
+    private val foundFor = ConcurrentHashMap<String, kotlinx.coroutines.Deferred<List<Song>>>()
+
+    private suspend fun found(song: Song): List<Song> {
+        if (foundFor.size > 40) foundFor.clear()
+        // The night's mark (if any) goes along, so its YouTube requests are paced.
+        val mark = kotlin.coroutines.coroutineContext[YouTubeLimit.BackgroundKey] ?: kotlin.coroutines.EmptyCoroutineContext
+        // Asked with the artist, and by the title alone (other artists' versions).
+        val bare = song.title.replace(Regex("""\s*[(\[（【].*?[)\]）】]\s*"""), " ").trim()
+        val asked = foundFor.computeIfAbsent(song.videoId) {
+            bg.async(mark) { songsFor("${song.title} ${song.artist}") + songsFor(bare) }
+        }
+        return asked.await().also { if (it.isEmpty()) foundFor.remove(song.videoId, asked) }
+    }
+
+    private suspend fun songsFor(query: String): List<Song> = withTimeoutOrNull(8_000) {
+        YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull()
+    }.orEmpty().mapNotNull { r ->
+        when (r) {
+            is SearchResult.Track -> r.song
+            is SearchResult.TopTrack -> r.song
+            else -> null
+        }
     }
 
     // ── BitChord Audio: the family map — worked out in the background for your liked songs
@@ -294,8 +407,9 @@ object SongFamily {
         for (s in liked) {
             if (((index.slimOf(familyKey(s)) ?: 0) and 2) != 0) continue
             if (!NightShift.breathe(::wifi)) return false
+            // First who else recorded it: that decides which versions found count.
+            runCatching { byOtherArtists(s) }
             runCatching { performances(s) }
-            runCatching { remember(s, others = byOtherArtists(s)) }
             online++
             kotlinx.coroutines.delay(3_000)
         }
@@ -319,30 +433,41 @@ object SongFamily {
     /**
      * The same song recorded by other artists: [song]'s recording found on MusicBrainz, its
      * work (the composition), and every recording of that work credited to someone else.
-     * Nothing when MusicBrainz knows no work for it — a title alone is not enough.
+     * When that recording has no work of its own there, the original's is used. Nothing when
+     * MusicBrainz knows no work for either — a title alone is not enough.
      */
     suspend fun byOtherArtists(song: Song): List<Other> = withContext(Dispatchers.IO) {
         ensureLoaded()
         val cacheKey = OwnFileMatcher.key(song.title) + "|" + OwnFileMatcher.key(song.artist)
         worksCache[cacheKey]?.let { return@withContext it }
-        index[familyKey(song)]?.second?.let { return@withContext it }
-        val result = runCatching { lookUpWork(song) }.getOrNull().orEmpty()
+        // "None" is looked up again (once per run of the app): it may have been learnt with no answer.
+        index[familyKey(song)]?.second?.takeIf { it.isNotEmpty() }?.let { return@withContext it }
+        val result = lookUpWork(song) ?: return@withContext emptyList()
         worksCache[cacheKey] = result
         remember(song, others = result)
         result
     }
 
-    private suspend fun lookUpWork(song: Song): List<Other> {
+    /** Null when MusicBrainz didn't answer: that is not "nobody else recorded it". */
+    private suspend fun lookUpWork(song: Song): List<Other>? {
         val title = song.title.replace(Regex("""\s*[(\[（【].*?[)\]）】]\s*"""), " ").trim()
-        val names = listOf(title to song.artist)
+        val vouched = vouchedFor(song)
+        val first = originals(song, found(song).filter { sameTitle(song.title, it.title) }, vouched) +
+            com.music.bitchord.data.dna.SongDna.cached(song)?.relations.orEmpty()
+                .filter { it.kind == com.music.bitchord.data.dna.SongDna.COVER_OF && it.artist.isNotBlank() }.map { it.artist }
+        val names = (listOf(song.artist) + first).distinctBy { OwnFileMatcher.key(it) }.take(3)
+        var unanswered = false
         var workId: String? = null
-        for ((t, a) in names) {
+        for (a in names) {
+            val t = title
             val q = "recording:\"${NameSources.lucene(t)}\" AND artist:\"${NameSources.lucene(a.split(",", "&", " feat").first().trim())}\""
-            val found = NameSources.getJson(NameSources.mb("recording", "query" to q, "limit" to "8"), musicBrainz = true) ?: continue
+            val found = NameSources.getJson(NameSources.mb("recording", "query" to q, "limit" to "8"), musicBrainz = true)
+            if (found == null) { unanswered = true; continue }
             val recordings = found.optJSONArray("recordings").objects().filter { it.optInt("score") >= 85 }
             for (r in recordings.take(4)) {
                 val id = r.optString("id").takeIf { it.isNotBlank() } ?: continue
-                val rec = NameSources.getJson(NameSources.mb("recording/$id", "inc" to "work-rels"), musicBrainz = true) ?: continue
+                val rec = NameSources.getJson(NameSources.mb("recording/$id", "inc" to "work-rels"), musicBrainz = true)
+                if (rec == null) { unanswered = true; continue }
                 workId = rec.optJSONArray("relations").objects()
                     .firstOrNull { it.optString("target-type") == "work" }
                     ?.optJSONObject("work")?.optString("id")?.takeIf { it.isNotBlank() }
@@ -351,13 +476,14 @@ object SongFamily {
             if (workId != null) break
         }
         val work = workId ?: run {
+            if (unanswered) return null
             TrackLog.d(TAG, "song family: no MusicBrainz work for '${song.title}' — no versions by others shown")
             return emptyList()
         }
         val browse = NameSources.getJson(
             NameSources.mb("recording", "work" to work, "inc" to "artist-credits+releases", "limit" to "100"),
             musicBrainz = true,
-        ) ?: return emptyList()
+        ) ?: return null
         val others = browse.optJSONArray("recordings").objects().mapNotNull { r ->
             val credit = r.optJSONArray("artist-credit").objects().joinToString("") { c ->
                 c.optString("name") + c.optString("joinphrase")
@@ -365,7 +491,13 @@ object SongFamily {
             if (credit.isBlank() || OwnFileMatcher.sameArtist(song.artist, credit)) return@mapNotNull null
             val album = r.optJSONArray("releases").objects().firstOrNull()?.optString("title")
             Other(r.optString("title"), credit, album, null)
-        }.distinctBy { OwnFileMatcher.key(it.artist) }.take(25)
+        }.groupBy { OwnFileMatcher.key(it.artist) }.values
+            // Who sang it first, then who recorded it most, before the list is cut.
+            .sortedWith(
+                compareByDescending<List<Other>> { l -> first.any { OwnFileMatcher.sameArtist(it, l.first().artist) } }
+                    .thenByDescending { it.size },
+            )
+            .map { it.first() }.take(25)
         TrackLog.d(TAG, "song family: '${song.title}' — work $work, ${others.size} other artists")
         return others
     }

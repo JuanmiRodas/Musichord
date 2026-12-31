@@ -120,11 +120,12 @@ fun SongDnaPage(
     val albums by produceState(AlbumAppearances.known(song), song.videoId) {
         value = runCatching { AlbumAppearances.search(song) { value = it } }.getOrDefault(value)
     }
-    val performances by produceState(SongFamily.cachedPerformances(song), song.videoId) {
-        value = runCatching { SongFamily.performances(song) }.getOrDefault(value ?: emptyList())
-    }
     val others by produceState(SongFamily.cachedOthers(song), song.videoId) {
         value = runCatching { SongFamily.byOtherArtists(song) }.getOrDefault(value ?: emptyList())
+    }
+    // Who else recorded this very song decides which versions count: worked out again when that is known.
+    val performances by produceState(SongFamily.cachedPerformances(song), song.videoId, others, dna?.relations) {
+        value = runCatching { SongFamily.performances(song) }.getOrDefault(value ?: emptyList())
     }
     val file by produceState<List<Pair<Int, String>>?>(null, song.videoId) {
         value = withContext(Dispatchers.IO) { runCatching { fileRows(context, song) }.getOrDefault(emptyList()) }
@@ -289,7 +290,7 @@ fun SongDnaPage(
 
         // ── Other versions ──
         val perf = performances.orEmpty()
-        val oth = others.orEmpty()
+        val oth = SongFamily.notAmong(others.orEmpty(), perf)
         if (perf.isNotEmpty() || oth.isNotEmpty()) {
             item("versions") {
                 SectionCard(stringResource(R.string.song_dna_versions)) {

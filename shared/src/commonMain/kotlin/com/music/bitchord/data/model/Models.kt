@@ -151,6 +151,8 @@ data class Song(
     val feedbackToken: String? = null,
     /** BitChord Audio: set when a channel that isn't its artist's put the song up: see [UploadCredits]. */
     val upload: Upload? = null,
+    /** BitChord Audio: how many times it was played, as a YouTube Music search row says; null when it doesn't. */
+    val plays: Long? = null,
 ) {
     /** Legacy derived property: true if and only if [queueTier] is [QueueTier.AUTOPLAY]. */
     val fromAutoplay: Boolean get() = queueTier == QueueTier.AUTOPLAY

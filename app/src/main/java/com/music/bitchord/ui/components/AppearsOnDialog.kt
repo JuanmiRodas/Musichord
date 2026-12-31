@@ -58,11 +58,12 @@ fun AppearsOnHost(onOpenAlbum: (String, String, String?) -> Unit, onPlay: (Song)
     val albums by produceState(AlbumAppearances.known(song), song.videoId) {
         value = runCatching { AlbumAppearances.search(song) { value = it } }.getOrDefault(value)
     }
-    val performances by produceState(SongFamily.cachedPerformances(song), song.videoId) {
-        value = runCatching { SongFamily.performances(song) }.getOrDefault(value ?: emptyList())
-    }
     val others by produceState(SongFamily.cachedOthers(song), song.videoId) {
         value = runCatching { SongFamily.byOtherArtists(song) }.getOrDefault(value ?: emptyList())
+    }
+    // Who else recorded this very song decides which versions count: worked out again when that is known.
+    val performances by produceState(SongFamily.cachedPerformances(song), song.videoId, others) {
+        value = runCatching { SongFamily.performances(song) }.getOrDefault(value ?: emptyList())
     }
     AlertDialog(
         onDismissRequest = close,
@@ -97,7 +98,7 @@ fun AppearsOnHost(onOpenAlbum: (String, String, String?) -> Unit, onPlay: (Song)
                 }
                 Spacer(Modifier.height(16.dp))
                 Heading(stringResource(R.string.appears_on_other_artists))
-                val o = others
+                val o = others?.let { SongFamily.notAmong(it, performances.orEmpty()) }
                 when {
                     o == null -> Small(stringResource(R.string.appears_on_looking))
                     o.isEmpty() -> Small(stringResource(R.string.appears_on_no_work))

@@ -794,6 +794,9 @@ object InnertubeParser {
             feedbackToken = extractFeedbackToken(renderer),
             // BitChord Audio: an album row's own number (it starts again at 1 on each disc).
             trackNumber = renderer.o("index").runs().trim().toIntOrNull(),
+            plays = columns.drop(2).firstNotNullOfOrNull {
+                playCount(it.o("musicResponsiveListItemFlexColumnRenderer").o("text").runs())
+            },
         ).creditedTo(if (episode) null else uploaderIn(subtitleRuns, renderer.findString("musicVideoType"), artist))
     }
 
@@ -1851,6 +1854,24 @@ object InnertubeParser {
             """hours?|minutes?|seconds?)\b.*""",
         RegexOption.IGNORE_CASE,
     )
+    private val COUNT = Regex("""^\D{0,20}?(\d[\d.,\u00a0\u202f]*)\s*(mil\s*M|mil|mln|mrd|[KMB]|万|億)?(?![\p{L}&&[^回次]])""", RegexOption.IGNORE_CASE)
+
+    /** BitChord Audio: "33 M reproducciones", "2.3B plays", "5.9万 回再生" as a number; null for anything else (an album's name). */
+    internal fun playCount(text: String): Long? {
+        if (!PLAYS_WORD.containsMatchIn(text)) return null
+        val m = COUNT.find(text.trim()) ?: return null
+        val unit = when (m.groupValues[2].lowercase(Locale.ROOT).replace(Regex("""\s+"""), " ")) {
+            "" -> return m.groupValues[1].filter(Char::isDigit).toLongOrNull()
+            "k", "mil" -> 1_000.0
+            "万" -> 10_000.0
+            "m", "mln" -> 1_000_000.0
+            "億" -> 100_000_000.0
+            else -> 1_000_000_000.0
+        }
+        return m.groupValues[1].trimEnd('.', ',', '\u00a0', '\u202f').replace(',', '.').toDoubleOrNull()?.let { (it * unit).toLong() }
+    }
+    private val PLAYS_WORD = Regex("""\bplays?\b|reproducci|再生""", RegexOption.IGNORE_CASE)
+
     /** Header words that mark a page as a release, whose rows share its credit. */
     // BitChord Audio: in every language the app asks YouTube in — the header
     // reads "Álbum • ZARD" in Spanish, and an English-only list made every
