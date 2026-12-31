@@ -129,6 +129,7 @@ object WebDavRepository {
         com.music.bitchord.data.sources.PreferredSource.init(context)
         com.music.bitchord.data.sources.ArtistLinks.init(context)
         com.music.bitchord.data.sources.NotSame.init(context)
+        com.music.bitchord.data.sources.HeardLinks.init(context)
         // BitChord Audio: first, the stores below ask whether their data lives on the server.
         com.music.bitchord.data.library.SyncServer.init(context)
         com.music.bitchord.data.library.CloudDocs.init(context)

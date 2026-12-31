@@ -254,6 +254,7 @@ object SourceResolver {
             album = uri.getQueryParameter("l"),
             isExplicit = uri.getQueryParameter("e")?.let { it == "1" },
             isVideo = uri.getQueryParameter("m") == "1",
+            songId = com.music.bitchord.playback.mediaIdIn(uri),
         )
         if (!TrackMatcher.isPlaceholderArtist(target.artist)) return target
         // BitChord Audio: a row that lost its credit ("Unknown artist") is
@@ -403,6 +404,7 @@ object SourceResolver {
         // copy first; the first that qualifies plays.
         val request = requestForNow()
         for (file in OwnFileMatcher.matches(target.title, target.artist, target.durationSec, target.album).take(3)) {
+            if (if (youTubeRefused) NotSame.blocked(target.songId, file.videoId) else !mayStandFor(target, file)) continue
             val source = own.first()
             val found = runCatching { source.stream(file.videoId, request) }.getOrNull() ?: continue
             // BitChord Audio: with YouTube refusing it, your file is the copy — any quality.
@@ -443,6 +445,15 @@ object SourceResolver {
         return stream
     }
 
+    /** Whether [file] was heard to be the song asked for; when that isn't known, it is heard for next time. */
+    private fun mayStandFor(target: TrackMatcher.Target, file: com.music.bitchord.data.model.Song): Boolean {
+        val id = target.songId
+        if (target.isVideo) return !NotSame.blocked(id, file.videoId)
+        val answer = HeardLinks.answer(id, target.durationSec, target.album, file)
+        if (answer == HeardLinks.Answer.ASK && id != null) HeardLinks.ask(id, target.title, file.videoId)
+        return answer == HeardLinks.Answer.YES
+    }
+
     suspend fun mappedSaavnFor(videoId: String, target: TrackMatcher.Target): SourceStream? {
         if (target.title.isBlank() || target.isVideo) return null
         if (PreferredSource.get(target.title, target.artist) != null) return null
@@ -465,6 +476,7 @@ object SourceResolver {
         }
         val own = e.file?.takeIf { SourceMap.lookup(videoId)?.file == it }
         if (own != null && (e.lossless || e.kbps >= SourceMap.SAAVN_KBPS)) return null
+        if (!SourceMap.saavnMayPlay(videoId, target.title, saavnKey)) return null
         val (configId, trackId) = SourceRegistry.parseTrackKey(saavnKey) ?: return null
         val source = SourceRegistry.instance(configId) ?: return null
         val stream = runCatching { source.stream(trackId, requestForNow()) }.getOrNull() ?: return null
@@ -908,7 +920,7 @@ object SourceResolver {
     ): SourceStream? = noLossless(keep).let { keep -> coroutineScope {
         // BitChord Audio: a liked song worked out before (see SourceMap) —
         // your file or JioSaavn's 320 kbps, whichever is better, with no search.
-        videoId?.let { id -> runCatching { mappedForDownload(id, keep) }.getOrNull() }?.let { return@coroutineScope it }
+        videoId?.let { id -> runCatching { mappedForDownload(id, target, keep) }.getOrNull() }?.let { return@coroutineScope it }
         // BitChord Audio: your own file joins the comparison, found by the
         // own-file matcher, and the best bitrate wins — lossless first, your
         // file on a tie (it is the exact copy). Against YouTube alone it has
@@ -941,13 +953,21 @@ object SourceResolver {
      */
     private suspend fun mappedForDownload(
         videoId: String,
+        target: TrackMatcher.Target,
         keep: suspend (SourceStream) -> SourceStream?,
     ): SourceStream? {
         val e = SourceMap.entry(videoId) ?: return null
         if (e.file == null && !e.saavnChecked) return null
-        val own = e.file?.takeIf { SourceMap.lookup(videoId)?.file == it }
+        // BitChord Audio: both are matches by name: heard now, before the download is made from them.
+        val own = e.file?.takeIf { SourceMap.lookup(videoId)?.file == it }?.takeIf { id ->
+            SourceMap.fileSong(id)?.let { HeardLinks.confirm(videoId, target.title, target.durationSec, target.album, it) } == true
+        }
         val ownKbps = if (own != null && e.lossless) Int.MAX_VALUE else if (own != null) e.kbps else 0
-        val saavnKbps = if (e.saavn != null && AppSettings.jioSaavnDownloadsOn) SourceMap.SAAVN_KBPS else 0
+        val saavn = e.saavn?.takeIf { key ->
+            AppSettings.jioSaavnDownloadsOn && (own == null || (!e.lossless && e.kbps < SourceMap.SAAVN_KBPS)) &&
+                HeardLinks.confirm(videoId, target.title, null, null, com.music.bitchord.data.model.Song(videoId = key, title = target.title, artist = target.artist, thumbnailUrl = null))
+        }
+        val saavnKbps = if (saavn != null) SourceMap.SAAVN_KBPS else 0
         if (ownKbps == 0 && saavnKbps == 0) return null
         return if (ownKbps >= saavnKbps) {
             val source = SourceRegistry.configs.value.firstOrNull { it.kind == SourceKind.MY_LIBRARY }
@@ -955,7 +975,7 @@ object SourceResolver {
             source.stream(own ?: return null, StreamRequest.Best)?.let { keep(it.copy(sourceConfigId = it.sourceConfigId ?: source.configId)) }
                 ?.also { TrackLog.d(TAG, "download: from your library (mapped) at ${it.format.summary}") }
         } else {
-            val (configId, trackId) = SourceRegistry.parseTrackKey(e.saavn!!) ?: return null
+            val (configId, trackId) = SourceRegistry.parseTrackKey(saavn!!) ?: return null
             val source = SourceRegistry.instance(configId) ?: return null
             source.stream(trackId, StreamRequest.Best)?.let { keep(it.copy(sourceConfigId = it.sourceConfigId ?: configId)) }
                 ?.also { TrackLog.d(TAG, "download: from JioSaavn (mapped) at ${it.format.summary}") }
@@ -973,7 +993,7 @@ object SourceResolver {
         val chosen = (PreferredSource.get(target.title, target.artist) as? PreferredSource.File)?.id
         if (PreferredSource.prefersYouTube(target.title, target.artist)) return null
         val file = chosen ?: OwnFileMatcher.matches(target.title, target.artist, target.durationSec, target.album)
-            .firstOrNull()?.videoId ?: return null
+            .firstOrNull { HeardLinks.confirm(target.songId, target.title, target.durationSec, target.album, it) }?.videoId ?: return null
         val stream = source.stream(file, StreamRequest.Best) ?: return null
         return keep(stream.copy(sourceConfigId = stream.sourceConfigId ?: source.configId))
     }
@@ -1511,6 +1531,14 @@ object SourceResolver {
                     TrackMatcher.sharesArtist(matchOn.artist, it.artist) ||
                         OwnFileMatcher.sameArtist(matchOn.artist, it.artist) || ArtistLinks.linked(matchOn.artist, it.artist)
                 }
+            }
+            // BitChord Audio: never one set apart from the song, by you or by ear; and a file of yours
+            // only once heard.
+            target.songId?.let { id ->
+                matches = matches.filterNot {
+                    NotSame.blocked(id, it.videoId) || NotSame.blocked(id, SourceRegistry.trackKey(source.configId, SourceRegistry.parseTrackKey(it.videoId)?.second ?: it.videoId))
+                }
+                if (source.kind == SourceKind.MY_LIBRARY) matches = matches.filter { mayStandFor(target, it) }
             }
             // JioSaavn can return different audio under the same title and
             // artist on different releases. With no album on the requested

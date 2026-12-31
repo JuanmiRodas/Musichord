@@ -177,6 +177,9 @@ internal class OwnFirst(
                 com.music.bitchord.data.library.ArtistPages.prefersYouTube(song.videoId)
             ) return null
         }
+        (verdict as? OwnFileMatcher.Keep)?.unheard?.let {
+            com.music.bitchord.data.sources.HeardLinks.ask(song.videoId, song.title, it.videoId)
+        }
         return when (val v = verdict) {
             is OwnFileMatcher.Play -> if (v.file.videoId == song.videoId) null else v.file.also {
                 com.music.bitchord.data.LocalLikes.link(it, song)

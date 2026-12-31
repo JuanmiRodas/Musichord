@@ -806,7 +806,8 @@ object OwnFileMatcher {
     /** The file of yours to play for this song, or why there is none. */
     sealed interface Verdict
     data class Play(val file: Song) : Verdict
-    data class Keep(val reason: String) : Verdict
+    /** [unheard]: the file it would be, once heard to be the same recording ([HeardLinks]). */
+    data class Keep(val reason: String, val unheard: Song? = null) : Verdict
 
     fun decide(
         title: String,
@@ -864,6 +865,13 @@ object OwnFileMatcher {
             matches(title, artist, durationSec, album).firstOrNull { !NotSame.blocked(videoId, it.videoId) }
                 .also { found -> videoId?.let { SourceMap.record(it, found) } }
                 ?: return Keep("no file of yours matches ($librarySize songs in your library)")
+        }
+        // BitChord Audio: found by its name, it is only this song once both have been heard. A video
+        // has its own length and often its own mix: its names go on deciding.
+        if (!youTubeRefused && !videoUpload) when (HeardLinks.answer(videoId, durationSec, album, best)) {
+            HeardLinks.Answer.YES -> Unit
+            HeardLinks.Answer.NO -> return Keep("your file of that name is another recording")
+            HeardLinks.Answer.ASK -> return Keep("your file of that name hasn't been compared with this song yet", unheard = best)
         }
         if (youTubeRefused || pref == com.music.bitchord.data.settings.AppSettings.SOURCE_OWN_FIRST) return Play(best)
         val rank = qualityRank(best, durationSec)

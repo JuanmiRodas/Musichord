@@ -266,7 +266,10 @@ object SourceMap {
                             artist = file.artist.ifBlank { s.artist },
                         )
                     } else {
-                        OwnFileMatcher.kindsOf(s.title, s.albumName) == OwnFileMatcher.kindsOf(file.title, file.albumName) &&
+                        // Another upload may differ in length; more than this and it is another take.
+                        val its = seconds(s.durationText).takeUnless { s.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(s) }
+                        (its == null || seconds == null || kotlin.math.abs(its - seconds) <= HeardLinks.MAX_APART_SEC) &&
+                            OwnFileMatcher.kindsOf(s.title, s.albumName) == OwnFileMatcher.kindsOf(file.title, file.albumName) &&
                             !AlbumVersionContext.areIncompatibleAlbums(file.artist.ifBlank { s.artist }, s.albumName, file.albumName)
                     }
                 }
@@ -435,7 +438,7 @@ object SourceMap {
             val rowSec = row.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
                 ?.fold(0) { acc, p -> acc * 60 + p }
             val rowKeys = OwnFileMatcher.titleKeys(row.title) + runCatching { OwnFileMatcher.soundKeys(row.title) }.getOrDefault(emptySet())
-            return sec != null && rowSec != null && kotlin.math.abs(sec - rowSec) <= 3 &&
+            return !NotSame.blocked(s.videoId, row.videoId) && sec != null && rowSec != null && kotlin.math.abs(sec - rowSec) <= 3 &&
                 (OwnFileMatcher.sameArtist(s.artist, row.artist) || ArtistLinks.linked(s.artist, row.artist) ||
                     japaneseArtists.any { OwnFileMatcher.sameArtist(it, row.artist) }) &&
                 rowKeys.any { it in keys }
@@ -529,13 +532,21 @@ object SourceMap {
         if (!saavnPlayable()) return null
         ensureSaavn(song)
         val key = entries[song.videoId]?.saavn ?: return null
-        if (NotSame.blocked(song.videoId, key)) return null
+        if (!saavnMayPlay(song.videoId, song.title, key)) return null
         return song.copy(
             videoId = key,
             sourceQuality = "MP3 $SAAVN_KBPS kbps",
             localUri = null,
             isVideo = false,
         )
+    }
+
+    /** Whether JioSaavn's [key], found by name, artist and length, was heard to be [videoId]; if not known, it is heard for next time. */
+    fun saavnMayPlay(videoId: String, title: String, key: String): Boolean {
+        val copy = Song(videoId = key, title = title, artist = "", thumbnailUrl = null)
+        val answer = HeardLinks.answer(videoId, null, null, copy)
+        if (answer == HeardLinks.Answer.ASK) HeardLinks.ask(videoId, title, key)
+        return answer == HeardLinks.Answer.YES
     }
 
     /** What was playing turned out to be JioSaavn's copy of [videoId] (track key [saavnKey]). */

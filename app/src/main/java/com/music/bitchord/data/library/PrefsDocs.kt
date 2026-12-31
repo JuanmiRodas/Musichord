@@ -58,6 +58,7 @@ object PrefsDocs {
         "bitchord_youtube_twins",
         "bitchord_youtube_refused",
         "bitchord_verified_copies",
+        com.music.bitchord.data.sources.HeardLinks.PREFS,
         NOT_SAME,
     )
 

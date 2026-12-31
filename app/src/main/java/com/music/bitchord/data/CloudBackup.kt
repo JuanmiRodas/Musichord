@@ -46,6 +46,7 @@ object CloudBackup {
         "bitchord_youtube_twins",
         "bitchord_youtube_refused",
         "bitchord_verified_copies",
+        com.music.bitchord.data.sources.HeardLinks.PREFS,
         // BitChord Audio: un-likes and likes-again, with their times (merged: the latest wins).
         LikedMusicCache.UNLIKED_PREFS,
         LikedMusicCache.LIKED_AT_PREFS,

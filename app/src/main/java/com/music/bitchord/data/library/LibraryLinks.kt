@@ -162,7 +162,9 @@ object LibraryLinks {
         dir = context.filesDir
         helper = Helper(context.applicationContext)
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        NotSame.kinOf = ::kinOf
         scope.launch {
+            runCatching { NotSame.widenAgain() }
             // BitChord Audio: once, the copy older versions kept as one JSON file moves into the
             // database (read item by item), and the file goes.
             val kept = File(context.filesDir, CACHE)
@@ -291,6 +293,8 @@ object LibraryLinks {
         cache.evictAll()
         blockedKnown.evictAll()
         appliedFor = null
+        // What you set apart, for the copies these links know now.
+        runCatching { NotSame.widenAgain() }
         if (dropped > 0) TrackLog.d(TAG, "song links ($from): $dropped places by another artist left out of their recording")
         TrackLog.d(TAG, "song links ($from): $n recordings, $keys ids — $withYt with a YouTube song, $withVideo with its music video, $multi on more than one album, $withOld with old addresses, $blocked YouTube songs not played here (kept in the database, looked up per song)")
         _version.value = _version.value + 1
@@ -410,6 +414,17 @@ object LibraryLinks {
         out.addAll(rec.old)
         rec.ytm.filterNot { otherRecording(rec, it, liked) }.forEach(out::add)
         return out.filterTo(LinkedHashSet()) { it == id || !NotSame.blocked(id, it) }
+    }
+
+    /** Every id of the recording of [id], for [NotSame]: whatever was set apart from it stays out there. */
+    private fun kinOf(id: String): NotSame.Kin? {
+        val rec = recFor(id) ?: return null
+        val liked = likedById()
+        val files = (listOf(rec.file) + rec.also).mapNotNull(::fileIdOf) + rec.old
+        val songs = rec.ytm.filterNot { otherRecording(rec, it, liked) }
+        // Tied to it by the links and clearly another recording: it answers for itself only.
+        if (id in rec.ytm && id !in songs) return null
+        return NotSame.Kin(rec.id, (files + songs).toSet(), isFile = !LocalLikes.isYouTubeId(id))
     }
 
     private fun likedById(): Map<String, Song> = LikedMusicCache.byId()

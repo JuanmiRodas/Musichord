@@ -54,6 +54,8 @@ object TrackMatcher {
         val isExplicit: Boolean? = null,
         /** Music-video timing includes visual intros/outros that catalogue audio omits. */
         val isVideo: Boolean = false,
+        /** BitChord Audio: the queued song's own id, so a copy set apart from it is never matched to it again. */
+        val songId: String? = null,
     )
 
     fun targetOf(song: Song) = Target(
@@ -63,6 +65,7 @@ object TrackMatcher {
         song.albumName,
         song.isExplicit,
         song.isVideo,
+        song.videoId,
     )
 
     // ── Asking ──────────────────────────────────────────────────────────────

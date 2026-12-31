@@ -283,7 +283,10 @@ object DownloadUpgrader {
                 val matched = if (linked == null || flacPath(linked)) runCatching {
                     val secs = song.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }?.fold(0) { a, p -> a * 60 + p }?.takeIf { it > 0 }
                     com.music.bitchord.data.sources.OwnFileMatcher.matches(song.title, song.artist, secs, song.albumName)
-                        .firstOrNull { com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(it.videoId) && !flacPath(it.videoId) }?.videoId
+                        .firstOrNull {
+                            com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(it.videoId) && !flacPath(it.videoId) &&
+                                com.music.bitchord.data.sources.HeardLinks.confirm(song.videoId, song.title, secs, song.albumName, it)
+                        }?.videoId
                 }.getOrNull() else null
                 val library = linked?.takeUnless(::flacPath) ?: matched
                 if (library == null) {
@@ -388,7 +391,7 @@ object DownloadUpgrader {
     private suspend fun upgrade(context: Context, song: com.music.bitchord.data.model.Song): Boolean {
         val seconds = song.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
             ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
-        val target = TrackMatcher.Target(title = song.title, artist = song.artist, album = song.albumName, durationSec = seconds)
+        val target = TrackMatcher.Target(title = song.title, artist = song.artist, album = song.albumName, durationSec = seconds, songId = song.videoId)
         val found = runCatching { SourceResolver.forDownload(target, videoId = song.videoId) }.getOrNull() ?: return false
         val had = savedKbps(song.downloadFormat) ?: 0
         val better = found.format.isLossless == true || (found.format.kbps ?: 0) >= had + MIN_GAIN_KBPS

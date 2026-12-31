@@ -247,10 +247,13 @@ object AudioCheck {
     }
 
     /** The lowest share of differing bits over every shift up to ±15 s. */
-    internal fun bestBer(a: IntArray, b: IntArray): Double? {
+    internal fun bestBer(a: IntArray, b: IntArray): Double? = bestLag(a, b)?.second
+
+    /** The shift at which the two are most alike, and their share of differing bits there. */
+    private fun bestLag(a: IntArray, b: IntArray): Pair<Int, Double>? {
         val maxLag = (15.0 * RATE / HOP).toInt()
         val minOverlap = (20.0 * RATE / HOP).toInt()
-        var best: Double? = null
+        var best: Pair<Int, Double>? = null
         for (lag in -maxLag..maxLag) {
             val startA = max(0, lag)
             val startB = max(0, -lag)
@@ -259,9 +262,46 @@ object AudioCheck {
             var wrong = 0L
             for (i in 0 until n) wrong += Integer.bitCount(a[startA + i] xor b[startB + i])
             val ber = wrong / (32.0 * n)
-            if (best == null || ber < best) best = ber
+            if (best == null || ber < best.second) best = lag to ber
         }
         return best
+    }
+
+    /** What [compare] heard: the whole's bit error, and that of the 10 seconds least alike. */
+    internal class Told(val what: Verdict, val ber: Double, val worst: Double)
+
+    /**
+     * BitChord Audio: whether two files are one recording: lined up over their openings, and then
+     * compared 10 seconds at a time. A karaoke, or a verse sung anew over the same backing, is alike
+     * as a whole and not in the seconds that are sung. Null when either can't be read.
+     */
+    internal fun compare(one: File, other: File): Told? {
+        val a = print(FileSource(one)) ?: return null
+        val b = print(FileSource(other)) ?: return null
+        return compare(a, b)
+    }
+
+    internal fun compare(a: IntArray, b: IntArray): Told? {
+        val (lag, ber) = bestLag(a, b) ?: return null
+        val startA = max(0, lag)
+        val startB = max(0, -lag)
+        val n = min(a.size - startA, b.size - startB)
+        val ten = (10.0 * RATE / HOP).toInt()
+        // The very worst isn't counted: silence is like nothing, and there is some at one end or the other.
+        val parts = (0..n - ten step ten).map { from ->
+            var wrong = 0L
+            for (i in from until from + ten) wrong += Integer.bitCount(a[startA + i] xor b[startB + i])
+            wrong / (32.0 * ten)
+        }
+        val worst = parts.sortedDescending().let { it.getOrNull(1) ?: it.first() }
+        return Told(
+            when {
+                ber > OTHER_ABOVE -> Verdict.DIFFERENT
+                ber <= REPLACE_BELOW && worst <= SAME_BELOW -> Verdict.SAME
+                else -> Verdict.UNKNOWN
+            },
+            ber, worst,
+        )
     }
 
     private fun fft(re: FloatArray, im: FloatArray) {

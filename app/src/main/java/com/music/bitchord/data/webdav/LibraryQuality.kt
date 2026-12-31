@@ -79,6 +79,9 @@ object LibraryQuality {
                 com.music.bitchord.data.NightShift.work("downloads from your library") {
                 if (AppSettings.meteredConnection.value == false && WebDavRepository.isConfigured()) {
                     runCatching { correctNight() }.onFailure { TrackLog.w(TAG, "library quality: corrections: ${it.message}") }
+                    runCatching {
+                        com.music.bitchord.data.sources.HeardLinks.review(com.music.bitchord.data.LikedMusicCache.likedSongs.value, LINKS_A_NIGHT) { com.music.bitchord.data.NightShift.breathe() }
+                    }.onFailure { TrackLog.w(TAG, "library quality: links: ${it.message}") }
                     runCatching { upgradeNight() }.onFailure { TrackLog.w(TAG, "library quality: ${it.message}") }
                     runCatching { writeTodo() }.onFailure { TrackLog.w(TAG, "library quality: to-do not written: ${it.message}") }
                 }
@@ -415,6 +418,8 @@ object LibraryQuality {
 
     /** BitChord Audio: downloads taken back by name heard in one night, at most. */
     private const val ADOPTED_A_NIGHT = 40
+    /** Links made by name heard in one turn, at most (some 15 s each, the pauses included). */
+    private const val LINKS_A_NIGHT = 60
 
     private fun losslessName(id: String): Boolean =
         java.net.URLDecoder.decode(id.substringBefore('?').replace("+", "%2B"), "UTF-8").substringAfterLast('.').lowercase() in setOf("flac", "wav", "aiff", "aif", "alac")
