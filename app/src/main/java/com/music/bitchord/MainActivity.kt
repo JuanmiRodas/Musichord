@@ -2907,7 +2907,7 @@ private fun BitChordApp(
         LaunchedEffect(Unit) {
             com.music.bitchord.data.webdav.PcloudAlbums.opens.collect { (id, s) ->
                 dismissPlayer()
-                viewModel.openDetail(id, s.albumName ?: s.title, s.artist, s.thumbnailUrl, BrowseType.ALBUM)
+                viewModel.openAlbumOf(id, s)
             }
         }
         NowPlayingScreen(
@@ -3091,13 +3091,7 @@ private fun BitChordApp(
             // returns there.
             onOpenAlbum = { id ->
                 dismissPlayer()
-                viewModel.openDetail(
-                    id,
-                    song.albumName ?: song.title,
-                    song.artist,
-                    song.thumbnailUrl,
-                    BrowseType.ALBUM,
-                )
+                viewModel.openAlbumOf(id, song)
             },
             // A credit with a channel id opens that channel straight away.
             // YouTube does not give one to every credited artist - on a two-artist
@@ -5119,12 +5113,9 @@ private fun BitChordApp(
                     }
                 },
                 onOpenAlbum = { id ->
-                    openPage(
-                        id,
-                        song.albumName ?: song.title,
-                        song.artist,
-                        BrowseType.ALBUM,
-                    )
+                    songActions = null
+                    dismissPlayer()
+                    viewModel.openAlbumOf(id, song)
                 },
                 onOpenArtist = { id ->
                     openPage(id, song.artist, context.getString(R.string.artist), BrowseType.ARTIST)
@@ -5450,7 +5441,7 @@ private fun BitChordApp(
                             song.albumId?.let { id ->
                                 songActions = null
                                 dismissPlayer()
-                                viewModel.openDetail(id, song.albumName ?: song.title, song.artist, song.thumbnailUrl, BrowseType.ALBUM)
+                                viewModel.openAlbumOf(id, song)
                             }
                         },
                     ) { song ->
@@ -5532,7 +5523,7 @@ private fun BitChordApp(
                     song.albumId?.let { id ->
                         songActions = null
                         dismissPlayer()
-                        viewModel.openDetail(id, song.albumName ?: song.title, song.artist, song.thumbnailUrl, BrowseType.ALBUM)
+                        viewModel.openAlbumOf(id, song)
                     }
                 },
             ) { song ->

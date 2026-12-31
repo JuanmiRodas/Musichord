@@ -4388,6 +4388,13 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /**
+     * BitChord Audio: the album [id] that [song] was found on. A song that names no album leaves the
+     * title empty until the page says its own: the song's title is never an album's.
+     */
+    fun openAlbumOf(id: String, song: Song) =
+        openDetail(id, song.albumName.orEmpty().trim(), song.artist, song.thumbnailUrl, BrowseType.ALBUM)
+
     fun openDetail(
         browseId: String,
         title: String,
@@ -4742,6 +4749,14 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     }
                 }
+            }
+            // BitChord Audio: opened with no title and none came with the page (offline, one of
+            // yours): the name the album goes by here.
+            if (title.isBlank() && name.isNullOrBlank() && resolved == BrowseType.ALBUM) {
+                name = com.music.bitchord.data.OwnLibrary.albumNameOf(browseId)
+                    ?: LocalGroups.albumNameOf(browseId)
+                    ?: withContext(Dispatchers.IO) { runCatching { com.music.bitchord.data.library.Releases.cachedAlbum(browseId)?.title }.getOrNull() }
+                    ?: com.music.bitchord.data.webdav.PcloudAlbums.nameOn((pageState as? UiState.Success)?.data.orEmpty())
             }
             // Update by id — the user may have pushed another page meanwhile.
             // A page showing its downloaded copy takes only a real listing: a

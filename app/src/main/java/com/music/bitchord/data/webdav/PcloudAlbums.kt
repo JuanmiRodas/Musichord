@@ -162,17 +162,39 @@ object PcloudAlbums {
         }
         val key = "song|" + song.videoId
         if (ytAlbums[key] == NONE) return null
-        val title = song.title.replace(Regex("""\s*[(\[].*?[)\]]"""), "").trim()
+        val title = song.title.replace(NOTES, "").trim()
         val artist = song.artist.substringBefore(',').trim()
         val hit = com.music.bitchord.data.YtMusicRepository.search("$title $artist", com.music.bitchord.data.model.SearchFilter.SONGS)
             .getOrElse { return null }.mapNotNull { (it as? com.music.bitchord.data.model.SearchResult.Track)?.song }
             .firstOrNull { s ->
-                s.albumId?.startsWith("MPREb") == true &&
-                    s.title.lowercase().filter { it.isLetterOrDigit() } == title.lowercase().filter { it.isLetterOrDigit() } &&
-                    OwnFileMatcher.sameArtist(song.artist, s.artist)
+                s.albumId?.startsWith("MPREb") == true && isTake(song, s)
             }
         TrackLog.d("BitChord", "album of '${song.title}' (no album name): " + (hit?.let { "${it.albumName} on YouTube Music" } ?: "not found"))
         ytAlbums[key] = hit?.albumId ?: NONE
         return hit?.albumId
     }
+
+    /**
+     * Whether [found], a song of YouTube Music's, is [song]: the title and artist, the same kind of
+     * recording (a demo isn't on the studio album), and for a file of yours the same length too. A
+     * YouTube video keeps its own length: its opening and ending aren't the song's.
+     */
+    internal fun isTake(song: Song, found: Song): Boolean {
+        fun plain(t: String) = t.lowercase().filter { it.isLetterOrDigit() }
+        if (plain(song.title.replace(NOTES, "")) != plain(found.title) || !OwnFileMatcher.sameArtist(song.artist, found.artist)) return false
+        if (OwnFileMatcher.kindsOf(song.title, null) != OwnFileMatcher.kindsOf(found.title, null)) return false
+        if (com.music.bitchord.data.LocalLikes.isYouTubeId(song.videoId)) return true
+        val a = seconds(song) ?: return true
+        val b = seconds(found) ?: return true
+        return OwnFileMatcher.sameLength(a, b)
+    }
+
+    /** The album most of [songs] name, for a page that came with no title. */
+    internal fun nameOn(songs: List<Song>): String? =
+        songs.mapNotNull { it.albumName?.trim()?.takeIf(String::isNotEmpty) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+
+    private val NOTES = Regex("""\s*[(\[].*?[)\]]""")
+
+    private fun seconds(s: Song): Int? = s.durationText?.split(':')?.map { it.trim().toIntOrNull() ?: return null }
+        ?.fold(0) { t, n -> t * 60 + n }?.takeIf { it > 0 }
 }
