@@ -244,6 +244,15 @@ object TrackMatcher {
         val effectiveVersions = got.versions + (albumMarks intersect NOVOCAL_TAKES) +
             (albumMarks intersect wanted.versions)
         if (wanted.versions != effectiveVersions) return null
+        // BitChord Audio: the same release in another take ("Nocturnal" and "Nocturnal (Versión
+        // Acústica)") says it only in its own name: its rows are titled as the originals.
+        if (!target.album.isNullOrBlank() && !candidate.albumName.isNullOrBlank()) {
+            val wantedAlbum = parseTitle(target.album)
+            val gotAlbum = parseTitle(candidate.albumName)
+            if (wantedAlbum.core.isNotBlank() && wantedAlbum.core == gotAlbum.core &&
+                ((gotAlbum.versions - wantedAlbum.versions) intersect WHOLE_RELEASE_TAKES).any { it !in wanted.versions }
+            ) return null
+        }
         // A karaoke / off-vocal / "originally sung by" row is never the song,
         // nor the song it — checked on the raw title and album, since the
         // catalogues spell it inside compounds the word split can't see
@@ -507,8 +516,13 @@ object TrackMatcher {
             .map { it.replace(NON_ALNUM, "") }
             .filter { it.isNotEmpty() }
         if (words.isEmpty()) return
-        if (words.joinToString("") in NEUTRAL_SEGMENTS) return
-        val marks = words.filter { it in VERSION_WORDS }
+        if (words.joinToString("") in NEUTRAL_SEGMENTS || foldLatin(words.joinToString("")) in NEUTRAL_SEGMENTS) return
+        // BitChord Audio: a take named in Spanish is the same take: "(Versión Acústica)" is "(Acoustic Version)".
+        val marks = words.mapIndexedNotNull { i, w ->
+            w.takeIf { it in VERSION_WORDS } ?: foldLatin(w).let { f ->
+                SPANISH_TAKES[f] ?: "live".takeIf { f == "vivo" && words.getOrNull(i - 1) == "en" }
+            }
+        }
         if (marks.isNotEmpty()) {
             versions += marks
             return
@@ -1047,6 +1061,14 @@ object TrackMatcher {
         "커버", "라이브", "리믹스",
     )
 
+    /** BitChord Audio: takes as releases in Spanish name them, without accents, by the word [VERSION_WORDS] has for them. */
+    private val SPANISH_TAKES = mapOf(
+        "acustico" to "acoustic", "acustica" to "acoustic", "acusticos" to "acoustic", "acusticas" to "acoustic",
+        "directo" to "live", "concierto" to "concert", "version" to "version", "maqueta" to "demo",
+        "remezcla" to "remix", "sinfonico" to "symphonic", "sinfonica" to "symphonic",
+        "orquestal" to "orchestral", "sesion" to "session", "sesiones" to "sessions",
+    )
+
     /**
      * The [VERSION_WORDS] that are a take even printed bare at the end of a
      * title ("Kizuna No Kiseki Instrumental"). The rest are real title words
@@ -1070,6 +1092,9 @@ object TrackMatcher {
         "instrumental", "karaoke", "acapella", "acappella", "backing", "stems", "stem",
     )
 
+    /** BitChord Audio: takes a whole release is made of. */
+    private val WHOLE_RELEASE_TAKES = setOf("acoustic", "live", "unplugged", "orchestral", "symphonic", "demo", "アコースティック", "ライブ")
+
     /**
      * Asides that read like a version and describe the ordinary release. The
      * exception list to [VERSION_WORDS] — without it, "Song (Album Version)"
@@ -1080,6 +1105,9 @@ object TrackMatcher {
         "radioversion", "radioedit", "stereoversion", "monoversion",
         "studioversion", "fullversion", "standardversion", "explicitversion",
         "deluxeversion", "originaltrack",
+        "versionoriginal", "versionalbum", "versiondelalbum", "versiondealbum",
+        "versionsingle", "versiondelsingle", "versionestudio", "versiondeestudio",
+        "versioncompleta", "versionradio",
     )
 
     /** Where YouTube Music prints a type instead of an artist: "… — Música". */

@@ -1207,6 +1207,7 @@ object Downloads {
      */
     internal suspend fun replaceWith(context: Context, videoId: String, file: File, format: String, keepOld: Boolean = false): Boolean = withContext(Dispatchers.IO) {
         val old = _saved.value[videoId] ?: return@withContext false
+        noteOrigin(videoId, null) // It says so itself: "(your library)".
         // BitChord Audio: saved where every download goes — Music/BitChord/<Artist>/<Album>/,
         // named as Biblioteca names it — checked before the old file goes. Only when that can't
         // be done does it stay inside the app, as before.
@@ -1853,6 +1854,7 @@ object Downloads {
                         )
                     }
                     remember(song, track, savedUri, route.downloadFormat)
+                    noteOrigin(id, route.origin)
                     DownloadSession.done(id)
                     clear(id)
                     Log.d(TAG, "saved offline ${if (manifest.dash) "DASH" else "HLS"} package for $name")
@@ -1877,6 +1879,7 @@ object Downloads {
                 val savedUri = destination.commit()
                 pending = null
                 remember(song, track, savedUri, route.downloadFormat, artworkUri)
+                noteOrigin(id, route.origin)
                 DownloadUpgrader.markFromLibrary(id, route.fromLibrary)
                 DownloadSession.done(id)
                 clear(id)
@@ -1919,12 +1922,15 @@ object Downloads {
         val offlineHls: Manifest? = null,
         /** BitChord Audio: the library file's id when this is a copy of it. */
         val fromLibrary: String? = null,
+        /** BitChord Audio: who gives the bytes, kept with the download ([originOf]). */
+        val origin: String = DownloadOrigin.CACHE,
         val write: suspend (OutputStream, (written: Long, total: Long) -> Unit) -> Unit,
     )
 
     /** BitChord Audio: a copy of the library's own file — saved as it is, not retagged. */
     private fun Route.untouched(url: String? = null): Route = Route(
         fromLibrary = url?.let { com.music.bitchord.data.webdav.WebDavConfig.idFor(it) },
+        origin = DownloadOrigin.LIBRARY,
         // The library file's own extension when it is the same kind of file (.opus for an Ogg).
         extension = url?.substringAfterLast('/')?.substringAfterLast('.', "")?.lowercase(java.util.Locale.ROOT)
             ?.takeIf { (it == extension) || (it == "opus" && extension == "ogg") || (it == "m4b" && extension == "m4a") } ?: extension, mimeType = mimeType, describe = "$describe, from the library",
@@ -1999,7 +2005,8 @@ object Downloads {
                 sourceRoute(context, track, kept)?.let { return it }
             }
         }
-        fromSources(track, quality)?.let { kept ->
+        // BitChord Audio: once a source gave another song's sound for this one, only YouTube's own is asked.
+        if (!onlyYouTube(track.videoId)) fromSources(track, quality)?.let { kept ->
             sourceRoute(context, track, kept)?.let { return it }
         }
         if (!DownloadSkips.allowed(DownloadSkips.Choice.YOUTUBE)) {
@@ -2018,6 +2025,7 @@ object Downloads {
             extension = stream.downloadExtension,
             mimeType = stream.downloadMimeType,
             describe = "${stream.kbps}kbps ${stream.mimeType}",
+            origin = DownloadOrigin.YOUTUBE,
             downloadFormat = youtubeDownloadBadge(stream.downloadExtension, stream.kbps),
             write = { sink, onProgress ->
                 Downloader.fetch(track.videoId, stream, quality.maxKbps, requireM4a, sink, onProgress)
@@ -2043,6 +2051,7 @@ object Downloads {
                 extension = probe.container.extension,
                 mimeType = probe.container.mimeType,
                 describe = stream.format.summary,
+                origin = originName(stream),
                 downloadFormat = stream.format.downloadBadge(),
                 write = { sink, onProgress ->
                     Downloader.fetchDirect(stream.url, stream.headers, sink, onProgress)
@@ -2063,6 +2072,7 @@ object Downloads {
                         extension = assembled.extension,
                         mimeType = assembled.mimeType,
                         describe = "${stream.format.summary} (assembled from ${if (dash) "DASH" else "HLS"})",
+                        origin = originName(stream),
                         downloadFormat = stream.format.downloadBadge(),
                         write = { sink, onProgress ->
                             ManifestFile.write(
@@ -2084,6 +2094,7 @@ object Downloads {
                         extension = "m3u8",
                         mimeType = "application/vnd.apple.mpegurl",
                         describe = stream.format.summary,
+                        origin = originName(stream),
                         downloadFormat = stream.format.downloadBadge(),
                         offlineHls = Manifest(stream.url, stream.headers, dash = dash),
                         write = { sink, onProgress ->
@@ -2370,6 +2381,31 @@ object Downloads {
     private fun adoptingRefused(videoId: String): Boolean =
         adoptedPrefs()?.getStringSet(KEY_NO_ADOPT, emptySet())?.contains(videoId) == true
 
+    // ---- Where each download came from -----------------------------------------------------------
+
+    private const val ORIGIN = "from:"
+    private const val KEY_ONLY_YOUTUBE = "only_youtube"
+
+    private fun originName(stream: SourceStream): String =
+        stream.sourceConfigId?.let { SourceRegistry.config(it)?.displayName } ?: DownloadSkips.choiceOf(stream).label
+
+    private fun noteOrigin(videoId: String, origin: String?) {
+        val p = adoptedPrefs() ?: return
+        if (origin == null) p.edit().remove(ORIGIN + videoId).apply() else p.edit().putString(ORIGIN + videoId, origin).apply()
+    }
+
+    /** BitChord Audio: who gave the download of [videoId]; null when it wasn't noted (before 31 Dec 2026, or taken back by name). */
+    fun originOf(videoId: String): String? = adoptedPrefs()?.getString(ORIGIN + videoId, null)
+
+    /** BitChord Audio: a source gave another song for [videoId]: from now on it is downloaded from YouTube. */
+    fun askOnlyYouTube(videoId: String) {
+        val p = adoptedPrefs() ?: return
+        p.edit().putStringSet(KEY_ONLY_YOUTUBE, p.getStringSet(KEY_ONLY_YOUTUBE, emptySet()).orEmpty() + videoId).apply()
+    }
+
+    private fun onlyYouTube(videoId: String): Boolean =
+        adoptedPrefs()?.getStringSet(KEY_ONLY_YOUTUBE, emptySet())?.contains(videoId) == true
+
     // ---- Taken back by name, to be heard -------------------------------------------------------
 
     private const val ADOPTED = "bitchord_adopted"
@@ -2403,6 +2439,7 @@ object Downloads {
     fun timesTakenBack(videoId: String): Int = takenBack[videoId] ?: 0
 
     private fun markAdopted(videoId: String) {
+        noteOrigin(videoId, null)
         takenBack.merge(videoId, 1, Int::plus)
         val p = adoptedPrefs() ?: return
         p.edit().putStringSet(KEY_ADOPTED, p.getStringSet(KEY_ADOPTED, emptySet()).orEmpty() + videoId).apply()

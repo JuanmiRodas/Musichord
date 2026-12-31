@@ -158,13 +158,54 @@ object LibraryQuality {
      */
     suspend fun heard(context: Context, uri: String): String? {
         if (unsure(uri)) return null
-        val id = Downloads.unheard(uri) ?: return uri.takeUnless(Downloads::refused)
+        val id = Downloads.unheard(uri) ?: return heardOnce(context.applicationContext, uri)
         if (AppSettings.meteredConnection.value != false) return null
         val s = Downloads.savedMetadataSongs().firstOrNull { it.videoId == id } ?: return null
         hearAdopted(context.applicationContext, s)
         return Downloads.savedEntry(id)?.first?.takeIf { Downloads.unheard(it) == null && !Downloads.refused(it) && !unsure(it) }
     }
 
+    /**
+     * BitChord Audio: the download [uri], which wasn't taken back by its name, as it may go to
+     * pCloud. One a source found by title, artist and length (or that nobody knows where it came
+     * from) is heard against the song on YouTube Music: on Wi-Fi, and once, for what was heard is
+     * kept. Another song is downloaded again, from YouTube this time, and its file is left unused.
+     */
+    private suspend fun heardOnce(ctx: Context, uri: String): String? = hearing.withLock {
+        val s = Downloads.savedMetadataSongs().firstOrNull { it.localUri == uri } ?: return uri.takeUnless(Downloads::refused)
+        val origin = Downloads.originOf(s.videoId)
+        if (!Downloads.refused(uri)) {
+            if (!com.music.bitchord.data.LocalLikes.isYouTubeId(s.videoId) || com.music.bitchord.download.DownloadOrigin.isSure(origin, Downloads.savedEntry(s.videoId)?.second)) return uri
+            val prefs = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            if (prefs.getString(SURE + s.videoId, null) == uri) return uri
+            if (AppSettings.meteredConnection.value != false || com.music.bitchord.data.YouTubeLimit.active()) return null
+            val youTube = java.io.File(ctx.cacheDir, "library-hear-${s.videoId}.audio")
+            val ber = try {
+                if (!AudioCheck.fetchYouTube(s.videoId, youTube)) return null
+                AudioCheck.berBetween(ctx, android.net.Uri.parse(uri), youTube) ?: return null
+            } finally {
+                youTube.delete()
+            }
+            TrackLog.d(TAG, "download check: '${s.title}' from ${origin ?: "nobody knows where"}: bit error ${"%.2f".format(ber)} against YouTube Music's")
+            if (ber <= AudioCheck.REPLACE_BELOW) {
+                prefs.edit().putString(SURE + s.videoId, uri).apply()
+                return uri
+            }
+            if (isUnsure(ber)) {
+                noteUnsure(ctx, s, uri, ber)
+                return null
+            }
+            Downloads.refuse(s.videoId, uri)
+            Downloads.askOnlyYouTube(s.videoId)
+        }
+        // Another song: heard already, so only the right one is looked for.
+        if (AppSettings.meteredConnection.value != false) return null
+        TrackLog.d(TAG, "download check: '${s.title}' has another song's sound: downloaded again from YouTube, not sent to pCloud")
+        if (!com.music.bitchord.download.DownloadUpgrader.again(ctx, s, keepOld = true)) return null
+        Downloads.savedEntry(s.videoId)?.takeIf { !Downloads.refused(it.first) && com.music.bitchord.download.DownloadOrigin.isSure(Downloads.originOf(s.videoId), it.second) }?.first
+    }
+
+    private const val SURE = "sure:"
     private const val UNSURE = "unsure"
 
     /**

@@ -29,3 +29,13 @@ Una canción que ya estaba en la carpeta con otro nombre también lleva su líne
 Las líneas a medias y los archivos «conflicted» se ignoran.
 
 Hasta que el Mac pasa, la app reconoce la canción por su propia copia de este archivo (`LibraryAdds`).
+
+## Qué se escucha antes de subir
+
+De dónde vino cada descarga queda anotado (`Downloads.originOf`). Lo que da YouTube (por su id) o Biblioteca (por su
+vínculo) se sube sin más. Lo demás, o lo que no lleva anotado de dónde vino, se compara por sonido con la canción de
+YouTube Music (`LibraryQuality.heard`), solo con Wi-Fi y una vez por descarga:
+
+- es la misma grabación: se sube;
+- hay duda, o no se ha podido escuchar: espera en la lista de Ajustes;
+- es otra canción: no se sube y se descarga de nuevo, esta vez de YouTube. El archivo anterior no se borra.
