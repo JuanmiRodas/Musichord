@@ -244,18 +244,13 @@ object AlbumAppearances {
     /** The page of your pCloud album [name], when you have files on it by [by]: by name alone it was anybody's. */
     private fun ownPage(name: String?, by: String): String? = OwnLibrary.pcloudAlbumPage(name, by)
 
-    /** The page of an album the Mac mapped: YouTube Music's, else (a folder of yours) your own album's. */
-    private fun pageOfRelease(id: String, title: String, by: String): String? {
-        if (!id.startsWith("dir:")) return id
-        val file = com.music.bitchord.data.library.Releases.cachedAlbum(id)?.tracks.orEmpty()
-            .firstNotNullOfOrNull { t -> t.file?.let(com.music.bitchord.data.library.LibraryLinks::fileIdOf)?.let(WebDavRepository::song)?.takeIf { s -> !s.albumName.isNullOrBlank() } }
-        return file?.let { ownPage(it.albumName, it.artist) } ?: ownPage(title, by)
-    }
-
     /** The releases the Mac mapped the recording to, by any of its [ids]. */
     private fun mapped(song: Song, ids: Collection<String>): List<Album> = ids.filter(LocalLikes::isYouTubeId).flatMap { id ->
-        com.music.bitchord.data.library.Releases.releasesOf(id, song).filter { it.title.isNotBlank() }.map { r ->
-            Album(r.title, pageOfRelease(r.id, r.title, song.artist), "YouTube Music", r.thumbnail, r.type.ifBlank { null }, r.year?.toString())
+        val releases = com.music.bitchord.data.library.Releases
+        releases.releasesOf(id, song).filter { it.title.isNotBlank() }.map { r ->
+            // Its page is its own id's, YouTube Music's or a folder of yours ("dir:…"): the tracks the
+            // Mac lists on it. Never the album of one of its files: that is often a single's.
+            Album(r.title, r.id, if (releases.isFolderAlbum(r.id)) "pCloud" else "YouTube Music", r.thumbnail ?: releases.cachedAlbum(r.id)?.thumbnail, r.type.ifBlank { null }, r.year?.toString())
         }
     }
 
@@ -265,8 +260,7 @@ object AlbumAppearances {
         val names = com.music.bitchord.data.library.LibraryNames
         val file = WebDavRepository.song(id)
         releases.folderOf(id)?.let(releases::cachedAlbumOfFolder)?.let { a ->
-            val page = if (a.onYouTube) a.id else file?.let { ownPage(it.albumName, it.artist) } ?: pageOfRelease(a.id, a.title, song.artist)
-            return@mapNotNull Album(a.title, page, "pCloud", a.thumbnail ?: file?.thumbnailUrl, a.type.ifBlank { null }, a.sortKey.ifBlank { null })
+            return@mapNotNull Album(a.title, a.id, "pCloud", a.thumbnail ?: file?.thumbnailUrl, a.type.ifBlank { null }, a.sortKey.ifBlank { null })
         }
         // An alias in another album's folder is no file of the listing: its folder says the album.
         val path = names.pathOf(id) ?: return@mapNotNull null
@@ -295,7 +289,11 @@ object AlbumAppearances {
         val mapped = mapped(song, ids)
         return AlbumMerge.merge(song.title, mapped + ofFiles(song, ids, mapped.isNotEmpty())).map { a ->
             // The cover you picked for the release comes before the one it was given.
-            val picked = a.browseId?.let { com.music.bitchord.data.covers.ReleaseCovers.run { urlOf(listOf(idOf(it))) } }
+            val picked = a.browseId?.let { com.music.bitchord.data.covers.ReleaseCovers.run {
+                // Picked on a folder's page when that was your album's of its name: still its cover.
+                val before = it.takeIf(com.music.bitchord.data.library.Releases::isFolderAlbum)?.let { ownPage(a.name, song.artist) }
+                urlOf(listOfNotNull(it, before).map(::idOf))
+            } }
             if (picked != null) a.copy(cover = picked) else a
         }
     }

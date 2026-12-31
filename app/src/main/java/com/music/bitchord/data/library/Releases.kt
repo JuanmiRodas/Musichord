@@ -508,12 +508,28 @@ object Releases {
     }
 
     /**
+     * The album the page [browseId], called [name], is of, its [songs] being these: itself for a folder's
+     * ("dir:…"), else [cachedAlbumFor] when that is this page's ([isOf]).
+     */
+    fun cachedAlbumOfPage(browseId: String, name: String?, songs: List<Song>): Album? =
+        if (isFolderAlbum(browseId)) cachedAlbum(browseId) else cachedAlbumFor(songs)?.takeIf { isOf(it.title, name, songs.mapNotNull { s -> folderOf(s.videoId) }) }
+
+    /**
+     * Whether the release [title], that of the folder most songs of the page [name] are in, is the page's.
+     * There is one file of each song, so an album's songs may be in the folders of its singles: when they
+     * are in several folders, the release has to be called as the page is.
+     */
+    internal fun isOf(title: String, name: String?, folders: List<String>): Boolean =
+        name.isNullOrBlank() || folders.distinct().size <= 1 || com.music.bitchord.data.OwnLibrary.sameAlbum(title, name)
+
+    /**
      * The album the Mac linked [songs]' folder to, fetching its two shards first when pCloud has
      * newer ones. Null for a folder not linked (yet): the page is then built as before.
      */
-    suspend fun albumFor(songs: List<Song>): Album? {
+    suspend fun albumFor(songs: List<Song>, name: String? = null): Album? {
         if (helper == null) return null
-        val folder = songs.mapNotNull { folderOf(it.videoId) }.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return null
+        val all = songs.mapNotNull { folderOf(it.videoId) }
+        val folder = all.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key ?: return null
         withTimeoutOrNull(8_000) {
             runCatching {
                 ensure("folders", shard2(folder))
@@ -521,6 +537,7 @@ object Releases {
             }
         }
         val album = albumIdOfFolder(folder)?.let(::albumById) ?: return null
+        if (!isOf(album.title, name, all)) return null
         TrackLog.d(TAG, "album '$folder' → ${album.title} (${if (album.onYouTube) "YouTube Music" else "only yours"}, ${album.tracks.size} tracks, ${album.tracks.count { it.file != null }} your files)")
         return album
     }

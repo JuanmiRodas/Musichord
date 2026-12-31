@@ -66,4 +66,23 @@ class AlbumMergeTest {
     fun `brackets that aren't the name in another script join nothing`() {
         assertEquals(2, names("x", own("Bleach Best Tunes (Disc 1)"), own("Naruto Best Hit (Disc 1)")).size)
     }
+
+    @Test
+    fun `an album of yours opens as the Mac lists it, not as the album its files say`() {
+        val one = AlbumMerge.merge(
+            "Can You Keep A Secret?",
+            listOf(Album("distance", "dir:Artist/2001 - distance", "pCloud", null, "album", "2001"), own("distance")),
+        ).single()
+        assertEquals("dir:Artist/2001 - distance", one.browseId)
+    }
+
+    @Test
+    fun `the folder most songs of an album are in may be a single's`() {
+        val releases = com.music.bitchord.data.library.Releases
+        val single = List(4) { "Artist/Singles/2000 - Wait & See" }
+        assertEquals(false, releases.isOf("Wait & See", "distance", single + "Artist/2001 - distance"))
+        assertEquals(true, releases.isOf("distance", "distance", single + "Artist/2001 - distance"))
+        // All in one folder: it is that album, however each names it.
+        assertEquals(true, releases.isOf("初恋", "Hatsukoi (Deluxe)", single))
+    }
 }
