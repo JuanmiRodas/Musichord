@@ -29,7 +29,7 @@ import org.json.JSONObject
  *    deleted only once the new one is in place. Quietly, at night, on Wi-Fi; each pair
  *    tried once;
  *  - [writeTodo]: the downloads the library has no good copy of yet go to
- *    `.bitchord-audio/todo-phone.json` on pCloud, for the Mac app's to-do list.
+ *    `<CloudFolder>/todo-phone.json` on pCloud, for the Mac app's to-do list.
  */
 object LibraryQuality {
 
@@ -513,12 +513,12 @@ object LibraryQuality {
                     .put("duration", s.durationText ?: "").put("format", format ?: "").put("id", s.videoId),
             )
         }
-        val base = WebDavConfig.normalizeUrl(AppSettings.webdavUrl.value).trimEnd('/')
+        val base = CloudFolder.base() ?: return
         val user = AppSettings.webdavUsername.value
         val pass = AppSettings.webdavPassword.value
-        WebDavClient.ensureCollection("$base/.bitchord-audio/", user, pass)
+        WebDavClient.ensureCollection(base, user, pass)
         val body = JSONObject().put("savedAt", System.currentTimeMillis()).put("songs", items).toString().toByteArray()
-        WebDavClient.putFile("$base/.bitchord-audio/todo-phone.json", body.inputStream(), body.size.toLong(), "application/json", user, pass, overwrite = true)
+        WebDavClient.putFile("${base}todo-phone.json", body.inputStream(), body.size.toLong(), "application/json", user, pass, overwrite = true)
             .onSuccess { TrackLog.d(TAG, "library quality: ${items.length()} songs on the phone's to-do for the library") }
     }
 }

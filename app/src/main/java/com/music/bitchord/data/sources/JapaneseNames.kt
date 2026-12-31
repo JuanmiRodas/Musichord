@@ -64,7 +64,7 @@ import java.util.concurrent.TimeUnit
  * A title from anywhere but a paired catalogue entry must read back (kanji
  * dictionary → romaji) as the same sounds as the romaji title; an artist must
  * be the same name read in romaji, or come paired with it. What is found is
- * kept for good — here and in pCloud (`.bitchord-audio/japanese_names.json`)
+ * kept for good — here and in pCloud (`<CloudFolder>/japanese_names.json`)
  * — so each song and artist is looked up once.
  */
 object JapaneseNames {
@@ -72,7 +72,6 @@ object JapaneseNames {
     private const val TAG = "BitChord"
     private const val FILE = "japanese_names.json"
     private const val DOC = "japanese-names"
-    private const val REMOTE_DIR = ".bitchord-audio"
 
     data class Names(val titles: List<String>, val artists: List<String>) {
         val isEmpty: Boolean get() = titles.isEmpty() && artists.isEmpty()
@@ -105,6 +104,7 @@ object JapaneseNames {
         local = File(context.filesDir, FILE)
         scope.launch {
             runCatching { local?.takeIf { it.isFile }?.readText() }.getOrNull()?.let(::read)
+            if (!CloudDocs.active(DOC)) com.music.bitchord.data.webdav.CloudFolder.ready()
             if (!CloudDocs.active(DOC)) remoteUrl()?.let { url ->
                 WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 4 * 1024 * 1024)
                     .getOrNull()?.let(::read)
@@ -719,11 +719,7 @@ object JapaneseNames {
         }
     }
 
-    private fun remoteDir(): String? {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        return WebDavConfig.normalizeUrl(base).trimEnd('/') + "/$REMOTE_DIR/"
-    }
+    private fun remoteDir(): String? = com.music.bitchord.data.webdav.CloudFolder.base()
 
     private fun remoteUrl(): String? = remoteDir()?.let { it + FILE }
 

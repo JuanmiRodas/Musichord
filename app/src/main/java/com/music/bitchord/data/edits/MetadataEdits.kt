@@ -29,7 +29,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Found by the song's id, and by its original title and artist (exactly, live
  * and other versions included) so the same song from another source shows the
  * same correction. Kept on the phone and on the sync server ([CloudDocs]; without
- * one, in pCloud's `.bitchord-audio/metadata.json`), so another install has them.
+ * one, in pCloud's `<CloudFolder>/metadata.json`), so another install has them.
  */
 object MetadataEdits {
 
@@ -85,7 +85,6 @@ object MetadataEdits {
 
     private const val FILE = "metadata.json"
     private const val DOC = "metadata"
-    private const val REMOTE_DIR = ".bitchord-audio"
 
     private val edits = ConcurrentHashMap<String, Edit>()
     private val _version = MutableStateFlow(0)
@@ -103,6 +102,7 @@ object MetadataEdits {
         ArtworkOverrides.edited = { song -> if (edits.isEmpty()) null else applied(song) }
         scope.launch {
             runCatching { local?.takeIf { it.isFile }?.readText() }.getOrNull()?.let { read(it, replace = true) }
+            if (!CloudDocs.active(DOC)) com.music.bitchord.data.webdav.CloudFolder.ready()
             if (!CloudDocs.active(DOC)) remoteUrl()?.let { url ->
                 WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 4 * 1024 * 1024)
                     .getOrNull()?.let { read(it, replace = false) }
@@ -263,11 +263,7 @@ object MetadataEdits {
         }
     }
 
-    private fun remoteDir(): String? {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        return WebDavConfig.normalizeUrl(base).trimEnd('/') + "/$REMOTE_DIR/"
-    }
+    private fun remoteDir(): String? = com.music.bitchord.data.webdav.CloudFolder.base()
 
     private fun remoteUrl(): String? = remoteDir()?.let { it + FILE }
 }

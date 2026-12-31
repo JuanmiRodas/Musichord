@@ -1,7 +1,7 @@
 # BitChord Audio — on hold
 
 Things decided or built but paused, to pick up later. (Kept in the app's repo,
-`docs/ON_HOLD.md`; the app copies it to your pCloud `.bitchord-audio/README-on-hold.md`.)
+`docs/ON_HOLD.md`; the app copies it to your pCloud `Biblioteca/.bitchord-library/app/README-on-hold.md`.)
 
 Last updated: 4 November 2026.
 
@@ -74,7 +74,7 @@ speaker 8 songs ahead).
 - In the app: Settings → **Send the log to GitHub** → repo
   `JuanmiRodas/bitchord-logs` + a fine-grained token (that repo only,
   Contents: read and write). Then "Send now" after anything goes wrong.
-- The session log is also saved to pCloud `.bitchord-audio/logs/` every 5 minutes, only the new lines each time (`….log`, `….p002.log`, …).
+- The session log is also saved to pCloud `Biblioteca/.bitchord-library/app/logs/` every 5 minutes, only the new lines each time (`….log`, `….p002.log`, …).
 
 ---
 

@@ -47,7 +47,7 @@ class LibraryState {
         val dups = Audit.duplicates(lib)
         issues = tracks.associate { it.path to Audit.issues(it, dups) }
         todos = Todos.build(settings.root, lib, issues)
-        phoneTodos = Todos.phone(settings.phoneTodo)
+        phoneTodos = Todos.phone(settings.phoneTodo, settings.root)
         // Shared with the command line (and readable by Claude): the report in the library itself.
         runCatching { ops().report(tracks, issues, todos, settings.extra) }
     }

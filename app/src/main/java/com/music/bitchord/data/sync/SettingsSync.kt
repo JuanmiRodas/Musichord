@@ -21,7 +21,7 @@ import java.io.File
  * BitChord Audio: settings, mixed playlists, per-song version choices and lyric
  * names kept in sync through the pCloud (WebDAV) folder.
  *
- * One file, `.bitchord-audio/sync.json` inside the music folder, holding a
+ * One file, `<CloudFolder>/sync.json`, holding a
  * snapshot of [PREFS] and [FILES]. The newest snapshot wins:
  *
  *  - **On launch**, a snapshot downloaded last time ([PENDING]) is applied
@@ -41,7 +41,6 @@ import java.io.File
 object SettingsSync {
 
     private const val TAG = "BitChord"
-    private const val REMOTE_DIR = ".bitchord-audio"
     private const val REMOTE_FILE = "sync.json"
     private const val PENDING = "settings_sync_pending.json"
     // BitChord Audio: the [FILES] go up one by one into this subfolder, streamed from disk,
@@ -174,7 +173,7 @@ object SettingsSync {
             sp.registerOnSharedPreferenceChangeListener(listener)
             synchronized(listeners) { listeners += sp to listener }
         }
-        scope.launch { check(app) }
+        scope.launch { com.music.bitchord.data.webdav.CloudFolder.ready(); check(app) }
     }
 
     /** Something synced changed outside a preference file (lyric names); schedules an upload. */
@@ -192,10 +191,7 @@ object SettingsSync {
     private data class Remote(val dirUrl: String, val fileUrl: String, val user: String, val pass: String)
 
     private fun remote(): Remote? {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        val root = WebDavConfig.normalizeUrl(base).trimEnd('/') + "/"
-        val dir = "$root$REMOTE_DIR/"
+        val dir = com.music.bitchord.data.webdav.CloudFolder.base() ?: return null
         return Remote(dir, dir + REMOTE_FILE, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
     }
 

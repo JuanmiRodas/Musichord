@@ -7,6 +7,7 @@ import android.content.Intent
 import android.os.Build
 import androidx.core.content.FileProvider
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.webdav.CloudFolder
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.CoroutineScope
@@ -37,7 +38,7 @@ import java.util.Locale
  *    Android's trace when it has one, plus the previous run's log.
  *
  * Reports are kept on the phone (the last 20) and copied to pCloud
- * (`.bitchord-audio/logs/`); Settings can share them.
+ * (`<CloudFolder>/logs/`); Settings can share them.
  */
 object CrashLog {
 
@@ -213,17 +214,16 @@ object CrashLog {
         _reports.value = files.size.coerceAtMost(KEEP)
     }
 
-    /** Reports not yet in pCloud go there (`.bitchord-audio/logs/`). */
+    /** Reports not yet in pCloud go there (`<CloudFolder>/logs/`). */
     private suspend fun upload() {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return
+        val base = CloudFolder.base() ?: return
         val prefs = app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE) ?: return
-        val remote = WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/logs/"
+        val remote = base + "logs/"
         val u = AppSettings.webdavUsername.value
         val p = AppSettings.webdavPassword.value
         val todo = reportFiles().filterNot { prefs.getBoolean("up:" + it.name, false) }
         if (todo.isEmpty()) return
-        WebDavClient.ensureCollection(WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/", u, p)
+        WebDavClient.ensureCollection(base, u, p)
         WebDavClient.ensureCollection(remote, u, p)
         for (f in todo) {
             val ok = f.inputStream().use { WebDavClient.putFile(remote + f.name, it, f.length(), "text/plain", u, p, overwrite = true) }.isSuccess
@@ -236,19 +236,18 @@ object CrashLog {
 
     /**
      * BitChord Audio: the notes kept with the app's code (`docs/ON_HOLD.md` —
-     * plans on hold, set-up steps) copied to your pCloud `.bitchord-audio/`
+     * plans on hold, set-up steps) copied to your pCloud `<CloudFolder>/`
      * folder as "README-on-hold.md", whenever they change.
      */
     private suspend fun syncNotes() {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return
+        val base = CloudFolder.base() ?: return
         val text = com.music.bitchord.data.Http.client.newCall(
             okhttp3.Request.Builder().url("https://raw.githubusercontent.com/JuanmiRodas/Musichord/main/docs/ON_HOLD.md").build(),
         ).execute().use { r -> if (r.isSuccessful) r.body?.string() else null } ?: return
         val prefs = app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE) ?: return
         val hash = text.hashCode()
         if (prefs.getInt("notesHash", 0) == hash) return
-        val dir = WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/"
+        val dir = base
         val u = AppSettings.webdavUsername.value
         val p = AppSettings.webdavPassword.value
         WebDavClient.ensureCollection(dir, u, p)
@@ -257,16 +256,15 @@ object CrashLog {
         if (ok) prefs.edit().putInt("notesHash", hash).apply()
     }
 
-    /** This run's log to pCloud (`.bitchord-audio/logs/`): each time only its new lines, in a file of their own ([LogParts]). */
+    /** This run's log to pCloud (`<CloudFolder>/logs/`): each time only its new lines, in a file of their own ([LogParts]). */
     private suspend fun uploadSession() {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return
+        val base = CloudFolder.base() ?: return
         val part = sessionParts.next() ?: return
-        val remote = WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/logs/"
+        val remote = base + "logs/"
         val u = AppSettings.webdavUsername.value
         val p = AppSettings.webdavPassword.value
         if (part.number == 1) {
-            WebDavClient.ensureCollection(WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/", u, p)
+            WebDavClient.ensureCollection(base, u, p)
             WebDavClient.ensureCollection(remote, u, p)
         }
         val bytes = part.text.toByteArray()

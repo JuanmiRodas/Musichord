@@ -21,14 +21,14 @@ import java.io.File
 /**
  * BitChord Audio: lyrics you timed in the player's editor.
  *
- * Kept on the phone and in pCloud (`.bitchord-audio/lyrics/`), and — for a
+ * Kept on the phone and in pCloud (`<CloudFolder>/lyrics/`), and — for a
  * song that is one of your files — written as the .lrc beside the file, so
  * LyricsX and the next install read the same timing. They come before every
  * other source for that song.
  */
 object EditedLyrics {
     private const val TAG = "BitChord"
-    private const val REMOTE_DIR = ".bitchord-audio/lyrics/"
+    private const val REMOTE_DIR = "lyrics/"
 
     private var dir: File? = null
 
@@ -49,11 +49,7 @@ object EditedLyrics {
     private fun name(videoId: String) = videoId.hashCode().toUInt().toString(16) + "_" +
         videoId.filter { it.isLetterOrDigit() }.takeLast(24) + ".lrc"
 
-    private fun remoteDir(): String? {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        return WebDavConfig.normalizeUrl(base).trimEnd('/') + "/" + REMOTE_DIR
-    }
+    private fun remoteDir(): String? = com.music.bitchord.data.webdav.CloudFolder.base()?.let { it + REMOTE_DIR }
 
     /** The timed lyrics saved for [videoId]: on the phone, else from the sync server or pCloud. */
     private val misses: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()

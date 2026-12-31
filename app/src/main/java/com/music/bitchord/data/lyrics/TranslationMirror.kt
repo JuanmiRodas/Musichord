@@ -19,7 +19,7 @@ import java.io.File
 /**
  * BitChord Audio: lyric translations (and romaji) kept for good — in the app's own files on
  * the phone, and on the sync server ([CloudFiles]; without one, in pCloud under
- * `.bitchord-audio/lyrics-translations/`) — so no song is
+ * `<CloudFolder>/lyrics-translations/`) — so no song is
  * translated twice, on this phone or after a reinstall or on another device. Each is one
  * small gzip file named after the song's lines and the target language.
  *
@@ -29,7 +29,7 @@ import java.io.File
 object TranslationMirror : LyricsTranslation.Mirror {
 
     private const val TAG = "BitChord"
-    private const val REMOTE_DIR = ".bitchord-audio/lyrics-translations/"
+    private const val REMOTE_DIR = "lyrics-translations/"
     private const val SENT = ".sent"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("TranslationMirror"))
@@ -63,9 +63,7 @@ object TranslationMirror : LyricsTranslation.Mirror {
     }
 
     private fun base(): Triple<String, String, String>? {
-        val url = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(url)) return null
-        val root = WebDavConfig.normalizeUrl(url).trimEnd('/') + "/"
+        val root = com.music.bitchord.data.webdav.CloudFolder.base() ?: return null
         return Triple(root + REMOTE_DIR, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
     }
 

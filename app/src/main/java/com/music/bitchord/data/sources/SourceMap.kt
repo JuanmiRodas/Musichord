@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * BitChord Audio: where each Liked Music song plays from, worked out once and
- * kept — on the phone and in pCloud (`.bitchord-audio/source_map.json`), so a
+ * kept — on the phone and in pCloud (`<CloudFolder>/source_map.json`), so a
  * new install, a reinstall or another phone starts with it.
  *
  * For each YouTube song: your best matching file (by [OwnFileMatcher]) with
@@ -37,7 +37,6 @@ object SourceMap {
     private const val TAG = "BitChord"
     private const val FILE = "source_map.json"
     private const val DOC = "source-map"
-    private const val REMOTE_DIR = ".bitchord-audio"
 
     /**
      * [file] null: no file of yours is this song (as of library [gen]).
@@ -162,6 +161,7 @@ object SourceMap {
                 read(it)
                 TrackLog.d(TAG, "source map: ${entries.size} songs from the sync server")
             }
+            if (entries.isEmpty()) com.music.bitchord.data.webdav.CloudFolder.ready()
             if (entries.isEmpty()) remoteUrl()?.let { url ->
                 WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 16 * 1024 * 1024)
                     .getOrNull()?.let {
@@ -656,11 +656,7 @@ object SourceMap {
         }
     }
 
-    private fun remoteDir(): String? {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        return WebDavConfig.normalizeUrl(base).trimEnd('/') + "/$REMOTE_DIR/"
-    }
+    private fun remoteDir(): String? = com.music.bitchord.data.webdav.CloudFolder.base()
 
     private fun remoteUrl(): String? = remoteDir()?.let { it + FILE }
 

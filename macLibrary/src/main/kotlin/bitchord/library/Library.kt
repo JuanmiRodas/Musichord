@@ -386,8 +386,10 @@ object Todos {
         return out.sortedWith(compareByDescending<Todo> { it.count }.thenBy { it.group.lowercase() })
     }
 
-    fun phone(path: String): List<Todo> = runCatching {
-        val songs = JSONObject(File(path).readText()).getJSONArray("songs")
+    /** The phone's list: in the library since the app keeps its things there; [path] is where it was before. */
+    fun phone(path: String, root: String): List<Todo> = runCatching {
+        val file = File(root, ".bitchord-library/app/todo-phone.json").takeIf { it.isFile } ?: File(path)
+        val songs = JSONObject(file.readText()).getJSONArray("songs")
         (0 until songs.length()).map { i ->
             val s = songs.getJSONObject(i)
             Todo("Móvil", "${s.optString("title")} — ${s.optString("artist")}",

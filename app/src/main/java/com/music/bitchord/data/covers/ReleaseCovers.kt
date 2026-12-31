@@ -30,7 +30,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * BitChord Audio: the cover you picked for a release (an album, a single), for it alone: its
  * songs keep theirs. The picture itself is kept, on the phone and in pCloud
- * (`.bitchord-audio/release-covers/<sha>.jpg`), and `.bitchord-audio/release-covers.json` says
+ * (`<CloudFolder>/release-covers/<sha>.jpg`), and `<CloudFolder>/release-covers.json` says
  * whose it is:
  *
  *     { "version": 1, "covers": { "rel:641e6291f88d": {
@@ -47,7 +47,6 @@ object ReleaseCovers {
     private const val TAG = "BitChord"
     private const val FILE = "release-covers.json"
     private const val IMAGES = "release-covers"
-    private const val REMOTE_DIR = ".bitchord-audio"
 
     internal data class Pick(val at: Long, val file: String?, val source: String?, val title: String, val refs: Set<String>)
 
@@ -228,11 +227,7 @@ object ReleaseCovers {
         TrackLog.d(TAG, "release covers: ${all.size} kept in pCloud")
     }
 
-    private fun remoteDir(): String? {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        return WebDavConfig.normalizeUrl(base).trimEnd('/') + "/$REMOTE_DIR/"
-    }
+    private fun remoteDir(): String? = com.music.bitchord.data.webdav.CloudFolder.base()
 
     /** "series:anime/tales-of#album/rel:…" → ("anime", "tales-of", "rel:…"). */
     fun seriesAlbum(browseId: String): Triple<String, String, String>? {

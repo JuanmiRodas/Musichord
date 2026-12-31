@@ -31,7 +31,7 @@ import java.util.concurrent.TimeUnit
  * theirs: a tap looks for one to play.
  *
  * Only asked when such an album is opened, and kept for good — on the phone and in your
- * pCloud (`.bitchord-audio/album-references.json`, merged both ways), so any phone of yours
+ * pCloud (`<CloudFolder>/album-references.json`, merged both ways), so any phone of yours
  * has it. Tracks you lack are found to play (and that kept too) when the album plays. A
  * list is only taken when most of your songs of the album are on it — never another album's.
  */
@@ -96,11 +96,7 @@ object AlbumReference {
     private val syncScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.IO + JobCost("AlbumReference"))
     @Volatile private var pushJob: kotlinx.coroutines.Job? = null
 
-    private fun cloudDir(): String? {
-        val base = AppSettings.webdavUrl.value
-        if (!com.music.bitchord.data.webdav.WebDavConfig.isConfigured(base)) return null
-        return com.music.bitchord.data.webdav.WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/"
-    }
+    private fun cloudDir(): String? = com.music.bitchord.data.webdav.CloudFolder.base()
 
     /** pCloud's copy merged in: what this phone lacks (or only knows as a miss) taken from it. */
     private suspend fun pullFromCloud() {
@@ -124,6 +120,7 @@ object AlbumReference {
     }
 
     private suspend fun pullFromPcloud() {
+        com.music.bitchord.data.webdav.CloudFolder.ready()
         val dir = cloudDir() ?: return
         val text = com.music.bitchord.data.webdav.WebDavClient.readText(dir + CLOUD_FILE, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 32 * 1024 * 1024).getOrNull()
         val remote = text?.let { runCatching { JSONObject(it) }.getOrNull() } ?: JSONObject()

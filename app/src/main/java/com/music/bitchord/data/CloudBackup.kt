@@ -2,6 +2,8 @@ package com.music.bitchord.data
 
 import android.content.Context
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.webdav.BackupVersions
+import com.music.bitchord.data.webdav.CloudFolder
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.CoroutineScope
@@ -24,7 +26,7 @@ import java.io.File
  * liked songs that aren't YouTube's, and learnt artist names. (Edited
  * details and the lyrics you kept already live in pCloud as you change them.)
  *
- * Files under `.bitchord-audio/backup/` in the WebDAV root.
+ * Files under `<CloudFolder>/backup/` in the WebDAV root.
  */
 object CloudBackup {
     private const val TAG = "Backup"
@@ -81,11 +83,9 @@ object CloudBackup {
             val tmp = File(context.cacheDir, b.file + ".gz")
             try {
                 if (!b.export(tmp)) continue
-                val sent = tmp.inputStream().use {
-                    WebDavClient.putFile("$dir${b.file}.gz", it, tmp.length(), "application/gzip", user, pass, overwrite = true)
-                }
-                if (sent.isSuccess) meta.edit().putLong("big:" + b.file, System.currentTimeMillis()).apply()
-                TrackLog.d(TAG, "backup: ${b.file} ${if (sent.isSuccess) "sent" else "not sent"} (${tmp.length() / 1024} KB)")
+                sendVersion(dir, b.file, tmp)
+                meta.edit().putLong("big:" + b.file, System.currentTimeMillis()).apply()
+                TrackLog.d(TAG, "backup: ${b.file} sent (${tmp.length() / 1024} KB)")
             } catch (e: kotlinx.coroutines.CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -96,6 +96,34 @@ object CloudBackup {
         }
     }
 
+    /**
+     * BitChord Audio: this week's [file], under a name of its own, so the one before stays whole while
+     * it goes up. Tried again when it fails, each time read from its start, and only good when pCloud
+     * has it at its full size; then the versions before the last two go.
+     */
+    private suspend fun sendVersion(dir: String, file: String, from: File) {
+        WebDavClient.ensureCollection(dir, user, pass)
+        val name = BackupVersions.name(file, java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT).format(java.util.Date()))
+        var why: Throwable? = null
+        for (attempt in 1..SENDS) {
+            val sent = from.inputStream().use {
+                WebDavClient.putFile(dir + name, it, from.length(), "application/gzip", user, pass, overwrite = true)
+            }
+            val there = WebDavClient.listFiles(dir, user, pass).getOrNull()
+            val size = there?.firstOrNull { it.displayName == name }?.size
+            if (size == from.length()) {
+                // Only in the app's folder in the library: nothing of the old one is deleted.
+                if (dir.contains("/.bitchord-library/")) BackupVersions.old(file, there.map { it.displayName }).forEach { WebDavClient.delete(dir + it, user, pass) }
+                return
+            }
+            why = sent.exceptionOrNull() ?: java.io.IOException("pCloud has $size of ${from.length()} bytes")
+            TrackLog.w(TAG, "backup: $file, try $attempt of $SENDS: ${why.javaClass.simpleName} ${why.message}")
+            delay(20_000L * attempt)
+        }
+        throw why ?: java.io.IOException("not sent")
+    }
+    private const val SENDS = 3
+
     /** The big databases this phone has nothing of, taken from pCloud. */
     private suspend fun restoreBig(context: Context, dir: String): Int {
         var n = 0
@@ -104,7 +132,8 @@ object CloudBackup {
             if (!wifi() || out.isFile || !b.empty()) continue
             val gz = File(context.cacheDir, b.file + ".gz")
             try {
-                if (WebDavClient.download("$dir${b.file}.gz", user, pass, gz).isSuccess && gz.length() > 0) {
+                val versions = BackupVersions.of(b.file, WebDavClient.listFiles(dir, user, pass).getOrNull().orEmpty().map { it.displayName })
+                if (versions.any { WebDavClient.download(dir + it, user, pass, gz).isSuccess && whole(gz) }) {
                     java.util.zip.GZIPInputStream(gz.inputStream().buffered()).use { i -> out.outputStream().use { i.copyTo(it) } }
                 } else if (WebDavClient.download(dir + b.file, user, pass, out).isFailure) { // As it was sent before.
                     out.delete()
@@ -123,6 +152,11 @@ object CloudBackup {
         }
         return n
     }
+
+    /** Whether [gz] opens to its end: one cut short gives way to the version before. */
+    private fun whole(gz: File): Boolean = gz.length() > 0 && runCatching {
+        java.util.zip.GZIPInputStream(gz.inputStream().buffered()).use { i -> val b = ByteArray(64 * 1024); while (i.read(b) >= 0) Unit }
+    }.isSuccess
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("CloudBackup"))
 
@@ -145,7 +179,7 @@ object CloudBackup {
             delay(8_000)
             val dir = dir() ?: return@launch
             runCatching {
-                WebDavClient.ensureCollection(WebDavConfig.normalizeUrl(AppSettings.webdavUrl.value).trimEnd('/') + "/.bitchord-audio/", user, pass)
+                WebDavClient.ensureCollection(dir.removeSuffix("backup/"), user, pass)
                 WebDavClient.ensureCollection(dir, user, pass)
                 val prefs = app.getSharedPreferences(name, Context.MODE_PRIVATE)
                 if (put(dir + "$name.json", encode(prefs.all).toString())) TrackLog.d(TAG, "backup: $name sent to pCloud")
@@ -159,6 +193,7 @@ object CloudBackup {
         scope.launch {
             // After start-up has settled, and only with pCloud set up.
             delay(20_000)
+            CloudFolder.ready()
             val dir = dir() ?: return@launch
             runCatching { restoreMissing(app, dir) }
                 .onFailure { TrackLog.w(TAG, "backup: restore failed: ${it.message}") }
@@ -178,17 +213,13 @@ object CloudBackup {
         }
     }
 
-    private fun dir(): String? {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        return WebDavConfig.normalizeUrl(base).trimEnd('/') + "/.bitchord-audio/backup/"
-    }
+    private fun dir(): String? = CloudFolder.base()?.let { it + "backup/" }
 
     private val user get() = AppSettings.webdavUsername.value
     private val pass get() = AppSettings.webdavPassword.value
 
     private suspend fun backUp(context: Context, dir: String): Boolean {
-        WebDavClient.ensureCollection(WebDavConfig.normalizeUrl(AppSettings.webdavUrl.value).trimEnd('/') + "/.bitchord-audio/", user, pass)
+        WebDavClient.ensureCollection(dir.removeSuffix("backup/"), user, pass)
         WebDavClient.ensureCollection(dir, user, pass)
         var sent = 0
         for (name in PREFS) {

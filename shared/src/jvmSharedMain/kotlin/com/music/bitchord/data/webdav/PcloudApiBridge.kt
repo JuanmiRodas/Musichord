@@ -596,6 +596,77 @@ object PcloudApiBridge {
         return kind.endsWith("folder") || name.substringAfterLast('.', "").lowercase() !in NOT_LISTED
     }
 
+    // ---- BitChord Audio: copying inside pCloud ------------------------------------------------
+
+    /** A file inside a folder: [path] under it, [hash] pCloud's number for its contents, [folder] the id of the folder it is in. */
+    data class Held(val path: String, val size: Long, val hash: String, val modified: Long, val fileId: Long, val folder: Long)
+
+    /** pCloud's "Directory does not exist." */
+    private const val NO_FOLDER = 2005
+
+    /** [method] of pCloud's API with the app's session; null without one, or with no answer. Copies can take minutes. */
+    private fun ask(client: okhttp3.OkHttpClient, method: String, params: String): JsonObject? = runCatching {
+        val bearer = oauthToken?.takeIf { it.isNotBlank() } ?: run { lastError = "no pCloud session"; return null }
+        val api = oauthApi ?: preferredApi ?: run { lastError = "no pCloud session"; return null }
+        val patient = client.newBuilder().readTimeout(10, java.util.concurrent.TimeUnit.MINUTES).build()
+        patient.newCall(Request.Builder().url("https://$api/$method?" + authParam("", bearer) + params).build())
+            .execute().use { r -> json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject }
+            .also { if (codeOf(it) != 0) lastError = "$method: ${codeOf(it)} ${it["error"]?.jsonPrimitive?.content}" }
+    }.onFailure { lastError = "$method: ${it.message ?: it.javaClass.simpleName}" }.getOrNull()
+
+    private fun codeOf(answer: JsonObject) = answer["result"]?.jsonPrimitive?.intOrNull ?: -1
+
+    private fun idIn(answer: JsonObject?): Long? =
+        (answer?.takeIf { codeOf(it) == 0 }?.get("metadata") as? JsonObject)?.get("folderid")?.jsonPrimitive?.longOrNull
+
+    fun folderId(client: okhttp3.OkHttpClient, path: String): Long? = idIn(ask(client, "listfolder", "&nofiles=1&path=" + enc(path)))
+
+    /** pCloud says that [path] isn't there (which no answer, or a refusal, doesn't). */
+    fun absent(client: okhttp3.OkHttpClient, path: String): Boolean =
+        ask(client, "listfolder", "&nofiles=1&path=" + enc(path))?.let { codeOf(it) == NO_FOLDER } == true
+
+    /** The folder at [path], made when missing (its parent must be there). */
+    fun makeFolder(client: okhttp3.OkHttpClient, path: String): Long? = idIn(ask(client, "createfolderifnotexists", "&path=" + enc(path)))
+
+    /** What is inside the folder [from], copied into the folder [to] by pCloud itself. */
+    fun copyFolder(client: okhttp3.OkHttpClient, from: Long, to: Long): Boolean =
+        ask(client, "copyfolder", "&folderid=$from&tofolderid=$to&copycontentonly=1")?.let { codeOf(it) == 0 } == true
+
+    /** The file [id] copied into the folder [to] as [name], over the one there. */
+    fun copyFile(client: okhttp3.OkHttpClient, id: Long, to: Long, name: String): Boolean =
+        ask(client, "copyfile", "&fileid=$id&tofolderid=$to&toname=" + enc(name))?.let { codeOf(it) == 0 } == true
+
+    /** Every file under [path], hidden ones too; null when it can't be told. */
+    fun contents(client: okhttp3.OkHttpClient, path: String): List<Held>? =
+        ask(client, "listfolder", "&recursive=1&timeformat=timestamp&path=" + enc(path))
+            ?.takeIf { codeOf(it) == 0 }?.let { it["metadata"] as? JsonObject }?.let(::heldIn)
+
+    fun heldIn(top: JsonObject): List<Held>? {
+        val out = ArrayList<Held>()
+        fun walk(folder: JsonObject, at: String): Boolean {
+            val id = folder["folderid"]?.jsonPrimitive?.longOrNull ?: return false
+            // A folder whose contents didn't come isn't an empty one.
+            for (child in folder["contents"] as? JsonArray ?: return false) {
+                val o = child.jsonObject
+                val name = o["name"]?.jsonPrimitive?.content ?: return false
+                if (o["isfolder"]?.jsonPrimitive?.booleanOrNull == true) {
+                    if (!walk(o, "$at$name/")) return false
+                    continue
+                }
+                out += Held(
+                    at + name,
+                    o["size"]?.jsonPrimitive?.longOrNull ?: return false,
+                    o["hash"]?.jsonPrimitive?.content ?: return false,
+                    (o["modified"]?.jsonPrimitive?.longOrNull ?: 0L) * 1000,
+                    o["fileid"]?.jsonPrimitive?.longOrNull ?: return false,
+                    id,
+                )
+            }
+            return true
+        }
+        return if (walk(top, "")) out else null
+    }
+
     private fun notFound(request: Request): Response =
         synthetic(request, 404, "Not Found", "", "text/plain", null)
 

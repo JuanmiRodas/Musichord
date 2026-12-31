@@ -24,14 +24,13 @@ import java.util.concurrent.ConcurrentHashMap
  * so the YouTube song, your file and JioSaavn's copy all show it, in lists,
  * the player and the lock screen. Kept on the phone and on the sync server
  * ([com.music.bitchord.data.library.CloudDocs]; without one, in pCloud's
- * `.bitchord-audio/covers.json`), so another install has them too.
+ * `<CloudFolder>/covers.json`), so another install has them too.
  */
 object CoverOverrides {
 
     private const val FILE = "covers.json"
     private const val DOC = "covers"
     private const val SAVED_AT = "_savedAt"
-    private const val REMOTE_DIR = ".bitchord-audio"
 
     private val covers = ConcurrentHashMap<String, String>()
     private val _version = MutableStateFlow(0)
@@ -50,6 +49,7 @@ object CoverOverrides {
         scope.launch {
             val localText = runCatching { local?.takeIf { it.isFile }?.readText() }.getOrNull()
             localText?.let { read(it, replace = true) }
+            if (!CloudDocs.active(DOC)) com.music.bitchord.data.webdav.CloudFolder.ready()
             val remoteText = if (CloudDocs.active(DOC)) null else remoteUrl()?.let { url ->
                 WebDavClient.readText(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, 4 * 1024 * 1024).getOrNull()
             }
@@ -212,11 +212,7 @@ object CoverOverrides {
         scopedBases = null
     }
 
-    private fun remoteDir(): String? {
-        val base = AppSettings.webdavUrl.value
-        if (!WebDavConfig.isConfigured(base)) return null
-        return WebDavConfig.normalizeUrl(base).trimEnd('/') + "/$REMOTE_DIR/"
-    }
+    private fun remoteDir(): String? = com.music.bitchord.data.webdav.CloudFolder.base()
 
     private fun remoteUrl(): String? = remoteDir()?.let { it + FILE }
 }

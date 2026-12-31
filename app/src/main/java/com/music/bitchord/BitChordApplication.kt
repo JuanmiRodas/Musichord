@@ -67,6 +67,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
     override fun onCreate() {
         super.onCreate()
         // BitChord Audio: the running log and crash reports, first of all.
+        com.music.bitchord.data.webdav.CloudFolder.init(this)
         com.music.bitchord.data.CrashLog.init(this)
         com.music.bitchord.data.LogUpload.init(this)
         // BitChord Audio: one rule of "the same song" for the stars and for what is playing.
