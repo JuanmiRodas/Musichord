@@ -435,6 +435,7 @@ object LikeBook {
     private fun isOnlyCopy(b: LikeLedger, id: String): Boolean {
         if (com.music.bitchord.data.innertube.RowIds.of(id).any(likedIds::containsKey)) return true
         val e = b.entryOf(id) ?: return false
+        if (LikesImport.youDecided(id)) return false
         if (e.liked) return id in e.off && (e.seen - e.off).isEmpty()
         if (e.by != IMPORT) return false
         val file = LikesImport.fileInPlaceOf(id, e.info.title, e.info.artist)?.let(LibraryLinks::fileIdOf)?.let(b::entryOf)?.takeIf { it.liked }

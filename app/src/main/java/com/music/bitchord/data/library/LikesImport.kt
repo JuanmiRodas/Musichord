@@ -76,6 +76,10 @@ object LikesImport {
     /** The file that took the place of each song the reviewer replaced, by that song's id, or its name where the entry has no id. */
     @Volatile private var replacedBy: Map<String, String> = emptyMap()
 
+    /** The songs whose like you decided yourself to take away or give to a file of yours (`decided`): never kept for want of another copy. */
+    @Volatile private var decided: Set<String> = emptySet()
+    fun youDecided(id: String): Boolean = id in decided
+
     /** The file in Biblioteca the reviewer put in the place of the YouTube song [id], called [title] by [artist]. */
     fun fileInPlaceOf(id: String, title: String, artist: String): String? = replacedBy[id] ?: replacedBy[letters(title + artist)]
 
@@ -83,6 +87,7 @@ object LikesImport {
         if (prefs != null) return
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         hidden = prefs?.getStringSet("hidden", null)?.toSet().orEmpty()
+        decided = prefs?.getStringSet("decided", null)?.toSet().orEmpty()
         replacedBy = prefs?.getStringSet("replacedBy", null).orEmpty().associate { it.substringBefore('|') to it.substringAfter('|') }
         // Un-likes made before (the reviewer's, yours) stay un-liked for good: a list saved
         // before them brought them back once their half hour had passed. Once.
@@ -109,7 +114,7 @@ object LikesImport {
         val entry = WebDavClient.listFiles(folder, user, pass).getOrNull()
             ?.firstOrNull { it.displayName == PATH.substringAfterLast('/') } ?: return@withLock
         val stamp = "${entry.size}|${entry.modified}"
-        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements6", false) && p.getBoolean("names2", false) && p.getBoolean("names3", false) && p.contains("replacedBy")) return@withLock
+        if (!force && p.getString("stamp", null) == stamp && p.getBoolean("done", false) && p.getBoolean("replacements6", false) && p.getBoolean("names2", false) && p.getBoolean("names3", false) && p.contains("replacedBy") && p.contains("decided")) return@withLock
         val text = WebDavClient.readText(lib + SeriesCatalog.encodePath(PATH), user, pass, 8 * 1024 * 1024)
             .onFailure { TrackLog.w(TAG, "likes import: reading it failed: ${it.message}") }
             .getOrNull() ?: return@withLock
@@ -121,9 +126,11 @@ object LikesImport {
         run {
             val names = HashSet<String>()
             val files = HashMap<String, String>()
+            val yours = HashSet<String>()
             for (i in 0 until likes.length()) {
                 val o = likes.optJSONObject(i) ?: continue
                 val k = o.optString("key")
+                if (o.optLong("decided", 0L) > 0L && (k.startsWith(REPLACE) || k.startsWith(REMOVE))) o.optString("y").takeIf { it.length == 11 }?.let(yours::add)
                 when {
                     k.startsWith(REPLACE) -> {
                         names += k.removePrefix(REPLACE)
@@ -135,7 +142,8 @@ object LikesImport {
             names.removeAll { it.length < 4 }
             hidden = names
             replacedBy = files
-            p.edit().putStringSet("hidden", names).putStringSet("replacedBy", files.mapTo(HashSet()) { "${it.key}|${it.value}" }).apply()
+            decided = yours
+            p.edit().putStringSet("hidden", names).putStringSet("decided", yours).putStringSet("replacedBy", files.mapTo(HashSet()) { "${it.key}|${it.value}" }).apply()
         }
         // BitChord Audio: likes here renamed from file names by 1.9.449 ("OP01 - …" as titles):
         // named as the library has them again, once.
