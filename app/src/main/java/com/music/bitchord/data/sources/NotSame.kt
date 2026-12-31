@@ -99,16 +99,28 @@ object NotSame {
         return Wide(sides.mapValues { it.value.toIntArray() })
     }
 
+    private fun said(): List<Pair<String, String>> =
+        pairs.mapNotNull { p -> p.split('\u0001').takeIf { it.size == 2 }?.let { it[0] to it[1] } }
+
+    /** Every pair, as the Mac's mapping reads it ([CloudBackup.sendApart]). */
+    internal fun export(): String {
+        val out = org.json.JSONArray()
+        for ((by, list) in listOf("hand" to said(), "ear" to HeardLinks.apart())) {
+            for ((a, b) in list.sortedBy { it.first + it.second }) out.put(org.json.JSONObject().put("a", a).put("b", b).put("by", by))
+        }
+        return org.json.JSONObject().put("version", 1).put("pairs", out).toString()
+    }
+
     /** The pairs for every copy, worked out again: they changed, or the song links did. */
     @Synchronized
     fun widenAgain() {
-        val said = pairs.mapNotNull { p -> p.split('\u0001').takeIf { it.size == 2 }?.let { it[0] to it[1] } }
-        wide = widen(said + HeardLinks.apart()) { id -> runCatching { kinOf?.invoke(id) }.getOrNull() }
+        wide = widen(said() + HeardLinks.apart()) { id -> runCatching { kinOf?.invoke(id) }.getOrNull() }
     }
 
     /** Two copies were heard to be two recordings ([HeardLinks]). */
     internal fun heardApart() {
         widenAgain()
+        CloudBackup.sendApart()
         _version.value = _version.value + 1
     }
 
@@ -119,6 +131,7 @@ object NotSame {
         widenAgain()
         _version.value = _version.value + 1
         CloudBackup.soon(PREFS)
+        CloudBackup.sendApart()
     }
 
     /** Blocks [id] against every id in [others] in one write and one UI refresh. */
@@ -134,6 +147,7 @@ object NotSame {
         widenAgain()
         _version.value = _version.value + 1
         CloudBackup.soon(PREFS)
+        CloudBackup.sendApart()
     }
 
     /** Test helper: clears in-memory state. */

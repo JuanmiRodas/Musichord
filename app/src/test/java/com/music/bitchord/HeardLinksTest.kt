@@ -61,6 +61,13 @@ class HeardLinksTest {
         assertFalse(NotSame.blocked(firstTake, saavn))
     }
 
+    @Test fun `the mapping is told what was set apart`() {
+        NotSame.add(newTake, firstTake)
+        val pair = org.json.JSONObject(NotSame.export()).getJSONArray("pairs").getJSONObject(0)
+        assertEquals(setOf(newTake, firstTake), setOf(pair.getString("a"), pair.getString("b")))
+        assertEquals("hand", pair.getString("by"))
+    }
+
     @Test fun `names and length alone never link`() {
         assertEquals(Answer.ASK, HeardLinks.weigh(null, false, 140, 141, sameRelease = false))
         assertEquals(Answer.NO, HeardLinks.weigh(null, false, 140, 144, sameRelease = false))

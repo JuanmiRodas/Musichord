@@ -188,6 +188,29 @@ object CloudBackup {
         }
     }
 
+    /**
+     * BitChord Audio: the songs set apart, by hand and by ear, for the Mac's mapping to respect:
+     * `apart.json` beside the backups' folder, whatever the app itself keeps them in.
+     * `{"version":1,"pairs":[{"a":"<id>","b":"<id>","by":"hand"|"ear"}]}`.
+     */
+    fun sendApart(afterMs: Long = 8_000) {
+        if (appContext == null) return
+        pending.remove(APART)?.cancel()
+        pending[APART] = scope.launch {
+            delay(afterMs)
+            val base = CloudFolder.base() ?: return@launch
+            val text = com.music.bitchord.data.sources.NotSame.export()
+            val meta = appContext?.getSharedPreferences("bitchord_backup", Context.MODE_PRIVATE) ?: return@launch
+            if (meta.getInt(APART, 0) == text.hashCode()) return@launch
+            WebDavClient.ensureCollection(base, user, pass)
+            if (put(base + APART, text)) {
+                meta.edit().putInt(APART, text.hashCode()).apply()
+                TrackLog.d(TAG, "songs set apart sent to pCloud, for the mapping")
+            } else TrackLog.w(TAG, "songs set apart not sent to pCloud: tried again on the next start or change")
+        }
+    }
+    private const val APART = "apart.json"
+
     fun init(context: Context) {
         val app = context.applicationContext
         appContext = app
@@ -198,6 +221,7 @@ object CloudBackup {
             val dir = dir() ?: return@launch
             runCatching { restoreMissing(app, dir) }
                 .onFailure { TrackLog.w(TAG, "backup: restore failed: ${it.message}") }
+            sendApart()
             val meta = app.getSharedPreferences("bitchord_backup", Context.MODE_PRIVATE)
             launch {
                 while (true) {
