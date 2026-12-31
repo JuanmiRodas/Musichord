@@ -1557,9 +1557,11 @@ object InnertubeParser {
         // Null, not INDIFFERENT, for anything this row doesn't actually say —
         // see [SongMenu.likeStatus]. A missing like button and a stated
         // "no rating" are different answers and must not collapse into one.
-        val likeStatus = when (
-            collectRenderers(row, "likeButtonRenderer").firstOrNull().s("likeStatus")
-        ) {
+        // BitChord Audio: rows come without a like button now; the player's own names the song it
+        // is for, so only the one for this song is read.
+        val button = collectRenderers(row, "likeButtonRenderer").firstOrNull()
+            ?: collectRenderers(root, "likeButtonRenderer").firstOrNull { it.o("target").s("videoId") == videoId }
+        val likeStatus = when (button.s("likeStatus")) {
             "LIKE" -> LikeStatus.LIKE
             "DISLIKE" -> LikeStatus.DISLIKE
             "INDIFFERENT" -> LikeStatus.INDIFFERENT

@@ -562,8 +562,10 @@ object LikeBook {
      */
     private fun askYouTube(b: LikeLedger, doubts: List<LikeLedger.Entry>, since: Long): Job = outside.launch {
         val un = ArrayList<LikeLedger.Entry>()
+        var knows: Boolean? = null
         for (e in doubts) {
-            val ids = (e.seen + e.told + e.on + e.ids).filter { LocalLikes.isYouTubeId(it) && it !in e.off }.distinct()
+            val named = e.seen + e.told + e.on + e.ids
+            val ids = (named + named.flatMap { com.music.bitchord.data.innertube.RowIds.of(it) }).filter { LocalLikes.isYouTubeId(it) && it !in e.off }.distinct()
             val says = LinkedHashMap<String, String>()
             var liked = false; var silent = false
             for (id in ids) {
@@ -575,6 +577,11 @@ object LikeBook {
                 if (status == null) { if (menu.isSuccess || "no menu" in says[id].orEmpty()) liked = true else silent = true }
                 delay(ASK_PAUSE_MS)
             }
+            // Its "no" is believed only while it says "yes" of a song its list has just shown.
+            if (!liked && !silent && ids.isNotEmpty()) {
+                if (knows == null) knows = saysYes(doubts)
+                if (knows != true) silent = true
+            }
             TrackLog.d(TAG, "like book: '${e.info.title}' is gone from YouTube Music's list; asked of it: ${says.entries.joinToString { "${it.key} ${it.value}" }} — " + if (liked) "kept" else if (silent || ids.isEmpty()) "kept, asked again later" else "un-liked there")
             // Gone with another version of it the app itself took off there: that was no un-like of yours.
             val ours = !liked && !silent && tries.unliked().any { id -> b.entryOf(id)?.let { it.key != e.key && sameNamed(it.info, e.info) } == true }
@@ -585,6 +592,17 @@ object LikeBook {
         un.forEach { LikeHistory.add(LikeHistory.Op.UNLIKE, it.info.title, it.info.artist, LikeHistory.From.YOUTUBE) }
         if (un.isNotEmpty()) TrackLog.d(TAG, "like book: ${un.size} no longer liked on YouTube Music: ${named(un)}")
         withContext(line) { after(b) }
+    }
+
+    /** Whether YouTube says "liked" of a song that is in its own list; [but] these, which are in doubt. */
+    private suspend fun saysYes(but: List<LikeLedger.Entry>): Boolean {
+        val not = but.flatMapTo(HashSet()) { it.ids }
+        val id = LikedMusicCache.likedSongs.value.firstOrNull {
+            LocalLikes.isYouTubeId(it.videoId) && it.videoId !in not && com.music.bitchord.data.innertube.RowIds.of(it.videoId).isEmpty()
+        }?.videoId ?: return false
+        val says = YtMusicRepository.songMenu(id).getOrNull()?.likeStatus
+        TrackLog.d(TAG, "like book: asked of $id, which its list has: ${says?.name?.lowercase() ?: "no answer"}")
+        return says == LikeStatus.LIKE
     }
 
     private const val AT_ONCE = 10

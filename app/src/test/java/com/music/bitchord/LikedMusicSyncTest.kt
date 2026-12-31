@@ -207,6 +207,18 @@ class LikedMusicSyncTest {
         assertNull(menu?.likeStatus)
     }
 
+    @Test
+    fun `the player's like button answers for its own song only`() {
+        val json = """
+        {"contents":[{"playlistPanelVideoRenderer":{"videoId":"abc123"}},{"playlistPanelVideoRenderer":{"videoId":"xyz789"}}],
+         "playerOverlays":{"playerOverlayRenderer":{"actions":[{"likeButtonRenderer":{
+           "target":{"videoId":"abc123"},"likeStatus":"LIKE"}}]}}}
+        """.trimIndent()
+
+        assertEquals(LikeStatus.LIKE, InnertubeParser.parseSongMenu(Json.parseToJsonElement(json), "abc123")?.likeStatus)
+        assertNull(InnertubeParser.parseSongMenu(Json.parseToJsonElement(json), "xyz789")?.likeStatus)
+    }
+
     // ---- C. A stated LIKE is never overwritten by a silent menu -------------
 
     @Test

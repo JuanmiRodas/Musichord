@@ -1824,7 +1824,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         songMenuJob = viewModelScope.launch {
             val menu = YtMusicRepository.songMenu(videoId).getOrNull() ?: return@launch
             _songMenu.value = menu
-            LikeState.rememberStated(videoId, menu.likeStatus)
+            // BitChord Audio: a like still there of a song un-liked here is one to take off, not a star.
+            if (!com.music.bitchord.data.LikedMusicCache.wasUnliked(videoId)) LikeState.rememberStated(videoId, menu.likeStatus)
         }
     }
 
