@@ -9,6 +9,7 @@ import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.OwnLibrary
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.innertube.UploadedTracks
 import com.music.bitchord.data.model.QueueTier
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.model.byline
@@ -31,9 +32,9 @@ import java.util.UUID
  *    scores (her songs with a singer stay), and a second version of a song already heard;
  *  - never plays the same artist twice running;
  *  - takes in a suggestion every few songs — from your Supermix, radios of what just
- *    played, other songs of artists you like and your own files the list doesn't have
- *    (in "Liked music"), or radios in the list's style (any other list) — picked to suit
- *    the last two songs' language;
+ *    played and other songs of artists you like (in "Liked music"), or radios in the
+ *    list's style (any other list) — picked to suit the last two songs' language; never
+ *    a file you uploaded to YouTube Music ([withoutUploads]);
  *  - learns: a suggestion skipped in its first 30 s doesn't come back (twice for an
  *    artist: that artist rests), and suggestions come less often; one heard to the end
  *    or liked brings them a little closer.
@@ -312,6 +313,8 @@ object SmartShuffle {
         refilling = scope.launch {
             val found = withContext(Dispatchers.IO) {
                 val out = ArrayList<Song>()
+                OwnLibrary.awaitUploads()
+                val uploads = OwnLibrary.uploads.value.mapTo(HashSet()) { it.videoId }
                 if (liked) {
                     // Your Supermix: the songs it has that you haven't liked.
                     runCatching {
@@ -319,13 +322,12 @@ object SmartShuffle {
                             .firstOrNull { it.title.contains("supermix", true) } ?: YtMusicRepository.mixedForYou().getOrNull().orEmpty()
                             .firstOrNull { it.browseId?.removePrefix("VL")?.startsWith("RDTMAK") == true }
                         mix?.browseId?.let { b -> YtMusicRepository.browseSongs(if (b.startsWith("VL")) b else "VL$b").getOrNull()?.songs }
-                    }.getOrNull().orEmpty().shuffled().take(12).let(out::addAll)
+                    }.getOrNull().orEmpty().let { withoutUploads(it, uploads) }.shuffled().take(12).let(out::addAll)
                     // Other songs by artists you like.
                     recent.lastOrNull()?.let { s ->
-                        runCatching { OwnLibrary.songsBy(artistsOf(s).first()) }.getOrDefault(emptyList()).shuffled().take(3).let(out::addAll)
+                        runCatching { OwnLibrary.songsBy(artistsOf(s).first()) }.getOrDefault(emptyList())
+                            .let { withoutUploads(it, uploads) }.shuffled().take(3).let(out::addAll)
                     }
-                    // Your own files the list doesn't have.
-                    OwnLibrary.uploads.value.shuffled().take(6).let(out::addAll)
                 }
                 // Radios of what just played (in any list: the list's own style).
                 for (s in recent.takeLast(2)) {
@@ -346,7 +348,7 @@ object SmartShuffle {
                 // release at all it is not offered. This runs while the list's own songs play,
                 // before any suggestion reaches the queue.
                 var noSong = 0
-                val songs = out.distinctBy { it.videoId }.mapNotNull { s ->
+                val songs = withoutUploads(out, uploads).distinctBy { it.videoId }.mapNotNull { s ->
                     kotlinx.coroutines.delay(VIDEO_LOOKUP_PAUSE_MS)
                     val paired = runCatching { YtMusicRepository.songReleaseOf(s) }.getOrNull()
                     if (paired != null) {
@@ -369,7 +371,15 @@ object SmartShuffle {
             found.shuffled().filter { ok(it, inList) }.distinctBy { it.videoId }.forEach { pool.addLast(it) }
             while (pool.size > 30) pool.removeFirst()
             sprinkle(player)
-            TrackLog.d(TAG, "suggestions ready: ${pool.size} (${if (liked) "liked music: Supermix, radios, artists, your files" else "radios in the list's style"})")
+            TrackLog.d(TAG, "suggestions ready: ${pool.size} (${if (liked) "liked music: Supermix, radios, artists" else "radios in the list's style"})")
         }
     }
 }
+
+/**
+ * BitChord Audio: [songs] without the files you uploaded to YouTube Music — Juanmi doesn't
+ * want them suggested. An upload is told by its type, never by its name: it is in your
+ * uploads ([uploads], their ids) or YouTube marked its row as privately owned.
+ */
+internal fun withoutUploads(songs: List<Song>, uploads: Set<String>): List<Song> =
+    songs.filterNot { it.videoId in uploads || UploadedTracks.contains(it.videoId) }
