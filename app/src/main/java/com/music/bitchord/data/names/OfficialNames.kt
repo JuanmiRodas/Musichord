@@ -109,6 +109,10 @@ object OfficialNames {
         }
         DisplayNames.nobody = { context.getString(com.music.bitchord.R.string.unknown_artist) }
         DisplayNames.channel = { context.getString(com.music.bitchord.R.string.uploaded_by_channel, it) }
+        DisplayNames.yours = { kind, original, artist ->
+            get(Kind.valueOf(kind.name), original, artist)?.takeIf { it.source == Source.MANUAL }?.latin
+        }
+        DisplayNames.reads = { original, latin, artist -> AutoLatin.cached(original, artist)?.let { soundsLike(it, latin) } }
         DisplayNames.latin = { kind, original, artist ->
             val k = when (kind) {
                 DisplayNames.Kind.TITLE -> Kind.TITLE
@@ -132,6 +136,16 @@ object OfficialNames {
         val reading = AutoLatin.cached(original, artist)
             ?: com.music.bitchord.data.sources.JapaneseReading.romaji(original)
             ?: return true
+        return soundsLike(reading, latin)
+    }
+
+    /**
+     * Whether [latin] is the [reading] of a name, spelled another way or with its foreign words
+     * in their own language: "Shounen haato" is "Shonen Heart", not "A Boy's Heart".
+     */
+    internal fun soundsLike(reading: String, latin: String): Boolean {
+        val said = com.music.bitchord.data.sources.JapaneseReading.soundKey(reading)
+        if (latin.split(WORDS).any { w -> w.length >= 4 && com.music.bitchord.data.sources.JapaneseReading.soundKey(w).let { it.length >= 4 && it in said } }) return true
         fun grams(x: String): Set<String> {
             val k = com.music.bitchord.data.sources.JapaneseReading.soundKey(x)
             return if (k.length < 2) setOf(k) else (0 until k.length - 1).map { k.substring(it, it + 2) }.toSet()
@@ -141,6 +155,8 @@ object OfficialNames {
         if (a.isEmpty() || b.isEmpty()) return true
         return a.intersect(b).size.toDouble() / a.union(b).size >= 0.35
     }
+
+    private val WORDS = Regex("[^\\p{L}\\p{N}]+")
 
     // ---- keys ------------------------------------------------------------------------
 

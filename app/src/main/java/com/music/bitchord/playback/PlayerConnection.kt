@@ -902,7 +902,7 @@ fun Song.toMediaItem(): MediaItem {
             // BitChord Audio: the notification and lock screen show the Latin name beside
             // one in another script; the title itself stays as it is.
             .setDisplayTitle(
-                com.music.bitchord.data.names.DisplayNames.title(shown?.title ?: title, shown?.artist ?: artist)
+                com.music.bitchord.data.names.DisplayNames.title(shown ?: this)
                     .takeIf { it != (shown?.title ?: title) },
             )
             .setArtist(shown?.artist ?: artist)

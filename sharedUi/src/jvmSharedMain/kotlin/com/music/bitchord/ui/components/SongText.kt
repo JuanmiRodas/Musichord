@@ -67,7 +67,7 @@ fun ExplicitSongTitle(
 ) {
     // BitChord Audio: a title in another script with its Latin name beside it.
     val v = ShownSongs.version.intValue
-    val title = remember(song.title, song.artist, v) { com.music.bitchord.data.names.DisplayNames.title(song.title, song.artist) }
+    val title = remember(song.title, song.artist, song.isVideo, v) { com.music.bitchord.data.names.DisplayNames.title(song) }
     Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
         if (song.isExplicit == true) {
             ExplicitBadge(badgeColor)

@@ -242,7 +242,7 @@ internal fun FullscreenVideoPlayer(
                 ) {
                     Column(Modifier.weight(1f)) {
                         Text(
-                            text = com.music.bitchord.data.names.DisplayNames.title(song.title, song.artist),
+                            text = com.music.bitchord.data.names.DisplayNames.title(song),
                             color = Color.White,
                             fontSize = 18.sp,
                             fontWeight = FontWeight.SemiBold,

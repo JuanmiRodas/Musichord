@@ -40,7 +40,7 @@ fun Song.displayed(): Song {
     val s = shown()
     val names = com.music.bitchord.data.names.DisplayNames
     return s.copy(
-        title = names.title(s.title, s.artist),
+        title = names.title(s),
         artist = names.artist(s.artist),
         albumName = s.albumName?.let { names.album(it, s.artist) },
     )
