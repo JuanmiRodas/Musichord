@@ -654,6 +654,13 @@ object PcloudApiBridge {
         true
     }.onFailure { lastError = "uploadfile: ${it.message}" }.getOrDefault(false)
 
+    /** The SHA-1 of what pCloud holds at [fileUrl] (its WebDAV address), as pCloud works it out; null when it can't be told. */
+    fun sha1(client: okhttp3.OkHttpClient, fileUrl: String): String? {
+        val url = fileUrl.toHttpUrlOrNull()?.takeIf { isPcloudHost(it.host) } ?: return null
+        val path = Normalizer.normalize(URLDecoder.decode(url.encodedPath.replace("+", "%2B"), "UTF-8"), Normalizer.Form.NFC)
+        return ask(client, "checksumfile", "&path=" + enc(path))?.takeIf { codeOf(it) == 0 }?.get("sha1")?.jsonPrimitive?.content?.lowercase()
+    }
+
     /** Every file under [path], hidden ones too; null when it can't be told. */
     fun contents(client: okhttp3.OkHttpClient, path: String): List<Held>? =
         ask(client, "listfolder", "&recursive=1&timeformat=timestamp&path=" + enc(path))

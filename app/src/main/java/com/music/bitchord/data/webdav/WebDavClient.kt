@@ -333,6 +333,17 @@ object WebDavClient {
         sent
     }
 
+    /**
+     * BitChord Audio: whether pCloud holds at [fileUrl] exactly what [file] is, by the SHA-1 it works
+     * out from what it has; null when it can't be told (another server, or no session with its API).
+     */
+    suspend fun arrived(fileUrl: String, file: java.io.File): Boolean? = withContext(Dispatchers.IO) {
+        val there = PcloudApiBridge.sha1(Http.client, fileUrl) ?: return@withContext null
+        val digest = java.security.MessageDigest.getInstance("SHA-1")
+        file.inputStream().use { s -> val b = ByteArray(64 * 1024); while (true) { val n = s.read(b); if (n < 0) break; digest.update(b, 0, n) } }
+        digest.digest().joinToString("") { "%02x".format(it) } == there
+    }
+
     private class Conflict(message: String) : WebDavException(message)
 
     /** What takes [stream] back to where it is now, for sending it again; null when it can't go back. */
@@ -352,7 +363,9 @@ object WebDavClient {
                 Http.client.newCall(builder.build()).execute().use { response ->
                     if (response.code !in 200..299) throw WebDavException("Download failed with ${response.code}" + bridgeNote(response))
                     val body = response.body ?: throw WebDavException("Empty response")
+                    val said = body.contentLength()
                     into.outputStream().use { out -> body.byteStream().copyTo(out, 64 * 1024) }
+                    if (said >= 0 && into.length() != said) throw WebDavException("Download cut short: ${into.length()} of $said bytes")
                 }
                 into.length()
             }

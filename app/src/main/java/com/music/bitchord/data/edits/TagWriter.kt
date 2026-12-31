@@ -9,6 +9,7 @@ import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.covers.CoverTags
 import com.music.bitchord.data.covers.CoverWriter
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.playback.smart.WholeSound
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.Dispatchers
@@ -98,13 +99,21 @@ object TagWriter {
         val work = File(dir, "pcloud-${System.nanoTime()}.$ext")
         try {
             val size = WebDavClient.download(url, u, p, work).getOrElse { return@withContext CoverWriter.Outcome.Failed(it.message ?: "download failed") }
+            // The audio must come out as it went in, byte by byte: only the tags change.
+            WholeSound.hole(work)?.let { return@withContext CoverWriter.Outcome.Failed("the file is damaged already: $it") }
+            val audio = WholeSound.audioOf(work)
             if (!applyToFile(work, change)) return@withContext CoverWriter.Outcome.Skipped("its tag couldn't be written")
-            // The audio itself must still be there: the new file can't be much smaller.
             if (work.length() < size / 2) return@withContext CoverWriter.Outcome.Failed("size check failed")
+            if (audio == null || WholeSound.audioOf(work) != audio) return@withContext CoverWriter.Outcome.Failed("its audio can't be checked, or didn't come out the same")
             val temp = url.substringBeforeLast('/') + "/.bitchord-tags-" + url.substringAfterLast('/')
             work.inputStream().use { input ->
                 WebDavClient.putFile(temp, input, work.length(), mimeOf(ext), u, p, overwrite = true)
             }.getOrElse { return@withContext CoverWriter.Outcome.Failed(it.message ?: "upload failed") }
+            // Compared in pCloud before it takes the place of the good one, byte by byte.
+            if (WebDavClient.arrived(temp, work) != true) {
+                WebDavClient.delete(temp, u, p)
+                return@withContext CoverWriter.Outcome.Failed("what arrived in pCloud can't be checked, or isn't what was sent")
+            }
             WebDavClient.move(temp, url, u, p).getOrElse {
                 WebDavClient.delete(temp, u, p)
                 return@withContext CoverWriter.Outcome.Failed(it.message ?: "replace failed")

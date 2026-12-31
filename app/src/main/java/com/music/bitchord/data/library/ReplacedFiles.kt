@@ -18,6 +18,7 @@ import com.music.bitchord.data.webdav.WebDavConfig
 import com.music.bitchord.data.webdav.WebDavRepository
 import com.music.bitchord.download.Downloads
 import com.music.bitchord.playback.AudioCache
+import com.music.bitchord.playback.smart.WholeSound
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -43,7 +44,8 @@ import java.time.ZoneId
  *
  * Who replaces a file writes it down in `.bitchord-library/replaced/` (REPLACED_FILES.md). What
  * isn't written there is never touched, and an old file only goes once the new one has been
- * downloaded whole and heard to its end: if it is missing or doesn't play, the old one stays.
+ * downloaded whole and heard from start to end beside the old one ([WholeSound]): if it is missing,
+ * doesn't play or has a stretch damaged, the old one stays.
  */
 object ReplacedFiles {
     private const val TAG = "BitChord"
@@ -222,6 +224,8 @@ object ReplacedFiles {
                 TrackLog.w(TAG, "replaced files: the old '${l.was}' is kept: $why")
                 continue
             }
+            // Checked for longer than the night lasts, or the phone taken up: another night.
+            if (!NightShift.breathe { AppSettings.meteredConnection.value == false }) break
             find(d, HIDDEN + l.backup)?.let { WebDavClient.delete(it.url, d.user, d.pass).getOrThrow() }
             note(line("deleted", l.id))
             gone++
@@ -239,24 +243,34 @@ object ReplacedFiles {
     private suspend fun bad(d: StarredToLibrary.Drive, l: ReplacedLog.Line): String? {
         val e = find(d, l.f) ?: return "the new one isn't there"
         val file = File(app!!.cacheDir, "replaced-check.audio")
+        val before = File(app!!.cacheDir, "replaced-check-old.audio")
         try {
             val got = WebDavClient.download(e.url, d.user, d.pass, file).getOrThrow()
             if (got <= 0 || got != e.size) return "the new one couldn't be downloaded whole"
-            return if (plays(file, l.seconds)) null else "the new one doesn't play to its end"
+            WholeSound.hole(file)?.let { return "the new one is damaged: $it" }
+            val lasts = lasts(file, l.seconds) ?: return "the new one doesn't play to its end"
+            val goOn = suspend { NightShift.breathe { AppSettings.meteredConnection.value == false } }
+            val new = WholeSound.listen(file, lasts, goOn) ?: return "there was no time to hear the new one whole"
+            // Beside the old one. That can't be read either (damaged, which may be why it was replaced): the new one alone.
+            val old = find(d, HIDDEN + l.backup)?.let { o ->
+                if (WebDavClient.download(o.url, d.user, d.pass, before).getOrThrow() != o.size) return "the old one couldn't be downloaded whole"
+                lasts(before, null)?.let { WholeSound.listen(before, it, goOn) ?: return "there was no time to hear the old one whole" }
+            }
+            return WholeSound.damage(new, old)?.let { "the new one is damaged: $it" }
         } finally {
             file.delete()
+            before.delete()
         }
     }
 
-    /** Whether [f] has sound from its start to the end it says it has. */
-    private fun plays(f: File, seconds: Double?): Boolean {
+    /** How many seconds [f] lasts, when it reaches the end it says it has and lasts what it should ([seconds]). */
+    private fun lasts(f: File, seconds: Double?): Double? {
         val ex = MediaExtractor()
         return try {
             ex.setDataSource(f.absolutePath)
-            val i = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return false
+            val i = (0 until ex.trackCount).firstOrNull { ex.getTrackFormat(it).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true } ?: return null
             val format = ex.getTrackFormat(i)
             val said = if (format.containsKey(MediaFormat.KEY_DURATION)) format.getLong(MediaFormat.KEY_DURATION) / 1000 else 0L
-            if (com.music.bitchord.playback.smart.AudioCheck.berBetween(f, f) == null) return false // Its sound can't be decoded.
             ex.selectTrack(i)
             var last = 0L
             while (true) {
@@ -265,9 +279,9 @@ object ReplacedFiles {
                 last = maxOf(last, at)
                 if (!ex.advance()) break
             }
-            ReplacedLog.whole(last / 1000, said, seconds)
+            (last / 1_000_000.0).takeIf { ReplacedLog.whole(last / 1000, said, seconds) }
         } catch (e: Exception) {
-            false
+            null
         } finally {
             ex.release()
         }

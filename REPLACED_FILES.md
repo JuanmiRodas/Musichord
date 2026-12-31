@@ -26,6 +26,7 @@ Reglas:
 - **Lo que no tiene línea no se borra nunca.** Tampoco nada que esté fuera de `removed/`.
 - Las reproducciones se cuentan desde el día siguiente, en todos los dispositivos sincronizados. Las de una descarga del
   móvil anterior al cambio no cuentan.
-- Antes de borrar, la app descarga el archivo nuevo entero y comprueba que suena hasta el final. Si falta o no suena, el
-  antiguo se queda y se vuelve a mirar una semana después.
+- Antes de borrar, la app descarga los dos archivos y los escucha enteros, por tramos de 45 s. El antiguo se queda, y se
+  vuelve a mirar una semana después, si el nuevo falta, está cortado, tiene 16 KB seguidos de ceros en el sonido, un tramo que no se decodifica, está mudo donde
+  el antiguo suena o deja de parecerse a él a mitad de canción (`WholeSound`).
 - Los archivos que se apartan sin que otro ocupe su lugar no llevan línea.

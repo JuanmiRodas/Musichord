@@ -556,6 +556,10 @@ object StarredToLibrary {
                     WebDavClient.putFile(url, s, ready.length(), WebDavUploads.mimeFor(ready.extension), drive.user, drive.pass, overwrite = false).getOrThrow()
                 }
                 if (result == WebDavClient.PutResult.AlreadyExists) return Outcome.There(path)
+                if (WebDavClient.arrived(url, ready) == false) {
+                    WebDavClient.delete(url, drive.user, drive.pass) // Its own, put there a moment ago.
+                    return Outcome.Later(Why.FAILED, "it didn't arrive in pCloud as it was sent")
+                }
             }
             LibraryAdds.add(song.videoId, path, title, song.artist, on, seconds(song), aliases)
             TrackLog.d(TAG, "starred to pCloud: '${song.title}' put in $path" + if (aliases.isEmpty()) "" else " — alias asked for in ${aliases.joinToString()}")

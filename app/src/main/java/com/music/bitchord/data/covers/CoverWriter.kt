@@ -144,6 +144,11 @@ object CoverWriter {
             rewritten.inputStream().use { input ->
                 WebDavClient.putFile(temp, input, rewritten.length(), mime, u, p, overwrite = true)
             }.getOrElse { return@withContext Outcome.Failed(it.message ?: "upload failed") }
+            // Compared in pCloud before it takes the place of the good one, byte by byte.
+            if (WebDavClient.arrived(temp, rewritten) != true) {
+                WebDavClient.delete(temp, u, p)
+                return@withContext Outcome.Failed("what arrived in pCloud can't be checked, or isn't what was sent")
+            }
             WebDavClient.move(temp, url, u, p).getOrElse {
                 WebDavClient.delete(temp, u, p)
                 return@withContext Outcome.Failed(it.message ?: "replace failed")

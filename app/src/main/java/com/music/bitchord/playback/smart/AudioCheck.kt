@@ -121,6 +121,8 @@ object AudioCheck {
 
     // ── The fingerprint ──
 
+    internal fun source(file: File): MediaDataSource = FileSource(file)
+
     /** BitChord Audio: [source]'s fingerprint (its first ~75 s), for [SameRecording] too. */
     internal fun printOf(source: MediaDataSource): IntArray? = print(source)
 
