@@ -5568,7 +5568,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     /** BitChord Audio: [songs]' album as the Mac linked it (releases/albums/), or null when it hasn't. */
     private suspend fun linkedAlbumSongs(songs: List<Song>, name: String?): List<Song>? = runCatching {
         val album = com.music.bitchord.data.library.Releases.albumFor(songs, name) ?: return@runCatching null
-        withContext(Dispatchers.Default) { com.music.bitchord.data.library.Releases.songsOf(album) }.takeIf { it.isNotEmpty() }
+        withContext(Dispatchers.Default) { com.music.bitchord.data.library.Releases.run { songsOf(album).withAnyToPlay() } }
     }.getOrNull()
 
     private suspend fun localPageState(browseId: String): UiState<List<Song>>? {

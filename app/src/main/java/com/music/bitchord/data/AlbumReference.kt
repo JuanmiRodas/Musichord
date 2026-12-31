@@ -172,6 +172,17 @@ object AlbumReference {
 
     fun isMissing(song: Song) = song.videoId.startsWith(MISSING)
 
+    /** A track of an album you lack, greyed in its place: [place] is the album among the kept lists, [at] the track in it. */
+    internal fun missing(place: String, at: String, title: String, artist: String, album: String, cover: String?, seconds: Int?, number: Int) = Song(
+        videoId = MISSING + place.replace(":", "") + ":" + at,
+        title = title,
+        artist = artist,
+        thumbnailUrl = cover,
+        albumName = album,
+        durationText = seconds?.let { "%d:%02d".format(it / 60, it % 60) },
+        trackNumber = number,
+    )
+
     /**
      * BitChord Audio: where an album's list is kept — its name *and* its artist: "early best",
      * "Best" or "Greatest Hits" are many artists' albums, and one artist's list (and cover)
@@ -276,16 +287,14 @@ object AlbumReference {
             if (mine != null) {
                 out += mine.copy(trackNumber = t.number)
             } else {
-                out += Song(
-                    videoId = MISSING + refKey(album, artist).replace(":", "") + ":" + t.disc + ":" + t.number,
+                out += missing(
+                    place = refKey(album, artist),
+                    at = "${t.disc}:${t.number}",
                     title = t.title,
                     // The singer as a person's name where a catalogue gives one, not a role's credit.
                     artist = t.artists.firstOrNull { !CJK.containsMatchIn(it) && !CV.containsMatchIn(it) && '(' !in it }
                         ?: t.artist ?: artist ?: "",
-                    thumbnailUrl = cover,
-                    albumName = album,
-                    durationText = t.seconds?.let { "%d:%02d".format(it / 60, it % 60) },
-                    trackNumber = t.number,
+                    album = album, cover = cover, seconds = t.seconds, number = t.number,
                 )
             }
         }
@@ -918,11 +927,13 @@ object AlbumReference {
         }.distinctBy { it.videoId }
         // The same artist; and for a live album, a live recording of it — a studio cut is
         // another track, and a same-titled song by someone else is not this one.
-        hits.firstOrNull { s ->
+        // Credited to that artist alone first: with someone else in the credit it is often a cover.
+        hits.sortedBy { key(it.artist) != key(missing.artist) }.firstOrNull { s ->
             val k = OwnFileMatcher.allKeys(s.title) + key(s.title)
             k.any { it.isNotEmpty() && it in keys } &&
                 OwnFileMatcher.sameArtist(missing.artist, s.artist) &&
                 (want == null || secondsOf(s)?.let { kotlin.math.abs(it - want) <= 6 } != false) &&
+                (live || OwnFileMatcher.kindsOf(s.title, null) == OwnFileMatcher.kindsOf(missing.title, null)) &&
                 (!live || OwnFileMatcher.isLiveRelease(s.title) || OwnFileMatcher.isLiveRelease(s.albumName.orEmpty()) ||
                     OwnFileMatcher.sameAlbum(missing.albumName, s.albumName))
         }.also { found ->

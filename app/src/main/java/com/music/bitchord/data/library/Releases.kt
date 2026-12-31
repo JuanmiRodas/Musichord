@@ -6,6 +6,7 @@ import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.util.JsonReader
 import android.util.JsonToken
+import com.music.bitchord.data.AlbumReference
 import com.music.bitchord.data.StreamJson
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.catalog.SeriesCatalog
@@ -560,7 +561,7 @@ object Releases {
      * folder, else — the folder has another name since — your album called the same.
      */
     suspend fun folderAlbumSongs(id: String): List<Song> {
-        albumsById(listOf(id))[id]?.let(::songsOf)?.takeIf { it.isNotEmpty() }?.let { return it }
+        albumsById(listOf(id))[id]?.let { songsOf(it) }?.withAnyToPlay()?.let { return it }
         val (folder, name, by) = folderParts(id)
         com.music.bitchord.data.webdav.WebDavRepository.inFolder(folder).takeIf { it.isNotEmpty() }
             ?.let { l -> return l.sortedWith(compareBy({ it.videoId.substringBeforeLast('/') }, { it.trackNumber ?: Int.MAX_VALUE }, { it.videoId })) }
@@ -571,13 +572,16 @@ object Releases {
 
     /**
      * [album]'s page: its tracks in order — your file where you have one (the best copy), else
-     * YouTube Music's track — one row per track, with the album's cover.
+     * YouTube Music's track, else the track greyed in its place ([AlbumReference.isMissing]: looked
+     * for when it is tapped) — one row per track, with the album's cover.
      */
-    fun songsOf(album: Album): List<Song> = album.tracks.mapNotNull { t ->
+    fun songsOf(album: Album): List<Song> = songsOf(album) { file ->
+        LibraryLinks.fileIdOf(file)?.let { id -> com.music.bitchord.data.webdav.WebDavRepository.song(id) ?: LibraryLinks.songFor(id) }
+    }
+
+    internal fun songsOf(album: Album, own: (String) -> Song?): List<Song> = album.tracks.mapIndexedNotNull { i, t ->
         val cover = album.thumbnail
-        val mine = t.file?.let(LibraryLinks::fileIdOf)?.let { id ->
-            com.music.bitchord.data.webdav.WebDavRepository.song(id) ?: LibraryLinks.songFor(id)
-        }
+        val mine = t.file?.let(own)
         when {
             mine != null -> mine.copy(
                 trackNumber = t.number,
@@ -595,7 +599,16 @@ object Releases {
                 albumId = album.id.takeIf { album.onYouTube },
                 trackNumber = t.number,
             )
-            else -> null
+            t.title.isBlank() -> null
+            else -> AlbumReference.missing(
+                place = "map|" + album.id,
+                at = "${t.disc}:${t.number}:${t.title.hashCode().toString(16)}:$i",
+                title = t.title, artist = album.artist, album = album.title,
+                cover = cover, seconds = t.seconds, number = t.number,
+            )
         }
     }
+
+    /** [songs] when any of them is there to play; an album whose every track is greyed is no page. */
+    internal fun List<Song>.withAnyToPlay(): List<Song>? = takeIf { l -> l.any { !AlbumReference.isMissing(it) } }
 }
