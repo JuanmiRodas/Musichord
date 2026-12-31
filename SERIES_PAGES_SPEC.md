@@ -127,6 +127,19 @@ desconocido, lo decide la app según cuántos openings tiene cada temporada. Las
 
 Es una decisión a mano: quien regenere `page.json` la conserva (§8).
 
+`"plain": true` en una sección (opcional) la muestra como una lista sencilla: solo sus canciones, una debajo de
+otra y con su portada, sin álbumes, títulos ni fichas de filtro. Así una página puede tener una pestaña por juego:
+
+```jsonc
+"sections": [
+  { "id": "ouendan-1", "title": { "es": "Osu! Tatakae! Ouendan", "en": "…", "ja": "…" }, "count": 15,
+    "file": "ouendan-1.json", "plain": true }          // ouendan-1.json: { "entries": [ { "song": { … } } ] }
+]
+```
+
+El `id` es libre, salvo los que ya tienen un uso propio (`openings`, `discography`…). Si la página solo lleva
+secciones así, no salen más pestañas. Una canción que no está en la biblioteca ni en YouTube Music sale atenuada.
+
 ### 3.1 Sagas (páginas con muchos juegos y series)
 
 Una página que reúne varias series y juegos (Tales of) agrupa sus `shows` en `sagas`. La app pone entonces

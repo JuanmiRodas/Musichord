@@ -72,6 +72,8 @@ object SeriesV3 {
         val endings: Section? = null,
         /** What its openings alone are called, when [endings] is set. */
         val openingsName: String = title,
+        /** Only its songs, one under the other: no albums, no headings, no chips (a tab per game: "plain" in page.json). */
+        val plain: Boolean = false,
     )
 
     class Page(
@@ -261,7 +263,7 @@ object SeriesV3 {
             val t = s.optJSONObject("title")
             val name = t?.optString(lang)?.takeIf { it.isNotBlank() } ?: t?.optString("en")?.takeIf { it.isNotBlank() }
                 ?: sid.replaceFirstChar { it.uppercase() }
-            Section(sid, name, (s.optInt("count", 0) + if (sid in EDITED) SeriesEdits.delta("$kind/$id", sid) else 0).coerceAtLeast(0), files.map { "$kind/$id/$it" })
+            Section(sid, name, (s.optInt("count", 0) + if (sid in EDITED) SeriesEdits.delta("$kind/$id", sid) else 0).coerceAtLeast(0), files.map { "$kind/$id/$it" }, plain = s.optBoolean("plain"))
         }.toMutableList()
         // The first opening or ending of the page (or its first of any other), put in the app: its tab, with no file yet.
         for ((i, sid) in EDITED.withIndex()) {

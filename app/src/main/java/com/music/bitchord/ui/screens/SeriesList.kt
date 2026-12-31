@@ -326,12 +326,16 @@ private fun LazyListScope.header(body: SeriesBody, palette: ArtworkPalette) {
     }
 }
 
-private fun hasChips(view: SeriesView, all: List<Item>): Boolean =
-    SeriesV3.languages(all).size > 1 || (view.page.shows.isNotEmpty() && all.any { it.show != null })
+/** Whether the tab shown lists its songs and nothing else ([SeriesV3.Section.plain]). */
+private fun plain(view: SeriesView): Boolean = view.page.sections.firstOrNull { it.id == view.tab }?.plain == true
+
+private fun hasChips(view: SeriesView, all: List<Item>): Boolean = !plain(view) && (
+    SeriesV3.languages(all).size > 1 || (view.page.shows.isNotEmpty() && all.any { it.show != null }))
 
 /** A chip per dub language, or per season ("All" first). */
 private fun LazyListScope.chips(body: SeriesBody, all: List<Item>, palette: ArtworkPalette) {
     val view = body.view
+    if (plain(view)) return
     val langs = SeriesV3.languages(all)
     if (langs.size > 1) {
         val chosen = view.lang?.takeIf { it in langs } ?: SeriesV3.defaultLang(all)
@@ -381,6 +385,7 @@ private fun yearOf(date: String?): String? = date?.take(4)?.takeIf { it.length =
  * and endings, which are one plain list.
  */
 private fun tabRows(view: SeriesView, all: List<Item>): List<SRow> {
+    if (plain(view)) return all.filterIsInstance<Item.Track>().mapIndexed { i, t -> SRow.Song(t, null, "s$i") }
     val items = SeriesV3.filtered(all, view.chosen, view.lang)
     val tracks = items.filterIsInstance<Item.Track>()
     val releases = tracks.any { it.release != null } || items.any { it is Item.Album && it.songs != null }
