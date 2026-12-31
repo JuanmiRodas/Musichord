@@ -14,8 +14,8 @@ import java.util.concurrent.ConcurrentHashMap
  * BitChord Audio: every release of the catalog a song is on — its single, the album, the
  * soundtrack, a compilation — for the player's album button and the song's "Appears on".
  *
- * "The same song" is the same work in the same version and language (`work`, `version`,
- * `lang` of the catalog), so an instrumental or a dub is a song of its own. The releases of a
+ * "The same song" is the very same recording ([CatalogTakes]): the same work sung by somebody else,
+ * recorded again, instrumental or dubbed is a song of its own. The releases of a
  * series are read from its `albums/` files once per run (each kept by [CatalogStore]).
  */
 object CatalogAlbums {
@@ -32,7 +32,7 @@ object CatalogAlbums {
         val browseId: String get() = "$page#album/$id"
     }
 
-    private class Index(val byKey: Map<String, List<Release>>, val keyOfRec: Map<String, String>)
+    private class Index(val byKey: Map<String, List<CatalogTakes.Take>>, val keyOfRec: Map<String, String>)
 
     private val indexes = ConcurrentHashMap<String, Index>()
     private val lock = Mutex()
@@ -46,8 +46,9 @@ object CatalogAlbums {
         val tag = SongSeries.cached(song) ?: runCatching { SongSeries.of(song) }.getOrNull() ?: return@withContext emptyList()
         val page = tag.page.removePrefix(SeriesCatalog.PREFIX)
         val index = index(page) ?: return@withContext emptyList()
-        val key = index.keyOfRec[rec.removePrefix("bc:").lowercase()] ?: return@withContext emptyList()
-        index.byKey[key].orEmpty().sortedWith(
+        val id = rec.removePrefix("bc:").lowercase()
+        val key = index.keyOfRec[id] ?: return@withContext emptyList()
+        CatalogTakes.releasesOf(id, index.byKey[key].orEmpty()).sortedWith(
             compareBy<Release> { it.date ?: "9999" }.thenBy { TYPE_ORDER.indexOf(it.type).let { i -> if (i < 0) 99 else i } },
         )
     }
@@ -64,7 +65,7 @@ object CatalogAlbums {
             indexes[page]?.let { return@withLock it }
             val files = CatalogStore.paths("$page/albums/").filter { it.count { c -> c == '/' } == 3 }
             if (files.isEmpty()) return@withLock null
-            val byKey = HashMap<String, MutableList<Release>>()
+            val byKey = HashMap<String, MutableList<CatalogTakes.Take>>()
             val keyOfRec = HashMap<String, String>()
             for (file in files) {
                 val o = CatalogStore.json(file) ?: continue
@@ -83,9 +84,13 @@ object CatalogAlbums {
                 for (t in tracks) {
                     val work = t.optString("work").takeIf { it.isNotBlank() } ?: continue
                     val key = work + "|" + t.optString("version") + "|" + t.optString("lang")
-                    val list = byKey.getOrPut(key) { ArrayList() }
-                    if (list.none { it.id == id }) list += release
-                    t.optString("rec").takeIf { it.isNotBlank() }?.let { keyOfRec[it.removePrefix("bc:").lowercase()] = key }
+                    val rec = t.optString("rec").takeIf { it.isNotBlank() }?.removePrefix("bc:")?.lowercase()
+                    byKey.getOrPut(key) { ArrayList() } += CatalogTakes.Take(
+                        key, rec, t.optJSONObject("ytm")?.optString("videoId")?.takeIf { it.isNotBlank() && it != "null" },
+                        SeriesV3.names(t.optJSONObject("names"), t.optString("title")).first, SeriesV3.artistOf(t),
+                        t.optDouble("seconds", 0.0).takeIf { it > 0 }, release,
+                    )
+                    if (rec != null) keyOfRec[rec] = key
                 }
             }
             TrackLog.d("BitChord", "catalog albums of $page: ${files.size} releases, ${byKey.size} songs")

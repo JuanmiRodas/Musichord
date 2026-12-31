@@ -9,7 +9,6 @@ import okhttp3.Request
 import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
-import okio.Source
 import okio.buffer
 import okio.source
 import org.w3c.dom.Element
@@ -305,7 +304,8 @@ object WebDavClient {
         overwrite: Boolean,
         onProgress: ((bytesWritten: Long) -> Unit)? = null,
     ): Result<PutResult> = withContext(Dispatchers.IO) {
-        runCatching {
+        val again = rewinder(stream)
+        val sent = runCatching {
             val body = StreamBody(stream, contentLength, mimeType.toMediaType(), onProgress)
             val builder = Request.Builder().url(fileUrl).put(body)
             if (!overwrite) builder.header("If-None-Match", "*")
@@ -314,10 +314,33 @@ object WebDavClient {
                 when (response.code) {
                     in 200..299 -> PutResult.Uploaded
                     412 -> PutResult.AlreadyExists
+                    409 -> throw Conflict("Upload failed with 409")
                     else -> throw WebDavException("Upload failed with ${response.code}")
                 }
             }
         }
+        // BitChord Audio: pCloud's WebDAV answers 409 in a folder it hasn't noticed yet (one its API
+        // has just made) and for some files with nothing wrong: its API takes them.
+        val conflict = sent.exceptionOrNull() is Conflict
+        if (conflict && overwrite && contentLength >= 0 && again != null && again()) {
+            val body = StreamBody(stream, contentLength, mimeType.toMediaType(), onProgress)
+            if (PcloudApiBridge.upload(Http.client, fileUrl, body)) {
+                runCatching { stream.close() }
+                return@withContext Result.success(PutResult.Uploaded)
+            }
+        }
+        runCatching { stream.close() }
+        sent
+    }
+
+    private class Conflict(message: String) : WebDavException(message)
+
+    /** What takes [stream] back to where it is now, for sending it again; null when it can't go back. */
+    private fun rewinder(stream: InputStream): (() -> Boolean)? = when (stream) {
+        is java.io.ByteArrayInputStream -> { stream.mark(0); { stream.reset(); true } }
+        is java.io.FileInputStream -> runCatching { stream.channel.position() }.getOrNull()
+            ?.let { at -> { runCatching { stream.channel.position(at) }.isSuccess } }
+        else -> null
     }
 
     /** BitChord Audio: the whole of [fileUrl], streamed into [into]. Returns the byte count. */
@@ -578,16 +601,13 @@ object WebDavClient {
 
         override fun writeTo(sink: BufferedSink) {
             var written = 0L
-            stream.use { input ->
-                val source: Source = input.source()
-                source.buffer().use { buffered ->
-                    var read: Long
-                    while (buffered.read(sink.buffer, 8192).also { read = it } != -1L) {
-                        written += read
-                        sink.flush()
-                        onProgress?.invoke(written)
-                    }
-                }
+            // Left open: [putFile] closes it, after sending it again if it has to.
+            val buffered = stream.source().buffer()
+            var read: Long
+            while (buffered.read(sink.buffer, 8192).also { read = it } != -1L) {
+                written += read
+                sink.flush()
+                onProgress?.invoke(written)
             }
             if (length >= 0 && written != length) {
                 throw IOException("Short upload: wrote $written of $length bytes")

@@ -769,7 +769,7 @@ object SeriesV3 {
             ?: o.optString("title").ifBlank { "?" }
     }
 
-    private fun artistOf(o: JSONObject): String = o.optJSONArray("artists").objects().mapNotNull { a ->
+    internal fun artistOf(o: JSONObject): String = o.optJSONArray("artists").objects().mapNotNull { a ->
         val name = a.optString("name").takeIf { it.isNotBlank() } ?: return@mapNotNull null
         a.optString("character").takeIf { it.isNotBlank() && it != "null" }?.let { "$name ($it)" } ?: name
     }.joinToString(", ")

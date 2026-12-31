@@ -260,7 +260,7 @@ object AlbumAppearances {
     }
 
     /** The albums of yours the recording's files are on: the one the Mac linked the folder to, else the file's own. */
-    private fun ofFiles(song: Song, ids: Collection<String>): List<Album> = ids.filter(WebDavConfig::isWebDavId).mapNotNull { id ->
+    private fun ofFiles(song: Song, ids: Collection<String>, mapped: Boolean): List<Album> = ids.filter(WebDavConfig::isWebDavId).mapNotNull { id ->
         val releases = com.music.bitchord.data.library.Releases
         val names = com.music.bitchord.data.library.LibraryNames
         val file = WebDavRepository.song(id)
@@ -270,6 +270,9 @@ object AlbumAppearances {
         }
         // An alias in another album's folder is no file of the listing: its folder says the album.
         val path = names.pathOf(id) ?: return@mapNotNull null
+        // A file loose in its artist's folder is in no release's: the album its tag says (often the
+        // series: "Koutetsushin JEEG") is no release when the ones the recording is on are known.
+        if (mapped && names.isLoose(path)) return@mapNotNull null
         val name = (if (file != null) file.albumName else names.releaseOf(path))
             ?.takeIf { it.isNotBlank() && !names.isRoleAlbum(it, path) } ?: return@mapNotNull null
         ownPage(name, file?.artist ?: song.artist)?.let { Album(name, it, "pCloud", file?.thumbnailUrl) }
@@ -289,7 +292,8 @@ object AlbumAppearances {
      */
     fun ofRecording(song: Song): List<Album> {
         val ids = idsOf(song)
-        return AlbumMerge.merge(song.title, mapped(song, ids) + ofFiles(song, ids)).map { a ->
+        val mapped = mapped(song, ids)
+        return AlbumMerge.merge(song.title, mapped + ofFiles(song, ids, mapped.isNotEmpty())).map { a ->
             // The cover you picked for the release comes before the one it was given.
             val picked = a.browseId?.let { com.music.bitchord.data.covers.ReleaseCovers.run { urlOf(listOf(idOf(it))) } }
             if (picked != null) a.copy(cover = picked) else a
@@ -320,7 +324,8 @@ object AlbumAppearances {
     /** The albums [song] is known to be on, from what is on the phone already. */
     fun known(song: Song): List<Album> {
         val ids = idsOf(song)
-        return AlbumMerge.merge(song.title, mapped(song, ids) + ofFiles(song, ids) + named(song))
+        val mapped = mapped(song, ids)
+        return AlbumMerge.merge(song.title, mapped + ofFiles(song, ids, mapped.isNotEmpty()) + named(song))
     }
 
     /** On more than one album (as far as is known here). */
@@ -373,7 +378,8 @@ object AlbumAppearances {
         val own = LinkedHashSet(ids + idsOf(song))
         releases.refreshFolders(own.mapNotNull(releases::folderOf).distinct().take(16))
         releases.albumsById(own.filter(LocalLikes::isYouTubeId).flatMap { releases.releasesOf(it, song) }.map { it.id }.filter { it.startsWith("dir:") }.distinct())
-        val here = catalog + mapped(song, own) + ofFiles(song, own) + named(song) + files.mapNotNull { albumOf(it, "pCloud") }
+        val mapped = mapped(song, own)
+        val here = catalog + mapped + ofFiles(song, own, mapped.isNotEmpty()) + named(song) + files.mapNotNull { albumOf(it, "pCloud") }
         soFar(AlbumMerge.merge(song.title, here))
         val all = AlbumMerge.merge(song.title, here + onYouTube(song))
         // An album known by name only: its page looked for, so that it opens.

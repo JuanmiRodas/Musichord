@@ -636,6 +636,24 @@ object PcloudApiBridge {
     fun copyFile(client: okhttp3.OkHttpClient, id: Long, to: Long, name: String): Boolean =
         ask(client, "copyfile", "&fileid=$id&tofolderid=$to&toname=" + enc(name))?.let { codeOf(it) == 0 } == true
 
+    /** [body] written as the file at [fileUrl] (its WebDAV address), over the one there; its folder must exist. */
+    fun upload(client: okhttp3.OkHttpClient, fileUrl: String, body: okhttp3.RequestBody): Boolean = runCatching {
+        val url = fileUrl.toHttpUrlOrNull()?.takeIf { isPcloudHost(it.host) } ?: return false
+        val bearer = oauthToken?.takeIf { it.isNotBlank() } ?: return false
+        val api = oauthApi ?: preferredApi ?: return false
+        val path = Normalizer.normalize(URLDecoder.decode(url.encodedPath.replace("+", "%2B"), "UTF-8"), Normalizer.Form.NFC)
+        val folder = path.substringBeforeLast('/').ifEmpty { "/" }
+        val form = okhttp3.MultipartBody.Builder().setType(okhttp3.MultipartBody.FORM)
+            .addFormDataPart("file", path.substringAfterLast('/'), body).build()
+        val patient = client.newBuilder().readTimeout(2, java.util.concurrent.TimeUnit.MINUTES).build()
+        val request = Request.Builder().url("https://$api/uploadfile?" + authParam("", bearer) + "&nopartial=1&path=" + enc(folder)).post(form).build()
+        val answer = patient.newCall(request).execute().use { r -> json.parseToJsonElement(r.body?.string().orEmpty()).jsonObject }
+        if (codeOf(answer) != 0) error("${codeOf(answer)} ${answer["error"]?.jsonPrimitive?.content}")
+        val size = (answer["metadata"] as? JsonArray)?.firstOrNull()?.jsonObject?.get("size")?.jsonPrimitive?.longOrNull
+        if (size != body.contentLength()) error("$size of ${body.contentLength()} bytes arrived")
+        true
+    }.onFailure { lastError = "uploadfile: ${it.message}" }.getOrDefault(false)
+
     /** Every file under [path], hidden ones too; null when it can't be told. */
     fun contents(client: okhttp3.OkHttpClient, path: String): List<Held>? =
         ask(client, "listfolder", "&recursive=1&timeformat=timestamp&path=" + enc(path))

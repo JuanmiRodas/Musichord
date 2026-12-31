@@ -141,6 +141,9 @@ object LibraryNames {
         return parts.joinToString(" - ")
     }
 
+    /** Whether the file at [path] is straight in its artist's (or series') folder, in no release's. */
+    fun isLoose(path: String): Boolean = path.count { it == '/' } == 1
+
     /** Whether the file at [path] is filed as a single's. */
     fun inSingles(path: String): Boolean = path.split('/').dropLast(1).any { plain(it) == "singles" || com.music.bitchord.data.ArtistReleases.namedSingle(it) }
 

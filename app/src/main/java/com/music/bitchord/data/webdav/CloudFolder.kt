@@ -37,7 +37,7 @@ object CloudFolder {
     private const val KEY_MOVED = "moved"
     private const val KEY_SWEPT = "swept"
     private const val ROUNDS = 6
-    private const val AGAIN_MS = 6 * 60 * 60_000L
+    private const val AGAIN_MS = 60 * 60_000L
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("CloudFolder"))
     private var prefs: android.content.SharedPreferences? = null
