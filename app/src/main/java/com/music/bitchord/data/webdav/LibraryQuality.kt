@@ -182,7 +182,10 @@ object LibraryQuality {
             val youTube = java.io.File(ctx.cacheDir, "library-hear-${s.videoId}.audio")
             val ber = try {
                 if (!AudioCheck.fetchYouTube(s.videoId, youTube)) return null
-                AudioCheck.berBetween(ctx, android.net.Uri.parse(uri), youTube) ?: return null
+                AudioCheck.berBetween(ctx, android.net.Uri.parse(uri), youTube) ?: run {
+                    TrackLog.w(TAG, "download check: '${s.title}' couldn't be heard: ${AudioCheck.whyUnread(ctx, android.net.Uri.parse(uri), youTube)}")
+                    return null
+                }
             } finally {
                 youTube.delete()
             }
@@ -386,6 +389,8 @@ object LibraryQuality {
             // BitChord Audio: the old file is never deleted here, and the new one is heard too: on the
             // 26th 'El Ultimo Vals (Directo Primera Fila)' and 'Wish (Live)', live takes, came back as
             // the studio songs the sources map them to, and the live files were gone.
+            // From YouTube this time: the source gave the same wrong sound again ("zodiacal sign", 31 Dec).
+            Downloads.askOnlyYouTube(s.videoId)
             val again = com.music.bitchord.download.DownloadUpgrader.again(ctx, s, keepOld = true)
             if (!again) {
                 // Still the wrong song: not one that has been heard and is right.
@@ -464,7 +469,7 @@ object LibraryQuality {
                 val ber = com.music.bitchord.playback.smart.AudioCheck.berBetween(ctx, android.net.Uri.parse(current), tmp)
                 if (ber == null || ber > com.music.bitchord.playback.smart.AudioCheck.REPLACE_BELOW) {
                     prefs.edit().putBoolean(tried, true).apply()
-                    TrackLog.d(TAG, "download upgrade: '${s.title}' — fingerprint ${ber?.let { "%.2f".format(it) } ?: "unreadable"}, under 80 % alike, not provably the same recording; kept")
+                    TrackLog.d(TAG, "download upgrade: '${s.title}' — fingerprint ${ber?.let { "%.2f".format(it) } ?: ("unreadable: " + AudioCheck.whyUnread(ctx, android.net.Uri.parse(current), tmp))}, under 80 % alike, not provably the same recording; kept")
                     continue
                 }
                 // 4. In place first, the old one deleted after.

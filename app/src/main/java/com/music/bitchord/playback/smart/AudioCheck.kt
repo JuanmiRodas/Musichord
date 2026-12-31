@@ -142,6 +142,13 @@ object AudioCheck {
         return bestBer(a, b)
     }
 
+    /** BitChord Audio: which of the two [berBetween] couldn't read, for the log. */
+    internal fun whyUnread(context: Context, download: Uri, file: File): String {
+        val mine = LocalAudioSource.open(context.contentResolver, download) ?: return "the phone's file can't be opened"
+        if (print(mine) == null) return "the phone's file doesn't decode"
+        return if (print(FileSource(file)) == null) "the other file doesn't decode (${file.length() / 1024} KB)" else "too little sound in common"
+    }
+
     /** How different two files sound: see the other [berBetween]. */
     internal fun berBetween(one: File, other: File): Double? {
         val a = print(FileSource(one)) ?: return null
