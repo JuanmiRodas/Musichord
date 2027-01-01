@@ -159,6 +159,10 @@ fun BrowseActionsMenu(
     onSelectSongs: (() -> Unit)? = null,
     /** BitChord Audio: play the release from one of your pCloud folders, song by song. */
     onLinkFiles: (() -> Unit)? = null,
+    /** BitChord Audio: hide this album/artist from "New albums & singles". */
+    onDismissAlbum: (() -> Unit)? = null,
+    onDismissArtist: (() -> Unit)? = null,
+    onMarkAiArtist: (() -> Unit)? = null,
 ) {
     var renaming by remember { mutableStateOf(startRenaming) }
     var confirmingDelete by remember { mutableStateOf(false) }
@@ -278,6 +282,15 @@ fun BrowseActionsMenu(
             }
             onShare?.let {
                 ActionRow(SfIcons.Share, stringResource(R.string.share), onClick = it)
+            }
+            onDismissAlbum?.let {
+                ActionRow(SfIcons.Trash, stringResource(R.string.new_releases_dismiss_album), onClick = it)
+            }
+            onDismissArtist?.let {
+                ActionRow(SfIcons.Trash, stringResource(R.string.new_releases_dismiss_artist), onClick = it)
+            }
+            onMarkAiArtist?.let {
+                ActionRow(SfIcons.Trash, stringResource(R.string.new_releases_mark_ai), onClick = it)
             }
             onTogglePin?.let {
                 ActionRow(

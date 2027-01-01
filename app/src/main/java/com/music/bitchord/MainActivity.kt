@@ -806,6 +806,7 @@ private fun BitChordApp(
     var browseActions by remember { mutableStateOf<BrowseTarget?>(null) }
     /** The card held to open [browseActions] — see [songMenuOrigin]. */
     var browseMenuOrigin by remember { mutableStateOf<HeldItem?>(null) }
+    var showNewReleasesSheet by remember { mutableStateOf(false) }
     /** The ⋯ [browseActions] was opened from — see [songMenuAnchor]. */
     var browseMenuAnchor by remember { mutableStateOf<Rect?>(null) }
     /** Rename asked for from the menu, which hands it on to a sheet holding only the form. */
@@ -3898,6 +3899,14 @@ private fun BitChordApp(
                                     }
                                 },
                                 onItemLongPress = onShelfLongPress,
+                                shelfActionLabel = { shelf ->
+                                    if (com.music.bitchord.data.library.NewReleasesFilter.isNewReleasesShelf(shelf.title)) {
+                                        context.getString(R.string.new_releases_filter_chip)
+                                    } else {
+                                        null
+                                    }
+                                },
+                                onShelfAction = { showNewReleasesSheet = true },
                                 onRetry = viewModel::loadHome,
                                 refreshing = MainViewModel.Feed.HOME in refreshing,
                                 onRefresh = { viewModel.refresh(MainViewModel.Feed.HOME) },
@@ -5899,6 +5908,34 @@ private fun BitChordApp(
                             browseActions = null
                         }
                     },
+                onDismissAlbum = if (target.type == BrowseType.ALBUM && target.browseId != null) {
+                    {
+                        com.music.bitchord.data.library.NewReleasesFilter.dismissAlbumKey(target.browseId)
+                        browseActions = null
+                    }
+                } else null,
+                onDismissArtist = if (target.type == BrowseType.ALBUM && target.subtitle.isNotBlank()) {
+                    val artist = com.music.bitchord.data.library.NewReleasesFilter.artistOf(
+                        ShelfItem(target.title, target.subtitle, target.thumbnailUrl, null, target.browseId),
+                    )
+                    if (artist.isNotBlank()) {
+                        {
+                            com.music.bitchord.data.library.NewReleasesFilter.dismissArtist(artist)
+                            browseActions = null
+                        }
+                    } else null
+                } else null,
+                onMarkAiArtist = if (target.type == BrowseType.ALBUM && target.subtitle.isNotBlank()) {
+                    val artist = com.music.bitchord.data.library.NewReleasesFilter.artistOf(
+                        ShelfItem(target.title, target.subtitle, target.thumbnailUrl, null, target.browseId),
+                    )
+                    if (artist.isNotBlank()) {
+                        {
+                            com.music.bitchord.data.library.NewReleasesFilter.markAiArtist(artist)
+                            browseActions = null
+                        }
+                    } else null
+                } else null,
                 isPinned = pinnableId != null && pinnableId in pinnedPlaylists,
                 onTogglePin = pinnableId?.let { id ->
                     {
@@ -6064,6 +6101,11 @@ private fun BitChordApp(
                     browseMenuAnchor = null
                     browseRenameInSheet = false
                 }
+            }
+            if (showNewReleasesSheet) {
+                com.music.bitchord.ui.components.NewReleasesSheet(
+                    onDismiss = { showNewReleasesSheet = false },
+                )
             }
         }
 

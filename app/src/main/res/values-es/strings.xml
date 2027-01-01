@@ -2367,4 +2367,20 @@
     <string name="series_open_page">Abrir página</string>
     <string name="youtube_blocked_here">YouTube Music no reproduce esta canción en tu país y no se pudo reproducir ningún archivo tuyo en su lugar</string>
     <string name="youtube_blocked_here_named">«%1$s»: YouTube Music no la reproduce en tu país y tu archivo no está disponible</string>
+    <string name="new_releases_filter_chip">Filtros</string>
+    <string name="new_releases_filter_title">Álbumes y singles nuevos</string>
+    <string name="new_releases_source_heading">De dónde salen estas recomendaciones</string>
+    <string name="new_releases_source_body">YouTube Music envía directamente su lista de descubrimientos (Novedades y Explorar). BitChord la filtra en local en tu móvil usando %1$d artistas de tu Biblioteca y de tu historial reciente.</string>
+    <string name="new_releases_stats_line">YouTube Music: %1$d · Mostrados: %2$d · No seguidos: %3$d · IA: %4$d · No me interesa: %5$d</string>
+    <string name="new_releases_only_followed">Solo artistas que sigo o tengo</string>
+    <string name="new_releases_only_followed_sub">Oculta lanzamientos de artistas que no están en Biblioteca ni en tu historial</string>
+    <string name="new_releases_hide_ai">Ocultar álbumes hechos con IA</string>
+    <string name="new_releases_hide_ai_sub">Filtra Suno, Udio, etiquetas de IA y artistas que marques como IA</string>
+    <string name="new_releases_dismiss_album">No me interesa este álbum</string>
+    <string name="new_releases_dismiss_artist">No me interesa este artista</string>
+    <string name="new_releases_mark_ai">Ocultar (música hecha con IA)</string>
+    <string name="new_releases_blocked_artists">Artistas ocultos</string>
+    <string name="new_releases_blocked_ai">Marcados como IA</string>
+    <string name="new_releases_blocked_albums">Álbumes ocultos (%1$d)</string>
+    <string name="new_releases_clear_blocked">Limpiar bloqueados</string>
 </resources>

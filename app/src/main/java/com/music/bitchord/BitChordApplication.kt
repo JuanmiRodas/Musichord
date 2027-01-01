@@ -292,6 +292,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         com.music.bitchord.data.cleanup.UploadNames.init(this)
         com.music.bitchord.data.webdav.CloudCopies.init(this)
         com.music.bitchord.data.library.StarredToLibrary.init(this)
+        com.music.bitchord.data.library.NewReleasesFilter.init(this)
         com.music.bitchord.data.library.ReplacedFiles.init(this)
         Downloads.exportExisting(this) // BitChord Audio: finishes moving downloads out to Music/BitChord
         Downloads.backfillArtwork(this) // BitChord Audio: covers for downloads saved without one

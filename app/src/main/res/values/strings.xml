@@ -2343,4 +2343,20 @@
     <string name="series_open_page">Open page</string>
     <string name="youtube_blocked_here">YouTube Music doesn\'t play this song in your country, and no file of yours could be played instead</string>
     <string name="youtube_blocked_here_named">“%1$s”: YouTube Music doesn\'t play it in your country, and your file isn\'t available</string>
+    <string name="new_releases_filter_chip">Filters</string>
+    <string name="new_releases_filter_title">New albums &amp; singles</string>
+    <string name="new_releases_source_heading">Where these recommendations come from</string>
+    <string name="new_releases_source_body">YouTube Music sends a raw discovery feed (New releases &amp; Explore). BitChord filters it locally on your phone against %1$d artists from your Biblioteca and recent listening history.</string>
+    <string name="new_releases_stats_line">YouTube Music: %1$d · Shown: %2$d · Unfollowed: %3$d · AI: %4$d · Dismissed: %5$d</string>
+    <string name="new_releases_only_followed">Only artists I follow or own</string>
+    <string name="new_releases_only_followed_sub">Hide releases from artists absent from Biblioteca and history</string>
+    <string name="new_releases_hide_ai">Hide AI-generated albums</string>
+    <string name="new_releases_hide_ai_sub">Filter Suno, Udio, AI-cover markers and artists you flag as AI</string>
+    <string name="new_releases_dismiss_album">Not interested in this album</string>
+    <string name="new_releases_dismiss_artist">Not interested in this artist</string>
+    <string name="new_releases_mark_ai">Hide (AI-generated music)</string>
+    <string name="new_releases_blocked_artists">Hidden artists</string>
+    <string name="new_releases_blocked_ai">Flagged as AI</string>
+    <string name="new_releases_blocked_albums">Hidden albums (%1$d)</string>
+    <string name="new_releases_clear_blocked">Clear blocked items</string>
 </resources>

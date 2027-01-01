@@ -147,11 +147,47 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
+    /** BitChord Audio: artists known from Biblioteca, likes and Replay (for filtering "New albums & singles"). */
+    private val knownReleaseArtists = MutableStateFlow<List<String>>(emptyList())
+
     /** Home as drawn. BitChord Audio: without YouTube's cards of Liked Music; BitChord's is put in by [com.music.bitchord.data.HomeSections.withFavorites]. */
-    val home: StateFlow<UiState<List<HomeShelf>>> = combine(_home, com.music.bitchord.data.catalog.ListedNames.version) { state, _ ->
-        // An upload under its song's names, not its channel's.
-        if (state is UiState.Success) UiState.Success(withoutYouTubeLikedCards(com.music.bitchord.data.catalog.ListedNames.shelves(state.data))) else state
+    val home: StateFlow<UiState<List<HomeShelf>>> = combine(
+        _home,
+        com.music.bitchord.data.catalog.ListedNames.version,
+        com.music.bitchord.data.library.NewReleasesFilter.version,
+        knownReleaseArtists,
+    ) { state, _, _, known ->
+        // An upload under its song's names, not its channel's, then local "New albums & singles" filtering.
+        if (state is UiState.Success) {
+            val cleaned = withoutYouTubeLikedCards(com.music.bitchord.data.catalog.ListedNames.shelves(state.data))
+            UiState.Success(com.music.bitchord.data.library.NewReleasesFilter.filter(cleaned, known))
+        } else {
+            state
+        }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, _home.value)
+
+    private fun refreshKnownReleaseArtists() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val names = LinkedHashSet<String>()
+            runCatching {
+                val folders = com.music.bitchord.data.webdav.LibraryIndex.folders() +
+                    com.music.bitchord.data.library.LibraryLinks.folders()
+                com.music.bitchord.data.library.LibraryFiling.artistFolders(
+                    folders,
+                    com.music.bitchord.data.library.LibraryNames::isSeries,
+                ).forEach { f ->
+                    val leaf = f.substringAfterLast('/')
+                    if (leaf.isNotBlank()) names += leaf
+                }
+            }
+            runCatching {
+                ListeningStats.summary(ReplayPeriod.THIS_MONTH).artists.forEach { a ->
+                    if (a.title.isNotBlank()) names += a.title
+                }
+            }
+            knownReleaseArtists.value = names.toList()
+        }
+    }
 
 
     /**
@@ -3110,6 +3146,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // one at the tail.
         _homePendingShelves.value = 1 + YtMusicRepository.HOME_SUPPLEMENT_BROWSE_IDS.size
         loadTopPicks(identity, rebuild = false)
+        refreshKnownReleaseArtists()
         viewModelScope.launch {
             launch {
                 try {

@@ -161,6 +161,9 @@ fun HomeScreen(
     artworkMotion: Boolean = true,
     /** BitChord Audio: a card of the app's own under Top Picks (the mix generator). */
     extraCard: (@Composable () -> Unit)? = null,
+    /** BitChord Audio: optional pill button on the right of a shelf's header (e.g. "Filters" on New albums & singles). */
+    shelfActionLabel: ((HomeShelf) -> String?)? = null,
+    onShelfAction: ((HomeShelf) -> Unit)? = null,
     /** The Replay year story's button beside the wordmark, or null for none. See [ReplayYearButton]. */
     replayYear: ReplayYearBadge? = null,
 ) {
@@ -250,6 +253,8 @@ fun HomeScreen(
                         currentSong = currentSong,
                         isPlaying = isPlaying,
                         fillingTitle = favorites?.title.takeIf { recentlyPlayedLoading },
+                        shelfActionLabel = shelfActionLabel,
+                        onShelfAction = onShelfAction,
                     )
                     if (loadingMore) feedMoreSkeleton()
                 }
@@ -308,6 +313,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
     onMoodsShowAll: () -> Unit = {},
     /** The title of the row whose recent plays are still being read, if any. */
     fillingTitle: String? = null,
+    shelfActionLabel: ((HomeShelf) -> String?)? = null,
+    onShelfAction: ((HomeShelf) -> Unit)? = null,
 ) {
     shelves.forEachIndexed { index, shelf ->
         // Find Your Mood follows the lead shelf, as on Apple Music's Home.
@@ -336,6 +343,8 @@ private fun androidx.compose.foundation.lazy.LazyListScope.itemsIndexedShelves(
                     onItemLongPress = onItemLongPress,
                     currentSong = currentSong,
                     isPlaying = isPlaying,
+                    actionLabel = shelfActionLabel?.invoke(shelf),
+                    onAction = onShelfAction?.let { fn -> { fn(shelf) } },
                 )
             }
         }
@@ -550,7 +559,13 @@ private const val LOGO_ASPECT = 730f / 484f
  * Home and Explore never pass it, so their heading is unchanged.
  */
 @Composable
-internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() -> Unit)? = null) {
+internal fun SectionHeader(
+    title: String,
+    subtitle: String = "",
+    onShowAll: (() -> Unit)? = null,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+) {
     val displayTitle = localizeShelfTitle(title)
     val displaySubtitle = localizeShelfSubtitle(subtitle)
     Row(
@@ -576,6 +591,18 @@ internal fun SectionHeader(title: String, subtitle: String = "", onShowAll: (() 
                     overflow = TextOverflow.Ellipsis,
                 )
             }
+        }
+        if (actionLabel != null && onAction != null) {
+            Text(
+                text = actionLabel,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(16.dp))
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.12f))
+                    .clickable(onClick = onAction)
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
         }
         if (onShowAll != null) {
             Text(
@@ -777,9 +804,11 @@ internal fun Shelf(
     leadingCard: (@Composable () -> Unit)? = null,
     currentSong: Song? = null,
     isPlaying: Boolean = false,
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
 ) {
     Column(Modifier.padding(bottom = 26.dp)) {
-        SectionHeader(shelf.title, shelf.subtitle)
+        SectionHeader(shelf.title, shelf.subtitle, actionLabel = actionLabel, onAction = onAction)
         val isCurrentItem = shelf.items.playingItemMatcher(currentSong)
         ShelfRow(
             contentPadding = PaddingValues(horizontal = PAGE_GUTTER),
