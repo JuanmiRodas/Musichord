@@ -89,6 +89,9 @@ object StarredToLibrary {
     private const val WAITING = "q:"
     private const val SEEN = "downloads_seen"
     private const val SAY = "say:"
+    private const val ALB_CAND = "alb_cand:"
+    private const val ALB_AT = "alb_at:"
+    private const val ALB_DONE = "alb_done:"
     /** The one notification of the downloads that wait. */
     private const val DOWNLOADS_ID = 1
     /** Between two songs looked up: YouTube Music is asked about each. */
@@ -96,6 +99,7 @@ object StarredToLibrary {
     private const val MINUTE = 60_000L
     private const val HOUR = 60 * MINUTE
     private const val DAY = 24 * HOUR
+    private const val ALB_RECHECK_MS = 12 * HOUR
     private const val FOLDERS_SURE_MS = 10 * MINUTE
     /** The list is some 11 requests: once a day, unless an artist isn't in it or a song couldn't be put where it says. */
     private const val FOLDERS_FRESH_MS = 24 * HOUR
@@ -239,10 +243,24 @@ object StarredToLibrary {
     /** A star given to [id]. YouTube's songs only: a file of yours is in the library, or has its YouTube song starred with it. */
     fun starred(id: String, song: Song?) {
         val p = prefs ?: return
-        if (!_on.value || !LocalLikes.isYouTubeId(id) || p.contains(WAITING + id)) return
+        if (!_on.value || !LocalLikes.isYouTubeId(id)) return
+        LibraryFiling.youtubeAlbum(song?.albumId)?.let { noteAlbumCandidate(it, recheck = true) }
+        if (p.contains(WAITING + id)) return
         keep(Item(song?.copy(videoId = id) ?: Song(videoId = id, title = "", artist = "", thumbnailUrl = null), System.currentTimeMillis()))
         nudge.value++
     }
+
+    /** BitChord Audio: marks [albumId] to be checked for the >40% liked-album completion rule. */
+    private fun noteAlbumCandidate(albumId: String, recheck: Boolean = false) {
+        val p = prefs ?: return
+        val e = p.edit().putBoolean(ALB_CAND + albumId, true)
+        if (recheck) e.remove(ALB_AT + albumId).remove(ALB_DONE + albumId)
+        e.apply()
+    }
+
+    /** BitChord Audio: true when strictly more than 40% of a real album (>= 3 tracks) is liked. */
+    internal fun shouldCompleteAlbum(likedCount: Int, totalTracks: Int): Boolean =
+        totalTracks >= 3 && likedCount * 100 > totalTracks * 40
 
     /** The star taken away: a song still waiting isn't sent. What is in pCloud stays. */
     fun unstarred(id: String) {
@@ -396,9 +414,89 @@ object StarredToLibrary {
             }
             if (unclear > 0) tellDownloads(ctx)
             if (added) runCatching { LibraryAdds.send() }.onFailure { if (it is CancellationException) throw it; TrackLog.w(TAG, "library adds: not sent yet: ${it.message}") }
+            completeLikedAlbums(ctx)
         } finally {
             running.unlock()
         }
+    }
+
+    /**
+     * BitChord Audio: when strictly more than 40% of an album's tracks are liked, downloads the
+     * remaining tracks transparently and files them into pCloud (using [FilingAssistant] — Gemini
+     * or Experiential Labs — whenever folder disambiguation is needed). Temporary local downloads
+     * for non-liked tracks are removed right after verified upload to pCloud.
+     */
+    private suspend fun completeLikedAlbums(ctx: Context) {
+        val p = prefs ?: return
+        if (!_on.value || !CloudCopies.allowedNow() || !WebDavRepository.isConfigured()) return
+        if (LibraryIndex.count() == 0 || MemoryWatch.usedMb() > MEMORY_MB) return
+        val now = System.currentTimeMillis()
+        val candidates = p.all.keys
+            .filter { it.startsWith(ALB_CAND) }
+            .map { it.removePrefix(ALB_CAND) }
+            .filter { !p.getBoolean(ALB_DONE + it, false) && now - p.getLong(ALB_AT + it, 0L) >= ALB_RECHECK_MS }
+        if (candidates.isEmpty()) return
+        var anyAdded = false
+        for (albumId in candidates) {
+            if (!_on.value || !CloudCopies.allowedNow() || MemoryWatch.usedMb() > MEMORY_MB) break
+            val page = runCatching { YtMusicRepository.browseSongs(albumId).getOrNull() }
+                .onFailure { if (it is CancellationException) throw it }.getOrNull()
+            if (page == null) {
+                p.edit().putLong(ALB_AT + albumId, now).apply()
+                delay(PAUSE_MS)
+                continue
+            }
+            val tracks = page.songs
+            if (tracks.size < 3) {
+                p.edit().putBoolean(ALB_DONE + albumId, true).apply()
+                delay(PAUSE_MS)
+                continue
+            }
+            val likedCount = tracks.count { LikeLookup.isLiked(it) }
+            if (!shouldCompleteAlbum(likedCount, tracks.size)) {
+                p.edit().putLong(ALB_AT + albumId, now).apply()
+                delay(PAUSE_MS)
+                continue
+            }
+            val albumTitle = page.header?.title?.takeIf { it.isNotBlank() } ?: tracks.firstOrNull()?.albumName
+            val albumArtist = tracks.firstOrNull()?.artist?.takeUnless { VARIOUS.matches(it) || UploadCredits.isNobody(it) }
+            TrackLog.d(TAG, "album to pCloud: '${albumTitle ?: albumId}' ($likedCount/${tracks.size} liked, >40%) -> completing in pCloud")
+            var missing = 0
+            for ((index, raw) in tracks.withIndex()) {
+                if (!_on.value || !CloudCopies.allowedNow() || MemoryWatch.usedMb() > MEMORY_MB) { missing++; break }
+                val track = raw.copy(
+                    trackNumber = raw.trackNumber ?: (index + 1),
+                    albumId = albumId,
+                    albumName = albumTitle ?: raw.albumName,
+                )
+                if (inLibrary(track) != null) continue
+                val wasDownloaded = Downloads.localCopyOf(track.videoId) != null
+                if (!wasDownloaded) {
+                    Downloads.downloadNow(ctx, listOf(track), from = null)
+                    if (Downloads.localCopyOf(track.videoId) == null) { missing++; delay(PAUSE_MS); continue }
+                }
+                val out = try {
+                    file(ctx, track, albumArtist)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    TrackLog.w(TAG, "album to pCloud: '${track.title}' failed: ${e.message}")
+                    Outcome.Later(Why.FAILED, e.message ?: e.javaClass.simpleName)
+                }
+                when (out) {
+                    is Outcome.Added -> { anyAdded = true }
+                    is Outcome.There -> Unit
+                    is Outcome.Later -> missing++
+                }
+                if ((out is Outcome.Added || out is Outcome.There) && !wasDownloaded && !LikeLookup.isLiked(track)) {
+                    runCatching { Downloads.delete(ctx, track.videoId) }
+                }
+                delay(PAUSE_MS)
+            }
+            if (missing == 0) p.edit().putBoolean(ALB_DONE + albumId, true).apply()
+            else p.edit().putLong(ALB_AT + albumId, now).apply()
+        }
+        if (anyAdded) runCatching { LibraryAdds.send() }.onFailure { if (it is CancellationException) throw it; TrackLog.w(TAG, "library adds: not sent yet: ${it.message}") }
     }
 
     /** Half an hour, then hours, then once a week. */
@@ -482,6 +580,7 @@ object StarredToLibrary {
             }
         }
         val year = MetadataEdits.get(starred)?.year?.toIntOrNull()
+        LibraryFiling.youtubeAlbum(song.albumId)?.let { noteAlbumCandidate(it) }
         val release = releaseOf(song) ?: LibraryFiling.Release(DownloadLayout.display(song.title), year.takeIf { alone }, single = true)
             // What a fan put together came out on nothing: it goes as a single.
             .takeIf { say == Say.SINGLE || alone }
@@ -572,8 +671,8 @@ object StarredToLibrary {
         }
         val ready = prepare(ctx, song, local, title, credits.first(), on) ?: return Outcome.Later(Why.FAILED, "its file couldn't be made ready")
         try {
-            val number = DownloadLayout.lookUpTrackNumber(song) ?: 1.takeIf { on.single }
-            val name = LibraryFiling.fileName(number, title, DownloadLayout.display(song.artist), on, ready.extension)
+            val number = if (dubs != null) null else DownloadLayout.lookUpTrackNumber(song) ?: 1.takeIf { on.single }
+            val name = LibraryFiling.fileName(number, title, DownloadLayout.display(song.artist), on, ready.extension, noAlbum = dubs != null)
             val path = "$target/$name"
             // Before a new artist's folder is made: whatever happens next, theirs is found, not made again in another kind.
             val known = dirs + folders + kinds + listOfNotNull(seriesRoot)

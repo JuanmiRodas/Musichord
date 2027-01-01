@@ -172,12 +172,13 @@ object LibraryFiling {
 
     // ── The file ───────────────────────────────────────────────────────────
 
-    /** "01 - Title - Artist - Album - 2026.m4a". */
-    fun fileName(number: Int?, title: String, artist: String, release: Release, ext: String): String {
+    /** "01 - Title - Artist - Album - 2026.m4a", or "Title - Artist.m4a" when [noAlbum] is true (e.g. dubs folders). */
+    fun fileName(number: Int?, title: String, artist: String, release: Release, ext: String, noAlbum: Boolean = false): String {
         val year = release.year?.let { " - $it" }.orEmpty()
         val start = number?.takeIf { it > 0 }?.let { it.toString().padStart(2, '0') + " - " }.orEmpty()
         val song = clean(title, 90)
         val by = clean(artist, 60)
+        if (noAlbum) return "$start$song - $by$year.$ext"
         val on = clean(release.title, 70)
         return "$start$song - $by - $on$year.$ext"
     }

@@ -70,7 +70,7 @@ object DownloadLayout {
         val artist = known.ifEmpty { "Unknown Artist" }
         val album = song.albumName?.let { clean(display(it)) }?.takeIf { it.isNotEmpty() }
         val title = clean(display(song.title)).ifEmpty { song.videoId }
-        val number = song.trackNumber ?: trackNumbers[song.videoId]
+        val number = song.trackNumber ?: (song.albumId?.let { trackNumbers["$it:${song.videoId}"] } ?: trackNumbers[song.videoId])
         val year = runCatching { com.music.bitchord.data.library.Releases.cachedAlbumFor(listOf(song))?.year }.getOrNull()
             ?.takeIf { it in 1900..2100 }
         val stem = buildString {
@@ -144,27 +144,48 @@ object DownloadLayout {
 
     private fun norm(s: String) = Normalizer.normalize(s, Normalizer.Form.NFKC).lowercase(Locale.ROOT).filter { it.isLetterOrDigit() }
 
+    private fun trackKey(song: Song): String = song.albumId?.let { "$it:${song.videoId}" } ?: song.videoId
+
     /**
-     * The track number of [song] on its album: its own, your file's tag, or
-     * its place in the album's track list on YouTube Music. Remembered.
+     * BitChord Audio: picks the track number of [song], preferring [albumTracks] (when the song
+     * names an album) over [sourceMapSong] so a recording that also lives on an older album never
+     * borrows the older album's track number.
+     */
+    internal fun pickTrackNumber(song: Song, albumTracks: List<Song>, sourceMapSong: Song?): Int? {
+        song.trackNumber?.let { return it }
+        if (albumTracks.isNotEmpty()) {
+            val i = albumTracks.indexOfFirst { it.videoId == song.videoId }
+                .takeIf { it >= 0 }
+                ?: albumTracks.indexOfFirst { norm(it.title) == norm(song.title) }.takeIf { it >= 0 }
+            if (i != null) return albumTracks[i].trackNumber ?: (i + 1)
+        }
+        if (sourceMapSong != null && (song.albumName.isNullOrBlank() || norm(sourceMapSong.albumName.orEmpty()) == norm(song.albumName.orEmpty()))) {
+            return sourceMapSong.trackNumber
+        }
+        return null
+    }
+
+    /**
+     * The track number of [song] on its album: its own, its place in the album's track list on
+     * YouTube Music (when [song.albumId] is known), or your file's tag when it belongs to the
+     * same album. Remembered per album+video.
      */
     suspend fun lookUpTrackNumber(song: Song): Int? {
         song.trackNumber?.let { return it }
-        trackNumbers[song.videoId]?.let { return it }
+        val cacheKey = trackKey(song)
+        trackNumbers[cacheKey]?.let { return it }
+        if (song.albumId == null) trackNumbers[song.videoId]?.let { return it }
         val found = runCatching {
-            SourceMap.lookup(song.videoId)?.file?.let { SourceMap.fileSong(it) }?.trackNumber
-                ?: song.albumId?.let { albumId ->
-                    val tracks = albumTracks[albumId]
-                        ?: YtMusicRepository.browseSongs(albumId).getOrNull()?.songs.orEmpty().also { albumTracks[albumId] = it }
-                    val i = tracks.indexOfFirst { it.videoId == song.videoId }
-                        .takeIf { it >= 0 }
-                        ?: tracks.indexOfFirst { norm(it.title) == norm(song.title) }.takeIf { it >= 0 }
-                    i?.let { tracks[it].trackNumber ?: (it + 1) }
-                }
+            val tracks = song.albumId?.let { albumId ->
+                albumTracks[albumId]
+                    ?: YtMusicRepository.browseSongs(albumId).getOrNull()?.songs.orEmpty().also { albumTracks[albumId] = it }
+            }.orEmpty()
+            val smSong = SourceMap.lookup(song.videoId)?.file?.let { SourceMap.fileSong(it) }
+            pickTrackNumber(song, tracks, smSong)
         }.getOrNull()
         if (found != null) {
-            trackNumbers[song.videoId] = found
-            prefs?.edit()?.putInt("n:${song.videoId}", found)?.apply()
+            trackNumbers[cacheKey] = found
+            prefs?.edit()?.putInt("n:$cacheKey", found)?.apply()
         }
         return found
     }
