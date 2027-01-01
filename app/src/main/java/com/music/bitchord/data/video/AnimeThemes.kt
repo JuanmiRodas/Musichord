@@ -49,15 +49,29 @@ object AnimeThemes {
     private val searched = ConcurrentHashMap<String, List<Theme>>()
 
     /** Themes AnimeThemes finds for [query] (any of song, anime or artist). */
-    suspend fun search(query: String): List<Theme> = ask(query).orEmpty()
+    suspend fun search(query: String): List<Theme> = ask(query, byHand = true).orEmpty()
 
-    /** As [search]; null when AnimeThemes couldn't be asked, which isn't "it has none". */
-    private suspend fun ask(query: String): List<Theme>? = withContext(Dispatchers.IO) {
+    /** As [search], for work in the background: throws when AnimeThemes couldn't be asked. */
+    suspend fun searchOrThrow(query: String): List<Theme> = ask(query) ?: throw java.io.IOException("AnimeThemes not answering")
+
+    /** Until when its search isn't asked again after neither of its services answered. */
+    @Volatile private var unansweredUntil = 0L
+
+    /**
+     * As [search]; null when AnimeThemes couldn't be asked, which isn't "it has none". Once it didn't
+     * answer it is left alone for 20 minutes: a night's work asked it again for every song, in vain.
+     */
+    private suspend fun ask(query: String, byHand: Boolean = false): List<Theme>? = withContext(Dispatchers.IO) {
         val q = query.trim()
         if (q.isEmpty()) return@withContext emptyList()
         searched[q]?.let { return@withContext it }
         // Its GraphQL service (what animethemes.moe itself asks); the older REST search after.
-        var themes = graphql(q) ?: rest(q) ?: return@withContext null
+        if (!byHand && System.currentTimeMillis() < unansweredUntil) return@withContext null
+        var themes = graphql(q) ?: rest(q) ?: run {
+            unansweredUntil = System.currentTimeMillis() + 20 * 60_000L
+            return@withContext null
+        }
+        unansweredUntil = 0L
         // Nothing for the whole of it ("OK! Rica Matsumoto": their spelling is "Rika"): the
         // last words dropped, one at a time, down to the title.
         var words = q.split(NameText.SPACES)
@@ -71,24 +85,47 @@ object AnimeThemes {
     }
 
     private const val GRAPHQL = "https://graphql.animethemes.moe/"
-    private val QUERY = """
-        query(${'$'}q: String!) {
-          search(search: ${'$'}q, first: 15) {
-            animethemes {
+    private val THEME = """
               type
               sequence
               slug
               anime { slug title { romaji } images { nodes { link facet } } }
               song { title { romaji native } performances { as alias artist { name { main native } } } }
               animethemeentries { version videos { nodes { basename link resolution nc audio { basename link } } } }
-            }
-          }
-        }
     """.trimIndent()
 
-    private fun graphql(q: String): List<Theme>? =
-        post(QUERY, JSONObject().put("q", q))?.optJSONObject("search")?.optJSONArray("animethemes")
-            ?.let { runCatching { parseGraph(it) }.getOrNull() }
+    /** What has the themes in its search, by where its service keeps them: under `search`, or a listing of their own as the anime's. */
+    private val QUERIES = listOf<Pair<String, (JSONObject) -> JSONArray?>>(
+        "query(${'$'}q: String!) { search(search: ${'$'}q, first: 15) { animethemes { $THEME } } }" to { it.optJSONObject("search")?.optJSONArray("animethemes") },
+        "query(${'$'}q: String!) { animethemePagination(search: ${'$'}q, first: 15) { data { $THEME } } }" to { it.optJSONObject("animethemePagination")?.optJSONArray("data") },
+    )
+    /** The one of [QUERIES] that was answered last. */
+    @Volatile private var answered = 0
+    @Volatile private var schemaTold = false
+
+    private fun graphql(q: String): List<Theme>? {
+        for (i in listOf(answered) + (QUERIES.indices - answered)) {
+            val (query, themesIn) = QUERIES[i]
+            val found = post(query, JSONObject().put("q", q))?.let(themesIn) ?: continue
+            answered = i
+            return runCatching { parseGraph(found) }.getOrNull()
+        }
+        tellSchema()
+        return null
+    }
+
+    /** Once in a run, what its service can be asked for about themes now, for the log: none of [QUERIES] was understood. */
+    private fun tellSchema() {
+        if (schemaTold) return
+        schemaTold = true
+        val s = post("{ search: __type(name: \"Search\") { fields { name } } query: __type(name: \"Query\") { fields { name args { name } } } }") ?: return
+        fun fields(k: String) = s.optJSONObject(k)?.nodes("fields").orEmpty()
+        TrackLog.w(
+            TAG,
+            "AnimeThemes: its search has ${fields("search").map { it.optString("name") }}; its queries: " +
+                fields("query").map { f -> f.optString("name") + f.nodes("args").map { it.optString("name") } },
+        )
+    }
 
     /** The `data` its GraphQL service answers [query] with; null when it doesn't answer. */
     private fun post(query: String, variables: JSONObject = JSONObject()): JSONObject? {
@@ -431,7 +468,7 @@ object AnimeThemes {
         val base = song.title.replace(Regex("\\s*[(\\[（【].*?[)\\]）】]\\s*"), " ").trim().ifBlank { song.title }
         val queries = listOf(base, "$base $artist").map { it.trim() }.distinct()
         for (q in queries) {
-            val hit = (ask(q) ?: throw java.io.IOException("AnimeThemes not answering")).firstOrNull { sameTitle(song, it) && sameArtist(song, it) }
+            val hit = searchOrThrow(q).firstOrNull { sameTitle(song, it) && sameArtist(song, it) }
             if (hit != null) {
                 TrackLog.d(TAG, "AnimeThemes: '${song.title}' is ${hit.label} ('${hit.title}' by ${hit.artists.joinToString()}, ${hit.resolution}p)")
                 return hit

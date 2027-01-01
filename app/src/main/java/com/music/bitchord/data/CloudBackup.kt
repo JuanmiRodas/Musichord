@@ -110,7 +110,12 @@ object CloudBackup {
             val sent = from.inputStream().use {
                 WebDavClient.putFile(dir + name, it, from.length(), "application/gzip", user, pass, overwrite = true)
             }
-            val there = WebDavClient.listFiles(dir, user, pass).getOrNull()
+            var there = WebDavClient.listFiles(dir, user, pass).getOrNull()
+            // Just sent, it may take pCloud a moment to list it: looked for again before it is sent again.
+            if (sent.isSuccess && there?.any { it.displayName == name } != true) {
+                delay(10_000L)
+                there = WebDavClient.listFiles(dir, user, pass).getOrNull()
+            }
             val size = there?.firstOrNull { it.displayName == name }?.size
             if (size == from.length()) {
                 // Only in the app's folder in the library: nothing of the old one is deleted.

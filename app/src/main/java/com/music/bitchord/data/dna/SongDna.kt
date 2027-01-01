@@ -1244,7 +1244,8 @@ object SongDna {
     private suspend fun animeThemes(song: Song): Found? {
         val video = com.music.bitchord.data.video.AnimeThemes
         val base = bareTitle(song.title)
-        val themes = (video.search(base) + titles(song.title).drop(1).flatMap { video.search(it) })
+        // Not answered is thrown, and asked again another day: it isn't "no anime has it".
+        val themes = (video.searchOrThrow(base) + titles(song.title).drop(1).flatMap { video.searchOrThrow(it) })
             .filter { video.sameTitle(song, it) && video.sameArtist(song, it) }
         if (themes.isEmpty()) return null
         val f = Found()
