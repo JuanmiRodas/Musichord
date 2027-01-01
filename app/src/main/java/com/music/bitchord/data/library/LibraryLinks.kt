@@ -43,6 +43,9 @@ import java.text.Normalizer
  *        "s": 186.9, "k": 330, "t": "Title", "a": "Artist", "l": "Album",
  *        "also": ["Artist/Other album/….alias", …], "y": ["<YouTube id>", …], "o": ["<old id>", …] } ] }
  *
+ * `f` can also be `OnlineOnly/…`, from the top of pCloud: a song the library has only aliases of
+ * (`also`), for an alias itself can't be played.
+ *
  * `id` is the file's BITCHORD_ID (`bc-…` for a file that has none yet). Every member id of an
  * entry is the same song: a heart on one is a heart on all (through [LocalLikes]' links, to
  * the liked YouTube id), a liked song plays from the library's file ([libraryFileFor], used by
@@ -351,7 +354,20 @@ object LibraryLinks {
     /** A webdav id compared by its path as text: decoded, NFC, wherever its bytes came from. */
     private fun key(id: String): String = WebDavConfig.pathKey(id)
 
-    private fun fileKeyOf(path: String): String? = "w:" + Normalizer.normalize(LibraryRoot.name + "/" + path.trimStart('/'), Normalizer.Form.NFC)
+    private fun fileKeyOf(path: String): String? = fileKey(path, LibraryRoot.name)
+
+    /** The [path] of the links as [WebDavConfig.pathKey] gives it: in [library], or from the top of pCloud when it is OnlineOnly's. */
+    internal fun fileKey(path: String, library: String): String {
+        val p = path.trimStart('/')
+        return "w:" + Normalizer.normalize(if (isOnline(p)) p else "$library/$p", Normalizer.Form.NFC)
+    }
+
+    /**
+     * BitChord Audio: [path] is a file of OnlineOnly, the folder beside Biblioteca whose songs the
+     * library has only as aliases: `f` is then the real file and `also` its aliases, which can't
+     * be played.
+     */
+    internal fun isOnline(path: String): Boolean = path.trimStart('/').startsWith(ArtistFolders.ONLINE + "/")
 
     /** Every folder of Biblioteca with a file or an alias the links know (the only trace of a folder of nothing but aliases). */
     internal fun folders(): Set<String> {
@@ -365,7 +381,8 @@ object LibraryLinks {
     }
 
     /** The library file's id for [path] (relative to Biblioteca), as the series pages build it. */
-    fun fileIdOf(path: String): String? = SeriesCatalog.libraryFileUrl(path)?.let(WebDavConfig::idFor)
+    fun fileIdOf(path: String): String? =
+        (if (isOnline(path)) SeriesCatalog.anyUrl(path) else SeriesCatalog.libraryFileUrl(path))?.let(WebDavConfig::idFor)
 
     /** The recording [id] (a YouTube id, a file's, JioSaavn's, an old address, or `id:<BITCHORD_ID>`) is. */
     fun recFor(id: String?): Rec? {
@@ -548,7 +565,10 @@ object LibraryLinks {
     }
 
     /** BitChord Audio: the library folder the recording is in: its artist, or a series, a game… */
-    internal fun folderOf(rec: Rec): String? = rec.file.substringBefore('/', "").ifBlank { null }
+    internal fun folderOf(rec: Rec): String? = folderOf(rec.file)
+
+    internal fun folderOf(file: String): String? =
+        file.trimStart('/').removePrefix(ArtistFolders.ONLINE + "/").substringBefore('/', "").ifBlank { null }
 
     /** Whether [a] and [b] are one recording by ear: a YouTube song and the file it was compared with, or two of those. */
     internal fun surelySame(a: String, b: String): Boolean {

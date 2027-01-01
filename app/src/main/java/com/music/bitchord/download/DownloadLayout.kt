@@ -54,7 +54,8 @@ object DownloadLayout {
         // folders and its file name, untouched (song links, LIBRARY_LINK.md; or the path of the
         // pCloud file itself) — so Music/BitChord mirrors Biblioteca: one file under one name.
         libraryPathOf(song.videoId)?.let { path ->
-            val parts = path.split('/').map { clean(it) }.filter { it.isNotEmpty() }
+            // One of OnlineOnly is saved by its artist's folder, as the rest.
+            val parts = path.removePrefix(com.music.bitchord.data.library.ArtistFolders.ONLINE + "/").split('/').map { clean(it) }.filter { it.isNotEmpty() }
             if (parts.size >= 2) {
                 val folder = parts.dropLast(1).joinToString("/") { fitBytes(it, MAX_NAME_BYTES) }
                 val stem = parts.last().substringBeforeLast('.')
