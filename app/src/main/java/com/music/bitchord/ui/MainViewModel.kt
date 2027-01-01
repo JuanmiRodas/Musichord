@@ -147,20 +147,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** BitChord Audio: artists known from Biblioteca, likes and Replay (for filtering "New albums & singles"). */
-    private val knownReleaseArtists = MutableStateFlow<List<String>>(emptyList())
+    /** BitChord Audio: artists and liked songs known from Biblioteca, likes and Replay (for filtering & explaining "New albums & singles"). */
+    private val releaseContext = MutableStateFlow(com.music.bitchord.data.library.NewReleasesFilter.Context())
 
     /** Home as drawn. BitChord Audio: without YouTube's cards of Liked Music; BitChord's is put in by [com.music.bitchord.data.HomeSections.withFavorites]. */
     val home: StateFlow<UiState<List<HomeShelf>>> = combine(
         _home,
         com.music.bitchord.data.catalog.ListedNames.version,
         com.music.bitchord.data.library.NewReleasesFilter.version,
-        knownReleaseArtists,
-    ) { state, _, _, known ->
-        // An upload under its song's names, not its channel's, then local "New albums & singles" filtering.
+        releaseContext,
+    ) { state, _, _, ctx ->
+        // An upload under its song's names, not its channel's, then local filtering & recommendation reasons.
         if (state is UiState.Success) {
             val cleaned = withoutYouTubeLikedCards(com.music.bitchord.data.catalog.ListedNames.shelves(state.data))
-            UiState.Success(com.music.bitchord.data.library.NewReleasesFilter.filter(cleaned, known))
+            UiState.Success(com.music.bitchord.data.library.NewReleasesFilter.filter(cleaned, ctx))
         } else {
             state
         }
@@ -168,7 +168,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun refreshKnownReleaseArtists() {
         viewModelScope.launch(Dispatchers.IO) {
-            val names = LinkedHashSet<String>()
+            val followed = LinkedHashSet<String>()
+            val listened = LinkedHashSet<String>()
+            val likedByArtist = LinkedHashMap<String, String>()
             runCatching {
                 val folders = com.music.bitchord.data.webdav.LibraryIndex.folders() +
                     com.music.bitchord.data.library.LibraryLinks.folders()
@@ -177,15 +179,38 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     com.music.bitchord.data.library.LibraryNames::isSeries,
                 ).forEach { f ->
                     val leaf = f.substringAfterLast('/')
-                    if (leaf.isNotBlank()) names += leaf
+                    if (leaf.isNotBlank()) followed += leaf
+                }
+            }
+            runCatching<Unit> {
+                val allLiked = LikedMusicCache.likedSongs.value + com.music.bitchord.data.LocalLikes.liked.value.values
+                allLiked.forEach { song ->
+                    if (song.artist.isBlank() || song.title.isBlank()) return@forEach
+                    val parts = com.music.bitchord.data.library.LibraryFiling.credited(song.artist)
+                        .ifEmpty { listOf(song.artist) }
+                    parts.forEach { part ->
+                        val k = com.music.bitchord.data.library.NewReleasesFilter.key(part)
+                        if (k.isNotEmpty() && k !in likedByArtist) {
+                            likedByArtist[k] = song.title
+                        }
+                    }
                 }
             }
             runCatching {
                 ListeningStats.summary(ReplayPeriod.THIS_MONTH).artists.forEach { a ->
-                    if (a.title.isNotBlank()) names += a.title
+                    if (a.title.isNotBlank()) listened += a.title
                 }
             }
-            knownReleaseArtists.value = names.toList()
+            val app = getApplication<android.app.Application>()
+            releaseContext.value = com.music.bitchord.data.library.NewReleasesFilter.Context(
+                followedArtists = followed,
+                likedSongByArtist = likedByArtist,
+                listenedArtists = listened,
+                reasonLikedSong = { title -> app.getString(R.string.new_releases_reason_liked_song, title) },
+                reasonFollowed = { artist -> app.getString(R.string.new_releases_reason_followed, artist) },
+                reasonListened = { artist -> app.getString(R.string.new_releases_reason_listened, artist) },
+                reasonNewYtm = app.getString(R.string.new_releases_reason_ytm),
+            )
         }
     }
 
@@ -226,7 +251,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * as [homeContinuation] — [loadHome] reaches it synchronously.
      */
     private val _topPicks = MutableStateFlow<List<TopPick>?>(null)
-    val topPicks: StateFlow<List<TopPick>?> = _topPicks.asStateFlow()
+    val topPicks: StateFlow<List<TopPick>?> = combine(
+        _topPicks,
+        com.music.bitchord.data.library.NewReleasesFilter.version,
+    ) { picks, _ ->
+        com.music.bitchord.data.library.NewReleasesFilter.filterTopPicks(picks)
+    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val _topPicksLoading = MutableStateFlow(false)
     val topPicksLoading: StateFlow<Boolean> = _topPicksLoading.asStateFlow()
     private var topPicksJob: Job? = null

@@ -5908,30 +5908,33 @@ private fun BitChordApp(
                             browseActions = null
                         }
                     },
-                onDismissAlbum = if (target.type == BrowseType.ALBUM && target.browseId != null) {
+                onDismissAlbum = if (target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST) {
                     {
-                        com.music.bitchord.data.library.NewReleasesFilter.dismissAlbumKey(target.browseId)
+                        com.music.bitchord.data.library.NewReleasesFilter.dismissAlbum(target.browseId, target.title, target.subtitle)
+                        Toast.makeText(context, context.getString(R.string.new_releases_hidden_toast), Toast.LENGTH_SHORT).show()
                         browseActions = null
                     }
                 } else null,
-                onDismissArtist = if (target.type == BrowseType.ALBUM && target.subtitle.isNotBlank()) {
+                onDismissArtist = if ((target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST) && target.subtitle.isNotBlank()) {
                     val artist = com.music.bitchord.data.library.NewReleasesFilter.artistOf(
                         ShelfItem(target.title, target.subtitle, target.thumbnailUrl, null, target.browseId),
                     )
                     if (artist.isNotBlank()) {
                         {
                             com.music.bitchord.data.library.NewReleasesFilter.dismissArtist(artist)
+                            Toast.makeText(context, context.getString(R.string.new_releases_hidden_toast), Toast.LENGTH_SHORT).show()
                             browseActions = null
                         }
                     } else null
                 } else null,
-                onMarkAiArtist = if (target.type == BrowseType.ALBUM && target.subtitle.isNotBlank()) {
+                onMarkAiArtist = if ((target.type == BrowseType.ALBUM || target.type == BrowseType.PLAYLIST) && target.subtitle.isNotBlank()) {
                     val artist = com.music.bitchord.data.library.NewReleasesFilter.artistOf(
                         ShelfItem(target.title, target.subtitle, target.thumbnailUrl, null, target.browseId),
                     )
                     if (artist.isNotBlank()) {
                         {
                             com.music.bitchord.data.library.NewReleasesFilter.markAiArtist(artist)
+                            Toast.makeText(context, context.getString(R.string.new_releases_hidden_toast), Toast.LENGTH_SHORT).show()
                             browseActions = null
                         }
                     } else null

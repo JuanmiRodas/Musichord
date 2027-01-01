@@ -2,8 +2,12 @@ package com.music.bitchord.data.library
 
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ShelfItem
+import com.music.bitchord.data.model.ShelfLayout
+import com.music.bitchord.data.model.TopPick
+import com.music.bitchord.data.model.TopPickKind
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -19,21 +23,28 @@ class NewReleasesFilterTest {
         assertTrue(NewReleasesFilter.isNewReleasesShelf("New releases"))
         assertTrue(NewReleasesFilter.isNewReleasesShelf("Nuevos álbumes y sencillos"))
         assertTrue(NewReleasesFilter.isNewReleasesShelf("Álbumes y singles nuevos"))
+        assertTrue(NewReleasesFilter.isNewReleasesShelf("Lanzamientos recientes"))
         assertFalse(NewReleasesFilter.isNewReleasesShelf("Quick picks"))
     }
 
     @Test
-    fun `detects likely AI releases without flagging normal words`() {
+    fun `detects likely AI releases including Album dot Artist format`() {
         assertTrue(NewReleasesFilter.isLikelyAi("Summer Beats", "Suno AI • 2026", emptySet()))
         assertTrue(NewReleasesFilter.isLikelyAi("Neon Rain (AI Cover)", "LoFi Bot • 2026", emptySet()))
         assertTrue(NewReleasesFilter.isLikelyAi("Álbum hecho con IA", "Studio X • 2026", emptySet()))
-        assertTrue(NewReleasesFilter.isLikelyAi("Random Title", "BotBand • 2026", setOf("botband")))
+        assertTrue(NewReleasesFilter.isLikelyAi("Random Title", "Album • BotBand • 2026", setOf("botband")))
+        assertTrue(NewReleasesFilter.isLikelyAi("AI Slop Vol 2", "Various • 2026", emptySet()))
         assertFalse(NewReleasesFilter.isLikelyAi("Aire", "La Oreja de Van Gogh • 2006", emptySet()))
         assertFalse(NewReleasesFilter.isLikelyAi("Cometas por el Cielo", "La Oreja de Van Gogh • 2011", emptySet()))
     }
 
     @Test
-    fun `filters unfollowed artists, AI releases, and dismissed items with accurate stats`() {
+    fun `default config hides AI releases`() {
+        assertTrue(NewReleasesFilter.Config().hideAi)
+    }
+
+    @Test
+    fun `filters unfollowed artists, AI releases, and dismissed items with accurate stats and LARGE_CARDS`() {
         val shelf = HomeShelf(
             title = "New albums & singles",
             items = listOf(
@@ -49,6 +60,7 @@ class NewReleasesFilterTest {
             dismissedAlbums = setOf("MPREb_4"),
         )
         val result = NewReleasesFilter.filter(listOf(shelf), knownArtists = listOf("Nena Daconte"), cfg = cfg)
+        assertEquals(ShelfLayout.LARGE_CARDS, result.single().layout)
         assertEquals(listOf("MPREb_1"), result.single().items.map { it.browseId })
         val st = NewReleasesFilter.stats.value
         assertEquals(4, st.fromYtm)
@@ -59,9 +71,68 @@ class NewReleasesFilterTest {
     }
 
     @Test
-    fun `leaves unrelated home shelves untouched`() {
-        val other = HomeShelf("Quick picks", listOf(album("x", "Something", "Stranger • 2026")))
-        val result = NewReleasesFilter.filter(listOf(other), knownArtists = listOf("Nena Daconte"), cfg = NewReleasesFilter.Config())
-        assertEquals(1, result.single().items.size)
+    fun `global filter removes dismissed and AI items from unrelated home shelves too`() {
+        val other = HomeShelf(
+            title = "Quick picks",
+            items = listOf(
+                album("ok", "Good Album", "Album • Real Artist • 2026"),
+                album("bad_album", "Bad Album", "Album • Real Artist • 2026"),
+                album("bad_artist", "Any Album", "Album • Blocked Artist • 2026"),
+                album("ai_album", "Neon Dreams (AI Music)", "Album • SynthBot • 2026"),
+            ),
+        )
+        val cfg = NewReleasesFilter.Config(
+            dismissedAlbums = setOf("bad_album"),
+            dismissedArtists = setOf("blockedartist"),
+            hideAi = true,
+        )
+        val result = NewReleasesFilter.filter(listOf(other), knownArtists = listOf("Nena Daconte"), cfg = cfg)
+        assertEquals(ShelfLayout.CARDS, result.single().layout)
+        assertEquals(listOf("ok"), result.single().items.map { it.browseId })
+    }
+
+    @Test
+    fun `filterTopPicks drops dismissed albums, artists, and AI picks`() {
+        val picks = listOf(
+            TopPick(kind = TopPickKind.LATEST_RELEASE, title = "Good", artistName = "Nena Daconte", browseId = "MPREb_good"),
+            TopPick(kind = TopPickKind.LATEST_RELEASE, title = "Dismissed", artistName = "Nena Daconte", browseId = "MPREb_bad"),
+            TopPick(kind = TopPickKind.LATEST_RELEASE, title = "Other", artistName = "Bad Artist", browseId = "MPREb_other"),
+            TopPick(kind = TopPickKind.LATEST_RELEASE, title = "AI Beats", artistName = "Suno Studio", browseId = "MPREb_ai"),
+        )
+        val cfg = NewReleasesFilter.Config(
+            dismissedAlbums = setOf("MPREb_bad"),
+            dismissedArtists = setOf("badartist"),
+            hideAi = true,
+        )
+        val filtered = NewReleasesFilter.filterTopPicks(picks, cfg)
+        assertEquals(listOf("MPREb_good"), filtered?.map { it.browseId })
+        assertNull(NewReleasesFilter.filterTopPicks(null, cfg))
+    }
+
+    @Test
+    fun `recommendation reasons follow likedSong then followed then listened then ytm`() {
+        val ctx = NewReleasesFilter.Context(
+            followedArtists = setOf("Nena Daconte", "Amaral"),
+            likedSongByArtist = mapOf("amaral" to "Sin Ti No Soy Nada"),
+            listenedArtists = setOf("Vetusta Morla"),
+        )
+        val shelf = HomeShelf(
+            title = "Álbumes y singles nuevos",
+            items = listOf(
+                album("1", "A", "Album • Amaral • 2026"),
+                album("2", "B", "Album • Nena Daconte • 2026"),
+                album("3", "C", "Album • Vetusta Morla • 2026"),
+                album("4", "D", "Album • Unknown • 2026"),
+            ),
+        )
+        val out = NewReleasesFilter.filter(
+            listOf(shelf),
+            ctx = ctx,
+            cfg = NewReleasesFilter.Config(onlyFollowed = false, hideAi = true),
+        ).single().items
+        assertEquals("Porque te gusta «Sin Ti No Soy Nada»", out[0].reason)
+        assertEquals("Porque sigues a Nena Daconte", out[1].reason)
+        assertEquals("Porque escuchas a Vetusta Morla", out[2].reason)
+        assertEquals("Novedad en YouTube Music", out[3].reason)
     }
 }

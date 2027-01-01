@@ -6,6 +6,8 @@ import com.music.bitchord.data.OwnLibrary
 import com.music.bitchord.data.innertube.InnertubeParser
 import com.music.bitchord.data.model.HomeShelf
 import com.music.bitchord.data.model.ShelfItem
+import com.music.bitchord.data.model.ShelfLayout
+import com.music.bitchord.data.model.TopPick
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -14,11 +16,8 @@ import java.util.Locale
 
 /**
  * BitChord Audio: transparent local filtering for YouTube Music's "New albums & singles"
- * (`FEmusic_new_releases` / `FEmusic_explore`) shelf on Home.
- *
- * YouTube Music returns a raw discovery feed; this filter hides unfollowed artists (not present in
- * Biblioteca, likes, or listening history), likely AI-generated releases, and albums/artists you
- * dismissed with "Not interested". Everything stays local and editable from the Filters sheet.
+ * (`FEmusic_new_releases` / `FEmusic_explore`) shelf and global "Not interested" / AI blocking
+ * across Home recommendations and Top Picks.
  */
 object NewReleasesFilter {
     private const val PREFS = "bitchord_new_releases_filter"
@@ -45,6 +44,23 @@ object NewReleasesFilter {
         val knownArtistCount: Int = 0,
     )
 
+    data class Context(
+        val followedArtists: Set<String> = emptySet(),
+        val likedSongByArtist: Map<String, String> = emptyMap(),
+        val listenedArtists: Set<String> = emptySet(),
+        val reasonLikedSong: (String) -> String = { "Porque te gusta «$it»" },
+        val reasonFollowed: (String) -> String = { "Porque sigues a $it" },
+        val reasonListened: (String) -> String = { "Porque escuchas a $it" },
+        val reasonNewYtm: String = "Novedad en YouTube Music",
+    ) {
+        val allKnownArtists: Set<String>
+            get() = buildSet {
+                addAll(followedArtists)
+                addAll(listenedArtists)
+                addAll(likedSongByArtist.keys)
+            }
+    }
+
     private var prefs: SharedPreferences? = null
     private val _config = MutableStateFlow(Config())
     val config: StateFlow<Config> = _config.asStateFlow()
@@ -61,24 +77,25 @@ object NewReleasesFilter {
         "new releases",
         "nuevos álbumes y sencillos",
         "álbumes y singles nuevos",
+        "álbumes y sencillos nuevos",
         "novedades",
     )
 
     private val AI_PATTERNS = listOf(
         Regex("""\b(suno|udio|mubert|boomy)\b""", RegexOption.IGNORE_CASE),
-        Regex("""\b(artificial\s+intelligence|ai[-\s]?generated|ai\s+music|ai\s+cover|ai\s+song|ai\s+album|ai\s+remix|ai\s+band|ai\s+lofi|ai\s+beats|ai\s+project|ai\s+radio)\b""", RegexOption.IGNORE_CASE),
-        Regex("""\b(hecho\s+con\s+ia|generado\s+con\s+ia|m[uú]sica\s+ia|creado\s+con\s+ia|ia\s+generativa)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(artificial\s+intelligence|ai[-\s]?generated|ai\s+music|ai\s+cover|ai\s+song|ai\s+album|ai\s+remix|ai\s+band|ai\s+lofi|ai\s+beats|ai\s+project|ai\s+radio|ai\s+slop|ai\s+artist)\b""", RegexOption.IGNORE_CASE),
+        Regex("""\b(hecho\s+con\s+ia|generado\s+con\s+ia|m[uú]sica\s+ia|creado\s+con\s+ia|ia\s+generativa|artista\s+ia|banda\s+ia)\b""", RegexOption.IGNORE_CASE),
         Regex("""\bA\.?I\.?\b"""),
     )
 
-    private val AI_CONTEXT = Regex("""\b(music|cover|song|album|remix|band|lofi|lo-fi|radio|beats?|project|generated|vocal|sing|orchestra|symphony|m[uú]sica|canci[oó]n|[aá]lbum|ia)\b""", RegexOption.IGNORE_CASE)
+    private val AI_CONTEXT = Regex("""\b(music|cover|song|album|remix|band|lofi|lo-fi|radio|beats?|project|generated|vocal|sing|orchestra|symphony|artist|slop|m[uú]sica|canci[oó]n|[aá]lbum|artista|banda|ia)\b""", RegexOption.IGNORE_CASE)
 
-    private val TYPE_TOKENS = setOf("album", "álbum", "single", "sencillo", "ep", "playlist", "video")
+    private val TYPE_TOKENS = setOf("album", "álbum", "single", "sencillo", "ep", "playlist", "video", "song", "canción", "artist", "artista")
     private val YEAR_ONLY = Regex("""^\d{4}$""")
 
-    fun init(context: Context) {
+    fun init(context: android.content.Context) {
         if (prefs != null) return
-        val p = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        val p = context.applicationContext.getSharedPreferences(PREFS, android.content.Context.MODE_PRIVATE)
         prefs = p
         _config.value = Config(
             onlyFollowed = p.getBoolean(KEY_ONLY_FOLLOWED, true),
@@ -89,42 +106,72 @@ object NewReleasesFilter {
         )
     }
 
-    fun isNewReleasesShelf(title: String): Boolean =
-        title.trim().lowercase(Locale.ROOT) in SHELF_TITLES
+    fun isNewReleasesShelf(title: String): Boolean {
+        val s = Normalizer.normalize(title.trim(), Normalizer.Form.NFKC).lowercase(Locale.ROOT)
+        if (s in SHELF_TITLES) return true
+        val hasAlbum = "album" in s || "álbum" in s
+        val hasSingle = "single" in s || "sencillo" in s
+        return (hasAlbum && hasSingle) || "new release" in s || "novedad" in s || "lanzamiento" in s
+    }
 
     internal fun key(s: String): String =
         Normalizer.normalize(s, Normalizer.Form.NFKC)
             .lowercase(Locale.ROOT)
             .replace(Regex("""[^\p{L}\p{N}]+"""), "")
 
+    internal fun titleArtistKey(title: String, artist: String): String =
+        "${key(title)}|${key(artist)}"
+
     internal fun albumKey(item: ShelfItem): String =
         item.browseId?.takeIf { it.isNotBlank() }
-            ?: "${key(item.title)}|${key(artistOf(item))}"
+            ?: titleArtistKey(item.title, artistOf(item))
 
     internal fun artistOf(item: ShelfItem): String {
-        val parsed = InnertubeParser.artistFromSubtitle(item.subtitle).trim()
-        if (parsed.isNotBlank() && parsed.lowercase(Locale.ROOT) !in TYPE_TOKENS && !YEAR_ONLY.matches(parsed)) {
-            return parsed
-        }
-        return item.subtitle.split('•', '·')
+        val segments = item.subtitle.split('•', '·')
             .map { it.trim() }
-            .firstOrNull { seg ->
+            .filter { seg ->
                 seg.isNotBlank() &&
                     seg.lowercase(Locale.ROOT) !in TYPE_TOKENS &&
                     !YEAR_ONLY.matches(seg)
-            }.orEmpty()
+            }
+        if (segments.isNotEmpty()) return segments.first()
+        val parsed = InnertubeParser.artistFromSubtitle(item.subtitle).trim()
+        return if (parsed.isNotBlank() && parsed.lowercase(Locale.ROOT) !in TYPE_TOKENS && !YEAR_ONLY.matches(parsed)) {
+            parsed
+        } else {
+            ""
+        }
+    }
+
+    internal fun artistParts(item: ShelfItem): List<String> {
+        val raw = LinkedHashSet<String>()
+        val main = artistOf(item)
+        if (main.isNotBlank()) {
+            LibraryFiling.credited(main).ifEmpty { listOf(main) }.forEach { raw += it }
+        }
+        val parsed = InnertubeParser.artistFromSubtitle(item.subtitle).trim()
+        if (parsed.isNotBlank() && parsed.lowercase(Locale.ROOT) !in TYPE_TOKENS && !YEAR_ONLY.matches(parsed)) {
+            LibraryFiling.credited(parsed).ifEmpty { listOf(parsed) }.forEach { raw += it }
+        }
+        return raw.mapNotNull { key(it).takeIf(String::isNotEmpty) }.distinct()
     }
 
     internal fun isLikelyAi(title: String, subtitle: String, flaggedAiArtists: Set<String> = _config.value.aiArtists): Boolean {
+        val parts = artistParts(ShelfItem(title, subtitle, null, null, null))
+        if (parts.any { it in flaggedAiArtists }) return true
         val combined = "$title $subtitle"
-        val artist = key(InnertubeParser.artistFromSubtitle(subtitle))
-        if (artist.isNotEmpty() && artist in flaggedAiArtists) return true
-        // First 3 regexes are high-confidence AI music markers
         for (i in 0..2) {
             if (AI_PATTERNS[i].containsMatchIn(combined)) return true
         }
-        // Bare "AI"/"A.I." only counts when accompanied by music/AI context words
         return AI_PATTERNS[3].containsMatchIn(combined) && AI_CONTEXT.containsMatchIn(combined)
+    }
+
+    internal fun isDismissed(item: ShelfItem, cfg: Config = _config.value): Boolean {
+        if (item.browseId != null && item.browseId in cfg.dismissedAlbums) return true
+        val artist = artistOf(item)
+        if (titleArtistKey(item.title, artist) in cfg.dismissedAlbums) return true
+        val parts = artistParts(item)
+        return parts.any { it in cfg.dismissedArtists }
     }
 
     internal fun matchesKnownArtist(artist: String, knownKeys: Set<String>, knownRaw: Collection<String>): Boolean {
@@ -137,15 +184,62 @@ object NewReleasesFilter {
         return primary.any { part -> knownRaw.any { OwnLibrary.samePerson(part, it) } }
     }
 
+    internal fun reasonFor(item: ShelfItem, ctx: Context): String {
+        val artistDisplay = artistOf(item)
+        val primaryParts = if (artistDisplay.isNotBlank()) {
+            LibraryFiling.credited(artistDisplay).ifEmpty { listOf(artistDisplay) }
+        } else {
+            emptyList()
+        }
+        val normParts = artistParts(item)
+
+        // 1. Liked song by this artist
+        for (p in normParts) {
+            ctx.likedSongByArtist[p]?.takeIf { it.isNotBlank() }?.let { songTitle ->
+                return ctx.reasonLikedSong(songTitle)
+            }
+        }
+        // 2. Artist followed / in Biblioteca
+        val followedKeys = ctx.followedArtists.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
+        for ((idx, part) in primaryParts.withIndex()) {
+            val k = key(part)
+            if ((k.isNotEmpty() && k in followedKeys) || ctx.followedArtists.any { OwnLibrary.samePerson(part, it) }) {
+                return ctx.reasonFollowed(part.ifBlank { artistDisplay })
+            }
+            if (idx == 0 && normParts.any { it in followedKeys }) {
+                return ctx.reasonFollowed(artistDisplay.ifBlank { part })
+            }
+        }
+        // 3. Recently listened artist
+        val listenedKeys = ctx.listenedArtists.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
+        for (part in primaryParts) {
+            val k = key(part)
+            if ((k.isNotEmpty() && k in listenedKeys) || ctx.listenedArtists.any { OwnLibrary.samePerson(part, it) }) {
+                return ctx.reasonListened(part.ifBlank { artistDisplay })
+            }
+        }
+        return ctx.reasonNewYtm
+    }
+
+    /** Backwards-compatible overload taking a flat list of known artist names. */
     fun filter(
         shelves: List<HomeShelf>,
         knownArtists: Collection<String>,
         cfg: Config = _config.value,
+    ): List<HomeShelf> = filter(
+        shelves = shelves,
+        ctx = Context(followedArtists = knownArtists.toSet()),
+        cfg = cfg,
+    )
+
+    fun filter(
+        shelves: List<HomeShelf>,
+        ctx: Context,
+        cfg: Config = _config.value,
     ): List<HomeShelf> {
-        val hasTarget = shelves.any { isNewReleasesShelf(it.title) }
-        if (!hasTarget) return shelves
-        val knownRaw = knownArtists.filter { it.isNotBlank() }.distinct()
+        val knownRaw = ctx.allKnownArtists.filter { it.isNotBlank() }.distinct()
         val knownKeys = knownRaw.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
+        val hasTarget = shelves.any { isNewReleasesShelf(it.title) }
 
         var fromYtm = 0
         var kept = 0
@@ -154,38 +248,56 @@ object NewReleasesFilter {
         var hiddenDismissed = 0
 
         val out = shelves.map { shelf ->
-            if (!isNewReleasesShelf(shelf.title)) return@map shelf
-            val keptItems = shelf.items.filter { item ->
-                fromYtm++
+            val isNewRel = isNewReleasesShelf(shelf.title)
+            val keptItems = shelf.items.mapNotNull { item ->
                 val artist = artistOf(item)
-                val ak = albumKey(item)
-                val ark = key(artist)
-                when {
-                    ak in cfg.dismissedAlbums || (ark.isNotEmpty() && ark in cfg.dismissedArtists) -> {
-                        hiddenDismissed++; false
+                val dismissed = isDismissed(item, cfg)
+                val ai = cfg.hideAi && isLikelyAi(item.title, item.subtitle, cfg.aiArtists)
+                if (isNewRel) {
+                    fromYtm++
+                    when {
+                        dismissed -> { hiddenDismissed++; null }
+                        ai -> { hiddenAi++; null }
+                        cfg.onlyFollowed && knownKeys.isNotEmpty() && !matchesKnownArtist(artist, knownKeys, knownRaw) -> {
+                            hiddenUnfollowed++; null
+                        }
+                        else -> {
+                            kept++
+                            item.copy(reason = reasonFor(item, ctx))
+                        }
                     }
-                    cfg.hideAi && isLikelyAi(item.title, item.subtitle, cfg.aiArtists) -> {
-                        hiddenAi++; false
-                    }
-                    cfg.onlyFollowed && knownKeys.isNotEmpty() && !matchesKnownArtist(artist, knownKeys, knownRaw) -> {
-                        hiddenUnfollowed++; false
-                    }
-                    else -> {
-                        kept++; true
-                    }
+                } else {
+                    if (dismissed || ai) null else item
                 }
             }
-            shelf.copy(items = keptItems)
+            if (isNewRel) {
+                shelf.copy(items = keptItems, layout = ShelfLayout.LARGE_CARDS)
+            } else {
+                shelf.copy(items = keptItems)
+            }
         }
-        _stats.value = Stats(
-            fromYtm = fromYtm,
-            kept = kept,
-            hiddenUnfollowed = hiddenUnfollowed,
-            hiddenAi = hiddenAi,
-            hiddenDismissed = hiddenDismissed,
-            knownArtistCount = knownKeys.size,
-        )
+
+        if (hasTarget) {
+            _stats.value = Stats(
+                fromYtm = fromYtm,
+                kept = kept,
+                hiddenUnfollowed = hiddenUnfollowed,
+                hiddenAi = hiddenAi,
+                hiddenDismissed = hiddenDismissed,
+                knownArtistCount = knownKeys.size,
+            )
+        }
         return out
+    }
+
+    /** Filters Top Picks cards using the same dismissed albums/artists and AI blocking rules. */
+    fun filterTopPicks(picks: List<TopPick>?, cfg: Config = _config.value): List<TopPick>? {
+        if (picks == null) return null
+        return picks.filterNot { pick ->
+            val artist = pick.artistName.orEmpty()
+            val fakeItem = ShelfItem(pick.title, artist, null, null, pick.browseId)
+            isDismissed(fakeItem, cfg) || (cfg.hideAi && isLikelyAi(pick.title, artist, cfg.aiArtists))
+        }
     }
 
     private fun update(transform: (Config) -> Config) {
@@ -204,15 +316,29 @@ object NewReleasesFilter {
     fun setOnlyFollowed(on: Boolean) = update { it.copy(onlyFollowed = on) }
     fun setHideAi(on: Boolean) = update { it.copy(hideAi = on) }
 
-    fun dismissAlbum(item: ShelfItem) = update { it.copy(dismissedAlbums = it.dismissedAlbums + albumKey(item)) }
-    fun dismissAlbumKey(albumKey: String) = update { it.copy(dismissedAlbums = it.dismissedAlbums + albumKey) }
-    fun dismissArtist(artist: String) {
-        val k = key(artist).takeIf { it.isNotEmpty() } ?: return
-        update { it.copy(dismissedArtists = it.dismissedArtists + k) }
+    fun dismissAlbum(item: ShelfItem) = dismissAlbum(item.browseId, item.title, item.subtitle)
+
+    fun dismissAlbum(browseId: String?, title: String, subtitle: String) {
+        val keys = LinkedHashSet<String>()
+        if (!browseId.isNullOrBlank()) keys += browseId
+        val artist = artistOf(ShelfItem(title, subtitle, null, null, browseId))
+        if (title.isNotBlank()) keys += titleArtistKey(title, artist)
+        if (keys.isEmpty()) return
+        update { it.copy(dismissedAlbums = it.dismissedAlbums + keys) }
     }
+
+    fun dismissAlbumKey(albumKey: String) = update { it.copy(dismissedAlbums = it.dismissedAlbums + albumKey) }
+
+    fun dismissArtist(artist: String) {
+        val parts = artistParts(ShelfItem("", artist, null, null, null))
+        if (parts.isEmpty()) return
+        update { it.copy(dismissedArtists = it.dismissedArtists + parts) }
+    }
+
     fun markAiArtist(artist: String) {
-        val k = key(artist).takeIf { it.isNotEmpty() } ?: return
-        update { it.copy(aiArtists = it.aiArtists + k) }
+        val parts = artistParts(ShelfItem("", artist, null, null, null))
+        if (parts.isEmpty()) return
+        update { it.copy(aiArtists = it.aiArtists + parts) }
     }
 
     fun restoreAlbum(albumKey: String) = update { it.copy(dismissedAlbums = it.dismissedAlbums - albumKey) }

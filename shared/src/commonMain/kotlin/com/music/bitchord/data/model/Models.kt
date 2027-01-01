@@ -536,6 +536,8 @@ data class ShelfItem(
      * picture the player can show. Drawn as a 16:9 card, as the web player does.
      */
     val isVideo: Boolean = false,
+    /** BitChord Audio: why this card is recommended (shown on New albums & singles cards). */
+    val reason: String? = null,
 )
 
 /**
@@ -549,6 +551,9 @@ data class KeyedMix(val item: ShelfItem, val englishTitle: String)
 enum class ShelfLayout {
     /** Square cards in one scrolling row. */
     CARDS,
+
+    /** Larger square cards in one scrolling row (New albums & singles). */
+    LARGE_CARDS,
 
     /** Track rows, four to a column — Quick picks, Listen again, Recents. */
     LIST,
