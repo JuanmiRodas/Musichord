@@ -1263,7 +1263,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.music.bitchord.data.library.LikeBook.tap(videoId, targetSong, status == LikeStatus.LIKE)
         if (status == LikeStatus.LIKE) {
             // Whatever kept a copy of it un-liked no longer does.
-            (local.sameAs(videoId) + runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }.getOrDefault(emptySet()).filter(LikedMusicCache::wasUnliked))
+            (local.heartCopiesOf(videoId) + runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, targetSong) }.getOrDefault(emptySet()).filter(LikedMusicCache::wasUnliked))
                 .forEach(LikedMusicCache::clearUnliked)
             com.music.bitchord.data.TrackLog.d("BitChord", "like: liked $videoId" + if (heart != null) " — its heart is $heart's" else "")
         } else {
@@ -1327,7 +1327,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val book = com.music.bitchord.data.library.LikeBook
         val linked = runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(videoId, song) }.getOrDefault(emptySet())
             .filterNot(com.music.bitchord.data.library.LibraryLinks::isReference)
-        val told = local.sameAs(videoId).filterTo(LinkedHashSet()) { !local.isYouTubeId(it) && !com.music.bitchord.data.library.LibraryLinks.isReference(it) }
+        val told = local.heartCopiesOf(videoId).filterTo(LinkedHashSet()) { !local.isYouTubeId(it) && !com.music.bitchord.data.library.LibraryLinks.isReference(it) }
         told += likedTwinsOf(videoId)
         val copies = told + linked - videoId
         com.music.bitchord.data.TrackLog.d("BitChord", "like: un-liked $videoId" + if (copies.isEmpty()) "" else " and its copies: ${copies.joinToString()}")

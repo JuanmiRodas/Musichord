@@ -48,7 +48,12 @@ object LikeLinker {
             var refused = 0
             for (song in local) {
                 if (AppSettings.meteredConnection.value != false) break
+                // BitChord Audio: 54 songs took three and a half hours without letting any other job
+                // of the night have its turn, and Liked Music wasn't read to its end.
+                if (!NightShift.breathe()) break
                 val yt = runCatching { LocalLikes.findOnYouTube(song, thorough = true) }.getOrNull()
+                // BitChord Audio: un-liked while it was looked for: nothing to send.
+                if (song.videoId !in LocalLikes.liked.value) continue
                 if (yt == null) {
                     TrackLog.d(TAG, "likes: '${song.title}' · ${song.artist} (${song.durationText ?: "?"}) still not found on YouTube Music")
                     prefs?.edit()?.putLong(song.videoId, System.currentTimeMillis())?.apply()

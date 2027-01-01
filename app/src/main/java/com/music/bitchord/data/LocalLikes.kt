@@ -47,9 +47,12 @@ object LocalLikes {
      */
     private fun refuses(id: String, since: Long): Boolean = unlikedHere(id) && !likedAfter(
         since,
-        prefs?.takeIf { it.contains(GONE + id) }?.getLong(GONE + id, 0L),
+        prefs?.takeIf { it.contains(GONE + id) }?.let { goneAt(it, id) },
         LikedMusicCache.unlikedAt(id).takeIf { LikedMusicCache.wasUnliked(id) },
     )
+
+    /** When [id] was un-liked here: 0 for the un-likes of before December 2026, kept as a mark with no time. */
+    private fun goneAt(p: SharedPreferences, id: String): Long = runCatching { p.getLong(GONE + id, 0L) }.getOrDefault(0L)
 
     /** Whether a like made at [since] is later than every one of [unlikes] (null: none; 0: of no known time). */
     internal fun likedAfter(since: Long, vararg unlikes: Long?): Boolean =
@@ -214,6 +217,20 @@ object LocalLikes {
             !com.music.bitchord.data.sources.NotSame.blocked(k, v) && (v in roots || k in roots)
         }.flatMap { listOf(it.key, it.value) }
         return all.filterTo(LinkedHashSet()) { it == id || !com.music.bitchord.data.sources.NotSame.blocked(id, it) }
+    }
+
+    /**
+     * BitChord Audio: the songs of [sameAs] an un-like of [id] takes along: those whose heart it may
+     * share ([compatibleLink], as the star asks). A link kept here long ago can tie two songs by
+     * different artists: the star never followed it, but the un-like did and took the other's like.
+     */
+    fun heartCopiesOf(id: String): Set<String> {
+        val members = runCatching { com.music.bitchord.data.library.LibraryLinks.membersOf(id) }.getOrDefault(emptySet())
+        return sameAs(id).filterTo(LinkedHashSet()) { c ->
+            (c == id || c in members || compatibleLink(c, id, null)).also {
+                if (!it && hasLike(c)) TrackLog.d("BitChord", "likes: $c is tied to $id but is another song — its like stays")
+            }
+        }
     }
 
     /** BitChord Audio: [a] and [b] are not the same song — a heart on one isn't on the other. */
