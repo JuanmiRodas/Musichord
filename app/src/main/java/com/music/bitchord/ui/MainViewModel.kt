@@ -147,8 +147,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         )
     }
 
-    /** BitChord Audio: artists and liked songs known from Biblioteca, likes and Replay (for filtering & explaining "New albums & singles"). */
+    /** BitChord Audio: artists and liked songs known from Biblioteca, likes, YTM subscriptions and Replay (for filtering & explaining "New albums & singles"). */
     private val releaseContext = MutableStateFlow(com.music.bitchord.data.library.NewReleasesFilter.Context())
+    private val ytmSubscribedArtists = MutableStateFlow<Set<String>>(emptySet())
+    private var ytmSubscribedFetched = false
 
     /** Home as drawn. BitChord Audio: without YouTube's cards of Liked Music; BitChord's is put in by [com.music.bitchord.data.HomeSections.withFavorites]. */
     val home: StateFlow<UiState<List<HomeShelf>>> = combine(
@@ -166,11 +168,48 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         }
     }.stateIn(viewModelScope, SharingStarted.Eagerly, _home.value)
 
+    private fun observeReleaseContext() {
+        viewModelScope.launch(Dispatchers.IO) {
+            combine(
+                LikedMusicCache.likedSongs,
+                com.music.bitchord.data.LocalLikes.liked,
+                com.music.bitchord.data.library.LibraryLinks.version,
+                _library,
+                ytmSubscribedArtists,
+            ) { _, _, _, _, _ -> Unit }.collect {
+                refreshKnownReleaseArtists()
+            }
+        }
+    }
+
     private fun refreshKnownReleaseArtists() {
         viewModelScope.launch(Dispatchers.IO) {
             val followed = LinkedHashSet<String>()
+            val subscribed = LinkedHashSet<String>(ytmSubscribedArtists.value)
             val listened = LinkedHashSet<String>()
             val likedByArtist = LinkedHashMap<String, String>()
+            runCatching<Unit> {
+                val page = (_library.value as? UiState.Success)?.data
+                page?.shelves?.forEach { shelf ->
+                    val t = shelf.title.trim().lowercase()
+                    if (t == "subscriptions" || t == "artists" || t == "suscripciones" || t == "artistas") {
+                        shelf.items.forEach { item ->
+                            if (item.title.isNotBlank()) subscribed += item.title
+                        }
+                    }
+                }
+            }
+            if (subscribed.isEmpty() && _signedIn.value && !ytmSubscribedFetched) {
+                ytmSubscribedFetched = true
+                runCatching<Unit> {
+                    val items = YtMusicRepository.subscribedArtists()
+                    val names = items.mapNotNull { it.title.takeIf(String::isNotBlank) }.toSet()
+                    if (names.isNotEmpty()) {
+                        subscribed += names
+                        ytmSubscribedArtists.value = names
+                    }
+                }
+            }
             runCatching {
                 val folders = com.music.bitchord.data.webdav.LibraryIndex.folders() +
                     com.music.bitchord.data.library.LibraryLinks.folders()
@@ -196,18 +235,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     }
                 }
             }
-            runCatching {
+            runCatching<Unit> {
                 ListeningStats.summary(ReplayPeriod.THIS_MONTH).artists.forEach { a ->
+                    if (a.title.isNotBlank()) listened += a.title
+                }
+                ListeningStats.summary(ReplayPeriod.ALL_TIME).artists.forEach { a ->
                     if (a.title.isNotBlank()) listened += a.title
                 }
             }
             val app = getApplication<android.app.Application>()
             releaseContext.value = com.music.bitchord.data.library.NewReleasesFilter.Context(
                 followedArtists = followed,
+                subscribedArtists = subscribed,
                 likedSongByArtist = likedByArtist,
                 listenedArtists = listened,
                 reasonLikedSong = { title -> app.getString(R.string.new_releases_reason_liked_song, title) },
                 reasonFollowed = { artist -> app.getString(R.string.new_releases_reason_followed, artist) },
+                reasonLibrary = { artist -> app.getString(R.string.new_releases_reason_library, artist) },
                 reasonListened = { artist -> app.getString(R.string.new_releases_reason_listened, artist) },
                 reasonNewYtm = app.getString(R.string.new_releases_reason_ytm),
             )
@@ -2683,6 +2727,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // BitChord Audio: liked music videos become their songs, on their own and by hand.
         com.music.bitchord.data.SongVersions.manual = { useSongVersion(it) }
         nameUploads()
+        observeReleaseContext()
         com.music.bitchord.data.SongVersions.convert = { convertToSongVersion(it) }
         com.music.bitchord.data.SongVersions.restore = { restoreVideoVersion(it) }
         com.music.bitchord.ui.components.LikeVersionPicker.onPick = { from, to -> linkLikeTo(from, to) }

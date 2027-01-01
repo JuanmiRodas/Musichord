@@ -2385,6 +2385,7 @@
     <string name="new_releases_clear_blocked">Limpiar bloqueados</string>
     <string name="new_releases_reason_liked_song">Porque te gusta «%1$s»</string>
     <string name="new_releases_reason_followed">Porque sigues a %1$s</string>
+    <string name="new_releases_reason_library">Porque tienes música de %1$s en Biblioteca</string>
     <string name="new_releases_reason_listened">Porque escuchas a %1$s</string>
     <string name="new_releases_reason_ytm">Novedad en YouTube Music</string>
     <string name="new_releases_hidden_toast">Oculto de tus recomendaciones</string>

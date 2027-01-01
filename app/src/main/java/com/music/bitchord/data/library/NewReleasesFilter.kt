@@ -46,15 +46,18 @@ object NewReleasesFilter {
 
     data class Context(
         val followedArtists: Set<String> = emptySet(),
+        val subscribedArtists: Set<String> = emptySet(),
         val likedSongByArtist: Map<String, String> = emptyMap(),
         val listenedArtists: Set<String> = emptySet(),
         val reasonLikedSong: (String) -> String = { "Porque te gusta «$it»" },
         val reasonFollowed: (String) -> String = { "Porque sigues a $it" },
+        val reasonLibrary: (String) -> String = { "Porque tienes música de $it en Biblioteca" },
         val reasonListened: (String) -> String = { "Porque escuchas a $it" },
         val reasonNewYtm: String = "Novedad en YouTube Music",
     ) {
         val allKnownArtists: Set<String>
             get() = buildSet {
+                addAll(subscribedArtists)
                 addAll(followedArtists)
                 addAll(listenedArtists)
                 addAll(likedSongByArtist.keys)
@@ -199,18 +202,29 @@ object NewReleasesFilter {
                 return ctx.reasonLikedSong(songTitle)
             }
         }
-        // 2. Artist followed / in Biblioteca
+        // 2. YouTube Music subscribed artist
+        val subscribedKeys = ctx.subscribedArtists.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
+        for ((idx, part) in primaryParts.withIndex()) {
+            val k = key(part)
+            if ((k.isNotEmpty() && k in subscribedKeys) || ctx.subscribedArtists.any { OwnLibrary.samePerson(part, it) }) {
+                return ctx.reasonFollowed(part.ifBlank { artistDisplay })
+            }
+            if (idx == 0 && normParts.any { it in subscribedKeys }) {
+                return ctx.reasonFollowed(artistDisplay.ifBlank { part })
+            }
+        }
+        // 3. Artist in Biblioteca
         val followedKeys = ctx.followedArtists.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
         for ((idx, part) in primaryParts.withIndex()) {
             val k = key(part)
             if ((k.isNotEmpty() && k in followedKeys) || ctx.followedArtists.any { OwnLibrary.samePerson(part, it) }) {
-                return ctx.reasonFollowed(part.ifBlank { artistDisplay })
+                return ctx.reasonLibrary(part.ifBlank { artistDisplay })
             }
             if (idx == 0 && normParts.any { it in followedKeys }) {
-                return ctx.reasonFollowed(artistDisplay.ifBlank { part })
+                return ctx.reasonLibrary(artistDisplay.ifBlank { part })
             }
         }
-        // 3. Recently listened artist
+        // 4. Recently listened artist
         val listenedKeys = ctx.listenedArtists.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
         for (part in primaryParts) {
             val k = key(part)
@@ -258,7 +272,7 @@ object NewReleasesFilter {
                     when {
                         dismissed -> { hiddenDismissed++; null }
                         ai -> { hiddenAi++; null }
-                        cfg.onlyFollowed && knownKeys.isNotEmpty() && !matchesKnownArtist(artist, knownKeys, knownRaw) -> {
+                        cfg.onlyFollowed && !matchesKnownArtist(artist, knownKeys, knownRaw) -> {
                             hiddenUnfollowed++; null
                         }
                         else -> {

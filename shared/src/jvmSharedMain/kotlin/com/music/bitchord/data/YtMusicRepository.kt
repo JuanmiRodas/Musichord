@@ -968,6 +968,10 @@ object YtMusicRepository {
 
     private suspend fun libraryItemsPaged(browseId: String): List<ShelfItem> = itemsPaged(browseId, null)
 
+    /** BitChord Audio: artists the listener is subscribed to on YouTube Music. */
+    suspend fun subscribedArtists(): List<ShelfItem> =
+        runCatching { libraryItemsPaged("FEmusic_library_corpus_artists") }.getOrDefault(emptyList())
+
     const val MAX_PAGES = 10
 
     /**

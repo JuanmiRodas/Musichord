@@ -110,9 +110,25 @@ class NewReleasesFilterTest {
     }
 
     @Test
-    fun `recommendation reasons follow likedSong then followed then listened then ytm`() {
+    fun `hides strangers when onlyFollowed is true even while known artists are still empty`() {
+        val shelf = HomeShelf(
+            title = "New albums & singles",
+            items = listOf(album("MPREb_x", "Random Album", "Album • Stranger • 2026")),
+        )
+        val result = NewReleasesFilter.filter(
+            listOf(shelf),
+            ctx = NewReleasesFilter.Context(),
+            cfg = NewReleasesFilter.Config(onlyFollowed = true, hideAi = true),
+        )
+        assertTrue(result.single().items.isEmpty())
+        assertEquals(1, NewReleasesFilter.stats.value.hiddenUnfollowed)
+    }
+
+    @Test
+    fun `recommendation reasons follow likedSong then subscribed then library then listened then ytm`() {
         val ctx = NewReleasesFilter.Context(
             followedArtists = setOf("Nena Daconte", "Amaral"),
+            subscribedArtists = setOf("La Oreja de Van Gogh", "Amaral"),
             likedSongByArtist = mapOf("amaral" to "Sin Ti No Soy Nada"),
             listenedArtists = setOf("Vetusta Morla"),
         )
@@ -120,9 +136,10 @@ class NewReleasesFilterTest {
             title = "Álbumes y singles nuevos",
             items = listOf(
                 album("1", "A", "Album • Amaral • 2026"),
-                album("2", "B", "Album • Nena Daconte • 2026"),
-                album("3", "C", "Album • Vetusta Morla • 2026"),
-                album("4", "D", "Album • Unknown • 2026"),
+                album("2", "B", "Album • La Oreja de Van Gogh • 2026"),
+                album("3", "C", "Album • Nena Daconte • 2026"),
+                album("4", "D", "Album • Vetusta Morla • 2026"),
+                album("5", "E", "Album • Unknown • 2026"),
             ),
         )
         val out = NewReleasesFilter.filter(
@@ -131,8 +148,9 @@ class NewReleasesFilterTest {
             cfg = NewReleasesFilter.Config(onlyFollowed = false, hideAi = true),
         ).single().items
         assertEquals("Porque te gusta «Sin Ti No Soy Nada»", out[0].reason)
-        assertEquals("Porque sigues a Nena Daconte", out[1].reason)
-        assertEquals("Porque escuchas a Vetusta Morla", out[2].reason)
-        assertEquals("Novedad en YouTube Music", out[3].reason)
+        assertEquals("Porque sigues a La Oreja de Van Gogh", out[1].reason)
+        assertEquals("Porque tienes música de Nena Daconte en Biblioteca", out[2].reason)
+        assertEquals("Porque escuchas a Vetusta Morla", out[3].reason)
+        assertEquals("Novedad en YouTube Music", out[4].reason)
     }
 }
