@@ -1876,6 +1876,19 @@
     <string name="starred_library_why_names">It is not clear what song this video is or who sings it</string>
     <string name="starred_library_say_names">Review its details</string>
     <string name="starred_library_why_failed">It could not be uploaded. The app will try again</string>
+    <!-- BitChord Audio: songs nobody is known to sing -->
+    <string name="upload_names_title">Songs with an artist to confirm</string>
+    <string name="upload_names_none">None. The ones the assistant is unsure of will show here</string>
+    <string name="upload_names_channel">Channel: %1$s</string>
+    <string name="upload_names_choose">Choose</string>
+    <string name="upload_names_leave">Stop asking</string>
+    <string name="upload_names_options">It could also be</string>
+    <string name="upload_names_search">Search for the song</string>
+    <string name="upload_names_own">Type the details yourself</string>
+    <plurals name="upload_names_asks">
+        <item quantity="one">%d song to confirm</item>
+        <item quantity="other">%d songs to confirm</item>
+    </plurals>
     <!-- BitChord Audio: the song DNA page -->
     <string name="song_dna_title">Song DNA</string>
     <string name="song_dna_about">About the song</string>

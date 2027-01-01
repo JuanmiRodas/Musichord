@@ -634,7 +634,7 @@ fun SongActionsMenu(
             label = stringResource(R.string.clean_with_assistant),
             description = stringResource(R.string.clean_with_assistant_song),
             accent = palette.accent,
-        ) { com.music.bitchord.data.cleanup.CleanNow.song(song) }
+        ) { com.music.bitchord.data.cleanup.CleanNow.review(song) }
 
         // The player's own: about the track playing right now rather than
         // about the song as a thing in a library.

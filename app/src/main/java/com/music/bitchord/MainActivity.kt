@@ -438,6 +438,7 @@ class MainActivity : AppCompatActivity() {
         JamInviteLink.consume(intent)
         // Likewise for a link tapped or shared from another app — see [MusicLink].
         MusicLink.consume(intent)
+        com.music.bitchord.data.cleanup.UploadNames.consume(intent)
         setContent {
             val theme by AppSettings.themeMode.collectAsStateWithLifecycle()
             val appFont by AppSettings.appFont.collectAsStateWithLifecycle()
@@ -545,6 +546,7 @@ class MainActivity : AppCompatActivity() {
         PlayerDeepLink.consume(intent)
         JamInviteLink.consume(intent)
         MusicLink.consume(intent)
+        com.music.bitchord.data.cleanup.UploadNames.consume(intent)
     }
 }
 
@@ -6461,6 +6463,7 @@ private fun BitChordApp(
             }
         }
         com.music.bitchord.ui.components.AiKeysHost()
+        com.music.bitchord.ui.components.UploadAsksHost()
         com.music.bitchord.ui.components.CleanNowHost()
         androidx.compose.runtime.SideEffect {
             com.music.bitchord.ui.components.SongDnaActions.play = { s ->

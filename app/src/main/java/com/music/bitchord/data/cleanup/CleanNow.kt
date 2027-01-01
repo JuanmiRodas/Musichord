@@ -52,7 +52,7 @@ object CleanNow {
         job?.cancel()
         _session.value = Session(song)
         if (!Gemini.ready) {
-            _session.value = Session(song, working = false, failed = "El asistente necesita una clave de IA (Ajustes → Claves de IA).")
+            _session.value = Session(song, proposal = blankOf(song), working = false, failed = "El asistente necesita una clave de IA (Ajustes → Claves de IA).")
             return
         }
         job = scope.launch {
@@ -60,18 +60,70 @@ object CleanNow {
             Gemini.activity(null)
             finishSteps(p != null)
             _session.value = _session.value?.copy(
-                proposal = p,
+                proposal = p ?: blankOf(song),
                 working = false,
                 failed = if (p == null) (Gemini.lastError.value ?: "No he podido identificar la canción.") else null,
             )
+            if (p == null || p.artist.isBlank() || p.confidence < 0.8) suggest(p ?: blankOf(song))
         }
+    }
+
+    /** Nothing proposed: the fields as they are now, to be filled in by you. */
+    private fun blankOf(song: Song): Proposal = Proposal.blank((MetadataEdits.applied(song) ?: song).title)
+        .let { if (com.music.bitchord.data.model.UploadCredits.isNobody(song.artist)) it else it.copy(artist = song.artist, albumArtist = song.artist) }
+
+    // ── Others to choose from ──────────────────────────────────────────────
+
+    /** Another song it may be: one tap fills the proposal with it. */
+    data class Option(val title: String, val artist: String, val album: String? = null, val year: String? = null, val from: String? = null) {
+        companion object {
+            fun listOf(a: org.json.JSONArray?): List<Option> = (0 until (a?.length() ?: 0)).mapNotNull { a?.optJSONObject(it) }.mapNotNull { o ->
+                fun text(k: String) = if (o.isNull(k)) null else o.optString(k).trim().takeIf { it.isNotEmpty() && it != "null" }
+                Option(text("title") ?: return@mapNotNull null, text("artist") ?: return@mapNotNull null, text("album"), text("year"), text("why"))
+            }.take(4)
+
+            /** [options] without the ones that say the same. */
+            fun distinct(options: List<Option>): List<Option> = options.filterNot { com.music.bitchord.data.model.UploadCredits.isNobody(it.artist) }
+                .distinctBy { o -> (o.title + "|" + o.artist).lowercase().filter { it.isLetterOrDigit() || it == '|' } }
+        }
+    }
+
+    private fun suggest(p: Proposal) { if (p.title.isNotBlank()) search("${p.title} ${p.artist}".trim()) }
+
+    @Volatile private var searching: kotlinx.coroutines.Job? = null
+
+    /** Looks [query] up in YouTube Music and the stores, into the list to choose from. */
+    fun search(query: String) {
+        val q = query.trim().ifEmpty { return }
+        val id = _session.value?.song?.videoId ?: return
+        searching?.cancel()
+        _session.value = _session.value?.copy(query = q, searching = true, found = emptyList())
+        searching = scope.launch {
+            val songs = YtMusicRepository.search(q, SearchFilter.SONGS).getOrNull().orEmpty().mapNotNull { (it as? SearchResult.Track)?.song ?: (it as? SearchResult.TopTrack)?.song }
+                .take(6).map { Option(it.title, it.artist, it.albumName, from = "YouTube Music") }
+            val stores = runCatching { com.music.bitchord.data.edits.DetailsLookup.find(listOf(Song(videoId = "", title = q, artist = "", thumbnailUrl = null))) }.getOrDefault(emptyList())
+                .mapNotNull { s -> s.title?.let { t -> s.artist?.let { a -> Option(t, a, s.album, s.year, s.source) } } }.take(6)
+            _session.value = _session.value?.let { if (it.song.videoId == id) it.copy(found = Option.distinct(songs + stores), searching = false) else it }
+        }
+    }
+
+    /** [o] is the song: into the fields, still yours to change. A dub stays one, whatever original was picked. */
+    fun choose(o: Option) {
+        val s = _session.value ?: return
+        val was = s.proposal
+        _session.value = s.copy(proposal = Proposal(
+            title = UploadNames.withDub(o.title, s.song.upload?.title ?: s.song.title), artist = o.artist, album = o.album,
+            albumArtist = o.artist.split(",", "&").first().trim(), year = o.year, track = null,
+            usedIn = was?.usedIn, live = false, cover = null, reason = o.from, confidence = 1.0,
+        ))
     }
 
     /** What it wasn't sure of for an upload ([UploadNames]), for you to put right and apply; asked now when there is nothing kept. */
     fun review(song: Song) {
         val kept = UploadNames.proposal(song.videoId) ?: return song(song)
         job?.cancel()
-        _session.value = Session(song, proposal = kept, working = false)
+        _session.value = Session(song, proposal = kept, working = false, options = UploadNames.options(song.videoId))
+        suggest(kept)
     }
 
     /** What the assistant proposes for one song. */
@@ -96,6 +148,8 @@ object CleanNow {
         }
 
         companion object {
+            fun blank(title: String) = Proposal(title, "", null, "", null, null, null, false, null, null, 0.0)
+
             /** What an answer, or a proposal kept, says; the artist empty when it doesn't know. Null without a title. */
             fun from(o: org.json.JSONObject): Proposal? {
                 fun text(k: String) = if (o.isNull(k)) null else o.optString(k).trim().takeIf { it.isNotEmpty() && it != "null" }
@@ -120,6 +174,11 @@ object CleanNow {
         val working: Boolean = true,
         val applied: Boolean = false,
         val failed: String? = null,
+        /** The other songs the assistant thought of, and what [query] found. */
+        val options: List<Option> = emptyList(),
+        val found: List<Option> = emptyList(),
+        val query: String = "",
+        val searching: Boolean = false,
     )
 
     private val _session = kotlinx.coroutines.flow.MutableStateFlow<Session?>(null)
@@ -138,6 +197,7 @@ object CleanNow {
 
     fun close() {
         job?.cancel()
+        searching?.cancel()
         _session.value = null
         Gemini.activity(null)
     }
@@ -190,6 +250,8 @@ Answer ONLY a JSON object:
  "year": "YYYY or null", "track": number or null,
  "usedIn": "where it was used, short, comma-separated, or null",
  "coverUrl": "direct URL of the release's cover at the largest size you can find, or null",
+ "song": false only when the video is clearly no song or music at all,
+ "options": when you are not sure, up to 4 other songs it could be, the likeliest first: [{"title": "...", "artist": "...", "album": "... or null", "year": "YYYY or null", "why": "a few words in Spanish"}], else [],
  "confidence": 0.0-1.0, "reason": "one short sentence in Spanish"}
 """.trimIndent()
         return Gemini.ask(prompt, null, null)
@@ -207,6 +269,7 @@ Answer ONLY a JSON object:
 
         step("Preguntando a la IA qué canción es (estudio o directo, dónde se usó)…")
         val o = identify(song, description, fileNames) ?: return null
+        _session.value?.takeIf { it.song.videoId == song.videoId }?.let { _session.value = it.copy(options = Option.listOf(o.optJSONArray("options"))) }
         val partial = Proposal.from(o) ?: return null
         val title = partial.title; val artist = partial.artist; val album = partial.album
 

@@ -4651,6 +4651,13 @@ class PlaybackService : MediaLibraryService() {
     ) {
         val exoPlayer = player ?: return
         com.music.bitchord.data.covers.SongCovers.nowPlaying(mediaItem?.toSong())
+        // BitChord Audio: a video nobody is known to sing is found out once it is listened to, not when skipped past.
+        mediaItem?.toSong()?.takeIf(com.music.bitchord.data.cleanup.UploadNames::waiting)?.let { s ->
+            scope.launch {
+                delay(20_000)
+                if (player?.currentMediaItem?.mediaId == mediaItem.mediaId) com.music.bitchord.data.cleanup.UploadNames.playing(s)
+            }
+        }
         syncBoundedContextCursor(exoPlayer, mediaItem)
         if (boundedContextWindow != null && !ListenTogether.state.value.inParty) {
             saveBoundedContextSnapshot(exoPlayer)

@@ -1,8 +1,16 @@
 package com.music.bitchord.data.cleanup
 
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
+import androidx.core.app.NotificationCompat
+import com.music.bitchord.MainActivity
+import com.music.bitchord.R
 import com.music.bitchord.data.BackgroundHours
 import com.music.bitchord.data.JobCost
+import com.music.bitchord.data.LikedMusicCache
 import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.SongInfoRepository
 import com.music.bitchord.data.TrackLog
@@ -18,13 +26,16 @@ import com.music.bitchord.data.model.Upload
 import com.music.bitchord.data.model.UploadCredits
 import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.download.Downloads
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -34,8 +45,8 @@ import java.text.Normalizer
 
 /**
  * BitChord Audio: what a video somebody's channel put up really is — its song, who sings it, the
- * series it is of — found out by itself when you like it or download it, before it is written in
- * a file or put in pCloud. A channel never says who sings ([UploadCredits]), so such a song was by
+ * series it is of — found out by itself when you like it, play it or download it, before it is written
+ * in a file or put in pCloud (what you had already, at night). A channel never says who sings ([UploadCredits]), so such a song was by
  * nobody until the assistant was asked about it by hand. In this order:
  *
  *  1. what you, or this, said of it already ([MetadataEdits], which your other devices share);
@@ -45,7 +56,9 @@ import java.text.Normalizer
  *
  * The assistant's answer is taken only when the video's own words name that title and that artist,
  * or the stores have that very song and the video doesn't say it is another version ([sure]).
- * Any other is kept as a proposal, for you to look at ([proposal], [CleanNow.review]).
+ * Any other is kept as a proposal, and you are asked once, with others to choose from ([asks],
+ * [CleanNow.review]). Nothing is looked up for ever: [MAX_TRIES] answers a week apart, and what
+ * gives none is left alone twice as long each time ([rest]).
  */
 object UploadNames {
     private const val TAG = "BitChord"
@@ -61,6 +74,11 @@ object UploadNames {
     /** The assistant's free allowance is shared with everything else. */
     private const val A_DAY = 40
     private const val PAUSE_MS = 4_000L
+    /** Times without any answer (no connection, a video taken down) before a song is given up. */
+    private const val MAX_MISSES = 12
+    private const val CHANNEL = "upload_names"
+    /** In the intent of the notification: the songs to be told apart, on screen. */
+    private const val EXTRA_ASK = "bitchord_upload_names"
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + JobCost("UploadNames"))
     private val one = Mutex()
@@ -72,7 +90,19 @@ object UploadNames {
     fun init(context: Context) {
         app = context.applicationContext
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        scope.launch {
+            refresh()
+            delay(60_000L)
+            while (true) {
+                BackgroundHours.await()
+                look(Downloads.savedMetadataSongs() + LikedMusicCache.likedSongs.value)
+                delay(20 * 60_000L)
+            }
+        }
     }
+
+    /** Some liked song got its names: its like may go to the song released. Set by the app. */
+    @Volatile var onNamed: (() -> Unit)? = null
 
     private fun record(id: String): JSONObject? = prefs?.getString(id, null)?.let { runCatching { JSONObject(it) }.getOrNull() }
     private fun record(id: String, o: JSONObject) { prefs?.edit()?.putString(id, o.toString())?.apply() }
@@ -105,6 +135,67 @@ object UploadNames {
         val o = record(song.videoId) ?: if (nameless(song)) JSONObject() else return
         o.remove("maybe")
         record(song.videoId, o.put("named", true))
+        refresh()
+    }
+
+    // ── What you are asked ─────────────────────────────────────────────────
+
+    private val _asks = MutableStateFlow<List<Song>>(emptyList())
+    /** The songs the assistant wasn't sure of, for you to say what they are; the newest first. */
+    val asks: StateFlow<List<Song>> = _asks
+    /** Their list is on screen. */
+    val asking = MutableStateFlow(false)
+
+    /** The songs the assistant gave besides its proposal for [id]. */
+    fun options(id: String): List<CleanNow.Option> = CleanNow.Option.listOf(record(id)?.optJSONArray("options"))
+
+    /** You don't want to be asked about [id], nor have it looked up, any more. */
+    fun leave(id: String) {
+        val o = record(id) ?: return
+        o.remove("maybe")
+        record(id, o.put("tries", MAX_TRIES))
+        refresh()
+    }
+
+    private fun refresh() {
+        _asks.value = prefs?.all.orEmpty().entries.mapNotNull { (id, v) ->
+            val o = (v as? String)?.let { runCatching { JSONObject(it) }.getOrNull() }?.takeIf { it.has("maybe") } ?: return@mapNotNull null
+            val s = o.optJSONObject("song") ?: return@mapNotNull null
+            // Put right on another device of yours, or in the editor.
+            if (MetadataEdits.namesOf(id) != null) return@mapNotNull null
+            o.optLong("next") to Song(
+                videoId = id, title = s.optString("t"), artist = UploadCredits.NO_ARTIST,
+                thumbnailUrl = s.optString("p").ifEmpty { null }, durationText = s.optString("d").ifEmpty { null },
+                upload = Upload(s.optString("t"), s.optString("c")),
+            )
+        }.sortedByDescending { it.first }.map { it.second }
+        if (_asks.value.isEmpty()) runCatching { app?.getSystemService(NotificationManager::class.java)?.cancel(CHANNEL, 0) }
+    }
+
+    /** One silent notification for all of them, only when there is a new one. */
+    private fun tell() {
+        val ctx = app ?: return
+        val n = _asks.value.size
+        if (n > 0) runCatching {
+            val manager = ctx.getSystemService(NotificationManager::class.java) ?: return
+            manager.createNotificationChannel(NotificationChannel(CHANNEL, ctx.getString(R.string.upload_names_title), NotificationManager.IMPORTANCE_LOW))
+            val open = Intent(ctx, MainActivity::class.java).putExtra(EXTRA_ASK, true).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            manager.notify(
+                CHANNEL, 0,
+                NotificationCompat.Builder(ctx, CHANNEL).setSmallIcon(R.drawable.ic_notification_logo)
+                    .setContentTitle(ctx.resources.getQuantityString(R.plurals.upload_names_asks, n, n))
+                    .setContentText(_asks.value.first().title)
+                    .setContentIntent(PendingIntent.getActivity(ctx, CHANNEL.hashCode(), open, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))
+                    .setSilent(true).setOnlyAlertOnce(true).setAutoCancel(true).build(),
+            )
+        }
+    }
+
+    /** The app opened from the notification. */
+    fun consume(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_ASK, false) != true) return
+        intent.removeExtra(EXTRA_ASK)
+        asking.value = true
     }
 
     // ── Finding out ────────────────────────────────────────────────────────
@@ -113,39 +204,56 @@ object UploadNames {
     suspend fun named(song: Song, ms: Long): Song {
         if (!nameless(song)) return song
         kept(song)?.let { return it }
-        val work = scope.async { runCatching { find(song) }.onFailure { TrackLog.w(TAG, "upload names: ${song.videoId} not looked up (${it.message})") }.getOrNull() }
+        val work = scope.async { tried(song) }
         return withTimeoutOrNull(ms) { work.await() } ?: song
     }
 
-    /** Looks up the uploads in Liked Music ([liked], newest first) nobody is known to sing; [then] when some got their names. */
-    fun look(liked: List<Song>, then: () -> Unit) {
+    /** [song] plays: looked up when nobody is known to sing it. */
+    fun playing(song: Song) {
+        if (waiting(song) && due(song.videoId)) scope.launch { tried(song) }
+    }
+
+    /** What is found of [song], or null; what fails is left alone for a while. */
+    private suspend fun tried(song: Song): Song? = try {
+        find(song)
+    } catch (e: Exception) {
+        // One that ran out of time inside is a failure as any other.
+        currentCoroutineContext().ensureActive()
+        TrackLog.w(TAG, "upload names: ${song.videoId} not looked up (${e.message})")
+        later(song.videoId)
+    }
+
+    /** Looks up the uploads among [songs] (the newest first) nobody is known to sing. */
+    fun look(songs: List<Song>) {
         if (pass?.isActive == true) return
-        val todo = liked.withIndex().filter { (i, s) -> waiting(s) && due(s.videoId) && (i < NEWEST || BackgroundHours.now()) }.map { it.value }.take(A_PASS)
+        val todo = songs.withIndex().filter { (i, s) -> waiting(s) && due(s.videoId) && (i < NEWEST || BackgroundHours.now()) }.map { it.value }.distinctBy { it.videoId }.take(A_PASS)
         if (todo.isEmpty()) return
         pass = scope.launch {
             var found = 0
             for (s in todo) {
-                try {
-                    if (find(s) != null) found++
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    TrackLog.w(TAG, "upload names: ${s.videoId} not looked up (${e.message})")
-                }
+                if (tried(s) != null) found++
                 delay(PAUSE_MS)
             }
-            TrackLog.d(TAG, "upload names: $found of ${todo.size} liked uploads now have their song's names")
-            if (found > 0) then()
+            TrackLog.d(TAG, "upload names: $found of ${todo.size} uploads now have their song's names")
+            if (found > 0) onNamed?.invoke()
         }
     }
 
-    /** No answer: asked again in an hour, and not counted as a try. */
+    /** No answer: not counted as a try, and left alone for longer each time. */
     private fun later(id: String): Song? {
-        record(id, (record(id) ?: JSONObject()).put("next", System.currentTimeMillis() + HOUR_MS))
+        val o = record(id) ?: JSONObject()
+        val misses = o.optInt("misses") + 1
+        record(id, o.put("misses", misses).put("next", System.currentTimeMillis() + rest(misses)))
         return null
     }
 
-    private fun due(id: String): Boolean = record(id).let { it == null || it.optInt("tries") < MAX_TRIES && System.currentTimeMillis() >= it.optLong("next") }
+    /** How long a song is left alone after [misses] times without an answer: an hour, two, four… a week at most. */
+    internal fun rest(misses: Int): Long = (HOUR_MS shl (misses - 1).coerceIn(0, 10)).coerceAtMost(7 * DAY_MS)
+
+    private fun due(id: String): Boolean = due(record(id), System.currentTimeMillis())
+
+    internal fun due(o: JSONObject?, now: Long): Boolean =
+        o == null || o.optInt("tries") < MAX_TRIES && o.optInt("misses") < MAX_MISSES && now >= o.optLong("next")
 
     private suspend fun find(asked: Song): Song? = one.withLock {
         kept(asked)?.let { return@withLock it }
@@ -189,12 +297,22 @@ object UploadNames {
         val elsewhere = p != null && p.artist.isNotBlank() && !says(up, info.description, p, o.optString("evidence")) && inStores(p)
         val sure = p != null && sure(p, up, info.description, o.optString("evidence"), elsewhere) && !MetadataEdits.isDubErasingEdit(song, p.edit())
         val r = record(id) ?: JSONObject()
-        r.put("tries", r.optInt("tries") + 1).put("next", System.currentTimeMillis() + 7 * DAY_MS)
+        r.put("tries", r.optInt("tries") + 1).put("misses", 0).put("next", System.currentTimeMillis() + 7 * DAY_MS)
         o.optString("series").takeIf { it.isNotBlank() && it != "null" }?.let { r.put("series", it) }
         r.put("official", sure && (o.opt("official") as? Boolean) == true)
         if (sure) r.put("named", true)
-        if (sure || p == null) r.remove("maybe") else r.put("maybe", p.toJson())
+        r.remove("maybe")
+        // Somebody's video that is no song has nobody to be asked for.
+        if ((o.opt("song") as? Boolean) == false && !sure) r.put("tries", MAX_TRIES)
+        else if (!sure) {
+            r.put("maybe", (p ?: CleanNow.Proposal.blank(up.title)).toJson())
+            r.put("options", o.optJSONArray("options"))
+            r.put("song", JSONObject().put("t", up.title).put("c", up.channel).put("p", song.thumbnailUrl.orEmpty()).put("d", song.durationText.orEmpty()))
+        }
+        val news = id !in _asks.value.map { it.videoId }
         record(id, r)
+        refresh()
+        if (news && r.has("maybe")) tell()
         TrackLog.d(TAG, "upload names: '${up.title}' on '${up.channel}' → " + (p?.let { "'${it.title}' · ${it.artist}" } ?: "nothing") +
             (if (sure) " (${if (r.optBoolean("official")) "the released recording" else "a recording of its own"})" else ", not sure: left for you") + " — ${o.optString("evidence").take(160)}")
         if (!sure) return null

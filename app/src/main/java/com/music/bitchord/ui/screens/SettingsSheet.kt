@@ -799,6 +799,17 @@ fun SettingsScreen(
                     onCheckedChange = com.music.bitchord.data.library.StarredToLibrary::setOn,
                 )
             }
+            // BitChord Audio: the songs the assistant couldn't tell who sings, for you to say.
+            val asksTitle = stringResource(R.string.upload_names_title)
+            row(asksTitle, "artist", "artista", "unknown", "desconocido", "assistant", "asistente", "youtube") {
+                val asks by com.music.bitchord.data.cleanup.UploadNames.asks.collectAsStateWithLifecycle()
+                SettingsRow(
+                    title = asksTitle,
+                    subtitle = if (asks.isEmpty()) stringResource(R.string.upload_names_none)
+                    else pluralStringResource(R.plurals.upload_names_asks, asks.size, asks.size),
+                    onClick = { if (asks.isNotEmpty()) com.music.bitchord.data.cleanup.UploadNames.asking.value = true },
+                )
+            }
             // What isn't there yet, and why.
             val waitingTitle = stringResource(R.string.starred_library_waiting_title)
             row(waitingTitle, "pcloud", "biblioteca", "star", "estrella", "pending", "espera") {

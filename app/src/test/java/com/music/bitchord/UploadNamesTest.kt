@@ -82,6 +82,26 @@ class UploadNamesTest {
     }
 
     @Test
+    fun `a song isn't asked about for ever`() {
+        val hour = 3_600_000L
+        assertEquals(listOf(1L, 2L, 4L), (1..3).map { UploadNames.rest(it) / hour })
+        assertEquals("a week at most", 168L, UploadNames.rest(50) / hour)
+        assertTrue(UploadNames.due(null, 0))
+        assertFalse("not before its time", UploadNames.due(JSONObject("""{"tries":1,"next":10}"""), 9))
+        assertTrue(UploadNames.due(JSONObject("""{"tries":1,"next":10}"""), 10))
+        assertFalse("three answers", UploadNames.due(JSONObject("""{"tries":3}"""), Long.MAX_VALUE))
+        assertFalse("a video taken down", UploadNames.due(JSONObject("""{"misses":12}"""), Long.MAX_VALUE))
+    }
+
+    @Test
+    fun `the songs to choose from have a title and an artist, once each`() {
+        val a = org.json.JSONArray("""[{"title":"Memories","artist":"Diana Torres","why":"fan"},{"title":"Memories","artist":null},{"artist":"X"},{"title":"memories","artist":"Diana torres"}]""")
+        val all = CleanNow.Option.listOf(a)
+        assertEquals(2, all.size)
+        assertEquals(listOf("Diana Torres"), CleanNow.Option.distinct(all + CleanNow.Option("T", UploadCredits.NO_ARTIST)).map { it.artist })
+    }
+
+    @Test
     fun `a proposal is kept whole, and an unknown artist stays empty`() {
         val p = CleanNow.Proposal("T", "A", "L", "A", "2001", "3", "One Piece — ending 1", true, null, "r", 0.5)
         assertEquals(p, CleanNow.Proposal.from(JSONObject(p.toJson().toString())))

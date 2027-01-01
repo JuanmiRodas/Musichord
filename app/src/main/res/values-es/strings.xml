@@ -1945,6 +1945,20 @@
     <string name="starred_library_why_names">No está claro qué canción es este vídeo o quién la canta</string>
     <string name="starred_library_say_names">Revisar sus datos</string>
     <string name="starred_library_why_failed">No se ha podido subir. La app lo intentará de nuevo</string>
+    <!-- BitChord Audio: songs nobody is known to sing -->
+    <string name="upload_names_title">Canciones con artista por confirmar</string>
+    <string name="upload_names_none">Ninguna. Cuando el asistente dude, aparecerán aquí</string>
+    <string name="upload_names_channel">Canal: %1$s</string>
+    <string name="upload_names_choose">Elegir</string>
+    <string name="upload_names_leave">No volver a preguntar</string>
+    <string name="upload_names_options">También podría ser</string>
+    <string name="upload_names_search">Buscar la canción</string>
+    <string name="upload_names_own">Escribe tú los datos</string>
+    <plurals name="upload_names_asks">
+        <item quantity="one">%d canción por confirmar</item>
+        <item quantity="many">%d canciones por confirmar</item>
+        <item quantity="other">%d canciones por confirmar</item>
+    </plurals>
     <!-- BitChord Audio: the song DNA page -->
     <string name="song_dna_title">ADN de la canción</string>
     <string name="song_dna_about">Sobre la canción</string>

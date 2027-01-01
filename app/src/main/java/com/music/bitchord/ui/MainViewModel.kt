@@ -2627,7 +2627,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 it.filter(com.music.bitchord.data.catalog.ListedNames::nameless).take(200).map { s -> s.videoId }
                     .let(com.music.bitchord.data.catalog.ListedNames::lookUp)
                 // And those the mapping hasn't are found out; then a like may go to the song released.
-                com.music.bitchord.data.cleanup.UploadNames.look(it) { viewModelScope.launch { swapLikedVideos(LikedMusicCache.likedSongs.value) } }
+                com.music.bitchord.data.cleanup.UploadNames.onNamed = { viewModelScope.launch { swapLikedVideos(LikedMusicCache.likedSongs.value) } }
+                com.music.bitchord.data.cleanup.UploadNames.look(it)
                 swapLikedVideos(it)
                 // BitChord Audio: official Latin names for your likes, in the background.
                 com.music.bitchord.data.names.OfficialNames.enqueue(it)
