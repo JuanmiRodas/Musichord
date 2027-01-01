@@ -5358,6 +5358,10 @@ private fun BitChordApp(
                 // The player's window holds focus while it is up, so the volume
                 // keys reach it rather than the activity.
                 DacVolumeKeys()
+                DisposableEffect(sheetWindow) {
+                    val stop = sheetWindow?.let(com.music.bitchord.data.FrameWatch::also)
+                    onDispose { stop?.invoke() }
+                }
                 DisposableEffect(sheetWindow, reducePlayerMotion) {
                     if (!reducePlayerMotion) playerSheetMotion.attachWindow(sheetWindow)
                     onDispose { }

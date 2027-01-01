@@ -84,5 +84,15 @@ object FrameWatch {
             visit?.frames?.add(m.getMetric(FrameMetrics.TOTAL_DURATION), allowed)
         }
         runCatching { activity.window.addOnFrameMetricsAvailableListener(listener, thread) }
+        counting = listener
+    }
+
+    @Volatile private var counting: Window.OnFrameMetricsAvailableListener? = null
+
+    /** The player's [window] too: it is one of its own, and its frames were in no count. Returns how to stop. */
+    fun also(window: Window): () -> Unit {
+        val listener = counting ?: return {}
+        runCatching { window.addOnFrameMetricsAvailableListener(listener, thread) }
+        return { runCatching { window.removeOnFrameMetricsAvailableListener(listener) } }
     }
 }

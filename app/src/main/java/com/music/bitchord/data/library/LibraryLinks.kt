@@ -608,19 +608,46 @@ object LibraryLinks {
 
     private class Verdict(val rec: Rec, val song: Song, val other: Boolean)
 
-    /** What [isOtherRecording] said of the songs in the last [apply], by id: it is asked again only of what changed. */
-    @Volatile private var verdicts: Map<String, Verdict> = emptyMap()
-    /** The [apply] going on writes those it uses here, so the ones nobody asks about any more go. */
-    private val asking = ThreadLocal<HashMap<String, Verdict>>()
-    @Volatile private var verdictsWithReadings = false
+    /**
+     * BitChord Audio: what [isOtherRecording] said of the songs of a whole list the last time it
+     * was gone through, by id: it is asked again only of what changed.
+     */
+    internal class Verdicts {
+        @Volatile private var last: Map<String, Verdict> = emptyMap()
+        @Volatile private var withReadings = false
+        /** The pass going on writes those it uses here, so the ones nobody asks about any more go. */
+        private var now = HashMap<String, Verdict>()
 
-    private fun verdict(rec: Rec, song: Song): Boolean {
-        val now = asking.get() ?: return isOtherRecording(rec, song)
-        val v = (now[song.videoId] ?: verdicts[song.videoId])?.takeIf { (it.rec === rec || it.rec.sameAs(rec)) && it.song == song }
-            ?: Verdict(rec, song, isOtherRecording(rec, song))
-        now[song.videoId] = v
-        return v.other
+        /** [block] on this thread, each song judged from what was said before where it still holds. */
+        internal fun <T> pass(block: () -> T): T {
+            // Until the reading dictionary is there a name in kanji can be judged wrongly: asked again then.
+            val readings = com.music.bitchord.data.sources.JapaneseReading.ready
+            if (readings != withReadings) last = emptyMap()
+            withReadings = readings
+            now = HashMap(last.size * 2)
+            val outer = asking.get()
+            asking.set(this)
+            try {
+                return block().also { last = now }
+            } finally {
+                if (outer == null) asking.remove() else asking.set(outer)
+            }
+        }
+
+        internal fun of(rec: Rec, song: Song): Boolean {
+            val v = (now[song.videoId] ?: last[song.videoId])?.takeIf { (it.rec === rec || it.rec.sameAs(rec)) && it.song == song }
+                ?: Verdict(rec, song, isOtherRecording(rec, song))
+            now[song.videoId] = v
+            return v.other
+        }
     }
+
+    /** Those of your likes ([apply]). */
+    private val verdicts = Verdicts()
+    private val asking = ThreadLocal<Verdicts>()
+
+    private fun verdict(rec: Rec, song: Song): Boolean =
+        asking.get()?.of(rec, song) ?: isOtherRecording(rec, song)
 
     /** Names, length and the ids heard to be the same: all [isOtherRecording] goes by. */
     private fun Rec.sameAs(o: Rec) = file == o.file && title == o.title && artist == o.artist && album == o.album && seconds == o.seconds && sure == o.sure
@@ -651,18 +678,7 @@ object LibraryLinks {
         val signature = "${_version.value}|${liked.size}.${liked.hashCode()}|${LocalLikes.liked.value.size}.${LocalLikes.liked.value.keys.hashCode()}|${NotSame.version.value}"
         if (signature == appliedFor) return
         appliedFor = signature
-        // Until the reading dictionary is there a name in kanji can be judged wrongly: asked again then.
-        val readings = com.music.bitchord.data.sources.JapaneseReading.ready
-        if (readings != verdictsWithReadings) verdicts = emptyMap()
-        verdictsWithReadings = readings
-        val asked = HashMap<String, Verdict>(verdicts.size * 2)
-        asking.set(asked)
-        try {
-            applyTo(liked)
-            verdicts = asked
-        } finally {
-            asking.remove()
-        }
+        verdicts.pass { applyTo(liked) }
     }
 
     private fun applyTo(liked: Set<String>) {

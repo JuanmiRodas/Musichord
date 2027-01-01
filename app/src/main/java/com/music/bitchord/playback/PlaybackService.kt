@@ -9315,6 +9315,8 @@ class PlaybackService : MediaLibraryService() {
      */
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
+        // BitChord Audio: so the next start's log can tell your closing it from the phone's.
+        runCatching { com.music.bitchord.data.CrashLog.swipedAway(this) }
         // BitChord Audio: casting carries on when the app is closed, as on
         // Spotify — the speaker is playing, not the phone, and this service is
         // what keeps feeding it. Reopening the app finds it still going.

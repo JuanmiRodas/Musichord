@@ -193,7 +193,18 @@ class LastWaveLook internal constructor(
     val motion: WaveMotion,
     /** The cover is pale: the status bar needs a darker top to stay readable. */
     val paleTop: Boolean = false,
-)
+) {
+    // The seek bar's colours, worked out once per picture and not on every frame of the waves.
+    internal val baseline = listOf(primary.shiftTonal(0.20f, 0.90f), primary.shiftTonal(-0.05f, 1.15f))
+
+    /** LastWave's own layer colours: front the artwork's main colour, then its two others. */
+    internal val layers = listOf(
+        listOf(baseline[0].copy(alpha = 0.95f), baseline[1].copy(alpha = 0.88f)),
+        listOf(secondary.shiftTonal(-0.08f, 1.15f).copy(alpha = 0.72f), secondary.shiftTonal(0.18f, 0.85f).copy(alpha = 0.62f)),
+        listOf(tertiary.shiftTonal(0.18f, 0.85f).copy(alpha = 0.50f), tertiary.shiftTonal(-0.06f, 1.15f).copy(alpha = 0.40f)),
+    )
+    internal val thumb = primary.shiftTonal(0.06f, 1.05f)
+}
 
 val LocalLastWave = compositionLocalOf<LastWaveLook?> { null }
 
@@ -212,7 +223,9 @@ internal fun rememberLastWaveLook(enabled: Boolean, artworkUrl: String?, playing
     LaunchedEffect(playing) {
         if (!playing) return@LaunchedEffect
         var last = 0L
-        pacedFrames { now ->
+        // BitChord Audio: some 30 times a second. At 60, with each frame tracing and smoothing
+        // six long curves, the waves were most of what the open player cost the phone.
+        pacedFrames(WAVE_FRAMES_EVERY) { now ->
             val dt = if (last == 0L) 0.016f else ((now - last) / 1e9f).coerceIn(0f, 0.05f)
             last = now
             motion.step(dt)
@@ -256,6 +269,9 @@ internal fun rememberLastWaveLook(enabled: Boolean, artworkUrl: String?, playing
         )
     }
 }
+
+/** One in so many of the 60 frames a second ([pacedFrames]). */
+internal const val WAVE_FRAMES_EVERY = 2
 
 /** LastWave's ensureLuminousForDarkBackground, step for step (HSL lightness raised until it reads). */
 private fun Color.ensureLuminous(minLuminance: Float): Color {
@@ -367,11 +383,12 @@ internal fun DrawScope.drawLastWaveTrack(
     underFill(topY, trackPx)
 
     val primary = look.primary
-    val baseline = listOf(primary.shiftTonal(0.20f, 0.90f), primary.shiftTonal(-0.05f, 1.15f))
+    val baseline = look.baseline
     if (thumbX > 0f) {
         val leftEase = minOf(16.dp.toPx(), thumbX * 0.3f)
         val rightEase = minOf(40.dp.toPx(), thumbX * 0.45f)
-        val step = 1.5.dp.toPx()
+        // The shortest wave is 95 dp long: 3 dp is still some thirty points to each.
+        val step = 3.dp.toPx()
         val calm = 1f - flatten
         for (i in 0..2) {
             val maxAmp = WAVE_AMP_DP[i].dp.toPx()
@@ -395,14 +412,7 @@ internal fun DrawScope.drawLastWaveTrack(
             path.lineTo(thumbX, topY)
         }
         val activeWidth = thumbX.coerceAtLeast(1f)
-        val tertiary = look.tertiary
-        val secondary = look.secondary
-        // LastWave's own layer colours: front the artwork's main colour, then its two others.
-        val layers = arrayOf(
-            listOf(baseline[0].copy(alpha = 0.95f), baseline[1].copy(alpha = 0.88f)),
-            listOf(secondary.shiftTonal(-0.08f, 1.15f).copy(alpha = 0.72f), secondary.shiftTonal(0.18f, 0.85f).copy(alpha = 0.62f)),
-            listOf(tertiary.shiftTonal(0.18f, 0.85f).copy(alpha = 0.50f), tertiary.shiftTonal(-0.06f, 1.15f).copy(alpha = 0.40f)),
-        )
+        val layers = look.layers
         val strokes = floatArrayOf(2.0f, 1.5f, 1.3f)
         // Tall waves rise above the bar's box (behind the text above); nothing cuts them off.
         val far = size.height * 4f
@@ -428,7 +438,7 @@ internal fun DrawScope.drawLastWaveTrack(
         // breathing with the bass between them.
         val kick = motion.beat
         val bass = motion.past(0, 0f)
-        val thumbColor = primary.shiftTonal(0.06f, 1.05f)
+        val thumbColor = look.thumb
         val radius = 7.5.dp.toPx() * (1f + 0.10f * bass + 0.30f * kick)
         val halo = radius + (3.5f + 3.5f * kick).dp.toPx()
         // Kept inside the bar's ends, so the edges never cut it in half.

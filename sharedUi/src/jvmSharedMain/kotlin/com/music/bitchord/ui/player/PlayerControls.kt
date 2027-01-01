@@ -107,6 +107,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -2523,6 +2524,8 @@ private fun LosslessLabel(
     }
 }
 
+private const val SHIMMER_NANOS = 3_000_000_000L
+
 /**
  * "Lossless", with a highlight band sweeping left to right across it every
  * three seconds — confirmed, not just claimed, so it's worth the shine.
@@ -2545,16 +2548,12 @@ private fun ShimmerText(
     ),
     baseAlpha: Float = 0.55f,
 ) {
-    val transition = rememberInfiniteTransition(label = "lossless-shimmer")
-    val progress = transition.animateFloat(
-        initialValue = 0f,
-        targetValue = 1f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 3_000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart,
-        ),
-        label = "lossless-shimmer-progress",
-    )
+    // BitChord Audio: on the waves' own frames. An endless animation has the whole player drawn at
+    // the screen's 120 a second for as long as the word is there.
+    val progress = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(Unit) {
+        pacedFrames(WAVE_FRAMES_EVERY) { now -> progress.floatValue = (now % SHIMMER_NANOS).toFloat() / SHIMMER_NANOS }
+    }
     val tint = Color.White.copy(alpha = if (LocalPlayerChrome.current) CHROME_FULL_ALPHA else 1f)
     val baseColor = chromeWhite(baseAlpha)
     // The glyphs are laid out and drawn once, in the plain tint, and the moving
@@ -2575,7 +2574,7 @@ private fun ShimmerText(
                 drawContent()
                 val width = size.width
                 val band = width * 0.6f
-                val center = -band + progress.value * (width + 2 * band)
+                val center = -band + progress.floatValue * (width + 2 * band)
                 drawRect(
                     brush = Brush.linearGradient(
                         colorStops = arrayOf(0f to baseColor, 0.5f to tint, 1f to baseColor),

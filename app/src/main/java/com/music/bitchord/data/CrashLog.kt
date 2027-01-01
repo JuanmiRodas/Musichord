@@ -122,6 +122,12 @@ object CrashLog {
         File(d, "crash-${stamp.format(Date())}.txt").writeText(text)
     }
 
+    /** The app was swiped out of the recent ones: kept at once, for it may be ended the next moment. */
+    fun swipedAway(context: Context) {
+        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("swipedAt", System.currentTimeMillis()).commit()
+        TrackLog.d(TAG, "the app was swiped out of the recent ones")
+    }
+
     /** Android's record of how the app ended, since the last look. */
     private fun readExitReasons(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
@@ -139,13 +145,16 @@ object CrashLog {
         // needed") being let go is Android tidying up, not the app ending.
         val main = context.packageName
         exits = exits.filter { it.processName == main }
+        val swiped = prefs.getLong("swipedAt", 0L)
         for (e in exits.sortedBy { it.timestamp }) {
             if (e.reason == ApplicationExitInfo.REASON_EXIT_SELF) continue
+            val after = (e.timestamp - swiped) / 1000
             TrackLog.w(
                 TAG,
                 "previous run ended ${Date(e.timestamp)}: ${reasonName(e.reason)}" +
                     " · importance ${e.importance} · memory ${e.pss / 1024} MB" +
-                    (e.description?.let { " · Android says: $it" } ?: ""),
+                    (e.description?.let { " · Android says: $it" } ?: "") +
+                    if (after in -2..60) " · $after s after you swiped it away" else " · no swipe seen before it",
             )
         }
         // A report of its own for those that weren't asked for: crashes, and

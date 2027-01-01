@@ -49,7 +49,7 @@ object DownloadedCopies {
                 .collect { (keys, links) ->
                     // The downloads at once; their other copies a moment later.
                     if (_ids.value.isEmpty()) _ids.value = keys
-                    _ids.value = withCopies(keys, links)
+                    _ids.value = judged.pass { withCopies(keys, links) }
                 }
         }
     }
@@ -57,6 +57,8 @@ object DownloadedCopies {
     /** BitChord Audio: each download's other copies, worked out once per download (and per links/NotSame version). */
     private val copiesOf = HashMap<String, List<String>>()
     @Volatile private var copiesFor = ""
+    /** The names compared for it, kept when the links or what you set apart change: every change had all the downloads compared again. */
+    private val judged = LibraryLinks.Verdicts()
 
     /** The downloads by every name of theirs, for [copyOf]; made again when they change. */
     private class Named(val of: Map<String, String>, val byName: Map<String, List<Song>>)
