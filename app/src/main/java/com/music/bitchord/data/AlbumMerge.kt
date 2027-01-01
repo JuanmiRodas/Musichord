@@ -1,11 +1,13 @@
 package com.music.bitchord.data
 
 import com.music.bitchord.data.AlbumAppearances.Album
+import com.music.bitchord.data.library.Releases
 import com.music.bitchord.data.sources.OwnFileMatcher
 
 /**
  * BitChord Audio: one list of the albums a song is on, out of several that name them each their
- * way: each release once, with the page, cover, kind and date any of them knew, oldest first.
+ * way: each release once, with the page, cover, kind and date any of them knew; official releases
+ * come first, then oldest first.
  *
  * A single and the album of the same name ("First Love") are two releases.
  */
@@ -23,19 +25,33 @@ internal object AlbumMerge {
             if (at < 0) out += a else out[at] = out[at].filledFrom(a)
         }
         return out.sortedWith(
-            compareBy<Album> { it.date?.take(4) ?: "9999" }
+            compareBy<Album> { Releases.officialRank(it.browseId, it.name, it.source) }
+                .thenBy { it.date?.take(4) ?: "9999" }
                 .thenBy { ORDER.indexOf(it.type).let { i -> if (i < 0) ORDER.size else i } }
                 .thenBy { it.date.orEmpty() },
         )
     }
 
-    private fun Album.filledFrom(o: Album) = copy(
-        browseId = browseId ?: o.browseId,
-        source = source.ifBlank { o.source },
-        cover = cover ?: o.cover,
-        type = type ?: o.type,
-        date = date ?: o.date,
-    )
+    private fun Album.filledFrom(o: Album): Album {
+        val otherMoreOfficial = Releases.officialRank(o.browseId, o.name, o.source) < Releases.officialRank(browseId, name, source)
+        return if (otherMoreOfficial) {
+            copy(
+                browseId = o.browseId ?: browseId,
+                source = o.source.ifBlank { source },
+                cover = o.cover ?: cover,
+                type = o.type ?: type,
+                date = o.date ?: date,
+            )
+        } else {
+            copy(
+                browseId = browseId ?: o.browseId,
+                source = source.ifBlank { o.source },
+                cover = cover ?: o.cover,
+                type = type ?: o.type,
+                date = date ?: o.date,
+            )
+        }
+    }
 
     private fun small(type: String) = type == "single" || type == "ep"
 

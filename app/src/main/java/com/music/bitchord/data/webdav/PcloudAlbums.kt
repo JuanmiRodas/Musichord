@@ -31,7 +31,21 @@ object PcloudAlbums {
             null
         }) ?: song.albumName?.takeIf { it.isNotBlank() } ?: ""
         if (album.isEmpty() && WebDavConfig.isWebDavId(song.videoId)) return null
-        if (WebDavConfig.isWebDavId(song.videoId)) return (WebDavRepository.song(song.videoId) ?: song).artist.let { by -> OwnLibrary.pcloudAlbumPage(album, by) ?: LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, album, by) }
+        if (WebDavConfig.isWebDavId(song.videoId)) {
+            // BitChord Audio: files inside unofficial/grab-bag folders ("Rarezas", "Random", etc.)
+            // open their official release page first when the mapping knows one.
+            val isUnofficial = com.music.bitchord.data.library.Releases.isUnofficialName(album) ||
+                com.music.bitchord.data.library.Gatherings.isFolder(com.music.bitchord.data.library.Releases.folderOf(song.videoId))
+            if (isUnofficial) {
+                runCatching {
+                    com.music.bitchord.data.library.LibraryLinks.youTubeIdsOf(song.videoId).firstNotNullOfOrNull { y ->
+                        com.music.bitchord.data.library.Releases.cached(y)?.releases
+                            ?.firstOrNull { !com.music.bitchord.data.library.Releases.isFolderAlbum(it.id) }?.id
+                    }
+                }.getOrNull()?.let { return it }
+            }
+            return (WebDavRepository.song(song.videoId) ?: song).artist.let { by -> OwnLibrary.pcloudAlbumPage(album, by) ?: LocalGroups.albumPageId(WebDavConfig.BROWSE_ID, album, by) }
+        }
         // Your own file of the song first: the album it is on in your library ("Guapa"),
         // not the single YouTube files the song under.
         runCatching {
@@ -96,8 +110,9 @@ object PcloudAlbums {
             runCatching { links.youTubeIdsOf(song.videoId) }.getOrDefault(emptyList())
         for (id in ids.distinct().take(3)) {
             val info = runCatching { com.music.bitchord.data.library.Releases.of(id) }.getOrNull() ?: continue
-            val r = info.releases.firstOrNull { OwnFileMatcher.key(it.title) == OwnFileMatcher.key(album) }
-                ?: info.releases.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) }
+            val ordered = info.releases.sortedBy { com.music.bitchord.data.library.Releases.officialRank(it.id, it.title) }
+            val r = ordered.firstOrNull { OwnFileMatcher.key(it.title) == OwnFileMatcher.key(album) }
+                ?: ordered.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) }
                 ?: continue
             TrackLog.d("BitChord", "album of '${song.title}': '$album' → ${r.title} (${r.type}, the Mac's release mapping)")
             return r.id

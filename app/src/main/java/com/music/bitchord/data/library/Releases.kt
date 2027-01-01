@@ -403,6 +403,7 @@ object Releases {
                 track = r.optInt("n", 0).takeIf { it > 0 },
             )
         }
+        releases.sortWith(compareBy<Release>({ officialRank(it.id, it.title) }, { it.year ?: 9999 }))
         return Info(
             key = key,
             title = o.optString("t"),
@@ -544,6 +545,26 @@ object Releases {
     }
 
     private const val FOLDER_ALBUM = "dir:"
+
+    private val UNOFFICIAL_RELEASE = Regex(
+        """(?i)\b(rarezas?|rarities|random|bootlegs?|unreleased|in[eé]ditas?|misc|otros|other|extras?|demos?|maquetas?|recopilatorios?|recopilatories|sueltas?|sin\s+[aá]lbum)\b"""
+    )
+
+    /** BitChord Audio: whether [text] (folder path or release name) looks like an unofficial/grab-bag collection. */
+    fun isUnofficialName(text: String?): Boolean = !text.isNullOrBlank() && UNOFFICIAL_RELEASE.containsMatchIn(text)
+
+    /**
+     * BitChord Audio: official releases outweigh unofficial ones everywhere.
+     * 0 = official (YouTube Music MPREb_, series catalog, or YouTube Music source not named unofficial)
+     * 1 = regular library folder
+     * 2 = unofficial / fan / gathering folder (Rarezas, Random, etc.)
+     */
+    fun officialRank(id: String?, title: String?, source: String? = null): Int = when {
+        id?.startsWith("MPREb") == true || id?.startsWith("series:") == true ||
+            (source == "YouTube Music" && !isUnofficialName(title)) -> 0
+        !Gatherings.isPage(id) && !isUnofficialName(id) && !isUnofficialName(title) -> 1
+        else -> 2
+    }
 
     /** Whether [id] is an album only your library has: "dir:<its folder in Biblioteca>". */
     fun isFolderAlbum(id: String): Boolean = id.startsWith(FOLDER_ALBUM)

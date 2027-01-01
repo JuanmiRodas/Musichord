@@ -292,7 +292,9 @@ object LibraryCovers {
 
     /** The cover of a release of YouTube Music's the song [id] is on, for a file with no picture of its own or of the library's. */
     fun ofReleases(id: String): String? = LibraryLinks.youTubeIdsOf(id).firstNotNullOfOrNull { y ->
-        Releases.cached(y)?.releases?.firstNotNullOfOrNull { r -> r.thumbnail?.takeIf { it.isNotBlank() && !Gatherings.isPage(r.id) && !Gatherings.isCover(it) } }
+        Releases.cached(y)?.releases
+            ?.sortedBy { Releases.officialRank(it.id, it.title) }
+            ?.firstNotNullOfOrNull { r -> r.thumbnail?.takeIf { it.isNotBlank() && !Gatherings.isPage(r.id) && !Gatherings.isCover(it) } }
     }
 
     private fun coverOfTrack(id: String?): String? {
