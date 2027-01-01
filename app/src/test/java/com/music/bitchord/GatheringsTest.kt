@@ -10,7 +10,7 @@ import org.junit.Test
 class GatheringsTest {
 
     @After
-    fun forget() = Gatherings.set(emptySet(), emptySet(), emptySet())
+    fun forget() = Gatherings.set(emptyList())
 
     @Test
     fun `a game's folder of songs from many albums is no release`() {
@@ -48,17 +48,29 @@ class GatheringsTest {
     }
 
     @Test
+    fun `a folder whose songs were all given one song's album is no release`() {
+        val osu = "Osu Ouendan Tatakae/01 - Osu! Tatakae! Ouendan"
+        val songs = listOf("Kishidan", "Hitomi Yaida", "ORANGE RANGE").mapIndexed { i, by -> Track("Boy's Color", by, "p$i") }
+        assertFalse(Gatherings.isNamed(osu, "Boy's Color"))
+        assertTrue(Gatherings.gathers(songs, named = Gatherings.isNamed(osu, "Boy's Color")))
+        assertTrue(Gatherings.isNamed("Digimon/2001 - Best Hit Parade", "Digimon Adventure 02 Best Hit Parade (デジモンアドベンチャー02 ベストヒットパレード)"))
+    }
+
+    @Test
     fun `two songs say nothing`() {
         assertFalse(Gatherings.gathers(listOf(Track("A side", "Uno", "a"), Track("Otra cosa", "Dos", "b"))))
     }
 
     @Test
     fun `its cover is known at any address`() {
-        Gatherings.set(setOf("rel:1"), setOf("Osu/01"), setOf("abc.jpg"))
+        Gatherings.set(listOf(Gatherings.Found("rel:1", "Osu/01", "abc.jpg", "What's Goin' On A.I")))
         assertTrue(Gatherings.isCover("img/abc.jpg"))
         assertTrue(Gatherings.isCover("https://x.test/Biblioteca/.bitchord-library/covers/img/480/abc.jpg#bc-embedded:webdav:https://x.test/a.m4a"))
         assertFalse(Gatherings.isCover("img/abd.jpg"))
         assertFalse(Gatherings.isCover(null))
+        // The song it was taken from keeps it.
+        assertFalse(Gatherings.isCover("img/abc.jpg", "Osu/01/12 - Believe - AI - What's Goin' On A.I.m4a"))
+        assertTrue(Gatherings.isCover("img/abc.jpg", "Osu/01/15 - COUNTDOWN - HYDE - FAITH.m4a"))
         assertTrue(Gatherings.isPage("dir:Osu/01"))
         assertFalse(Gatherings.isPage("MPREb_Osu"))
     }

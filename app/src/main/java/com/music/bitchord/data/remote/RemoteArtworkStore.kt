@@ -69,6 +69,7 @@ object RemoteArtworkStore {
             ?: com.music.bitchord.data.library.LibraryCovers.coverFor(id)
             // What it falls back on can be the picture inside another file (its release's cover).
             ?: given?.let(::embeddedFallback)?.let { resolveArt(context, Song(videoId = id, title = "", artist = "", thumbnailUrl = it)) }
+            ?: runCatching { com.music.bitchord.data.library.LibraryCovers.ofReleases(id) }.getOrNull()
     }
 
     /** BitChord Audio: the picture inside [song]'s own file, extracted and kept; null when it has none. */

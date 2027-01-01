@@ -479,6 +479,12 @@ object SeriesV3 {
         return shown
     }
 
+    /** Whether a song's release [r] is only a folder of loose songs: by its id, or its cover where the page gives no id. */
+    private fun isGathering(r: JSONObject, path: String? = null): Boolean =
+        if (r.isNull("cover")) Gatherings.isRelease(r.optString("id")) else Gatherings.isCover(r.optString("cover"), path)
+
+    private fun pathOf(song: JSONObject): String? = song.optJSONObject("library")?.optString("path")?.takeIf { it.isNotBlank() }
+
     /**
      * The releases of [o] that are only a folder of loose songs ([Gatherings]), told by the albums
      * the songs' own files say: their name and cover are one song's, not the others'. An album the
@@ -487,7 +493,7 @@ object SeriesV3 {
     private fun noteGatherings(o: JSONObject, library: LibraryJoin) {
         val songs = o.optJSONArray("entries").objects().mapNotNull { it.optJSONObject("song") } + o.optJSONArray("tracks").objects() +
             o.optJSONArray("groups").objects().filter { it.optJSONObject("release") == null }.flatMap { it.optJSONArray("songs").objects() }
-        songs.groupBy { it.optJSONObject("release")?.optString("id").orEmpty() }.forEach { (id, of) ->
+        songs.groupBy { s -> s.optJSONObject("release")?.let { r -> r.optString("id").ifEmpty { if (r.isNull("cover")) "" else r.optString("cover") } }.orEmpty() }.forEach { (id, of) ->
             if (id.isEmpty() || of.size < 3 || Gatherings.isRelease(id)) return@forEach
             val tracks = of.map { s -> Gatherings.Track(s.optJSONObject("library")?.let(library::peek)?.albumName, artistOf(s)) }
             if (Gatherings.gathers(tracks)) Gatherings.note(id, of.first().optJSONObject("release")?.optString("cover"))
@@ -558,7 +564,7 @@ object SeriesV3 {
 
     private fun releaseOf(r: JSONObject?): Release? {
         if (r == null) return null
-        val id = r.optString("id").takeIf { it.isNotBlank() && !Gatherings.isRelease(it) } ?: return null
+        val id = r.optString("id").takeIf { it.isNotBlank() && !isGathering(r) } ?: return null
         val (rt, rj) = names(null, r.optString("title").ifBlank { id })
         return Release(id, rt, rj, SeriesCatalog.anyUrl(r.optString("cover").takeIf { it.isNotBlank() }), r.optString("date").takeIf { it.isNotBlank() }, r.optString("type").takeIf { it.isNotBlank() })
     }
@@ -725,7 +731,7 @@ object SeriesV3 {
         val rec = o.optString("rec").takeIf { it.isNotBlank() } ?: return null
         val title = titleOf(o)
         val artist = artistOf(o)
-        val album = o.optJSONObject("release")?.takeUnless { Gatherings.isRelease(it.optString("id")) }?.optString("title")?.takeIf { it.isNotBlank() }
+        val album = o.optJSONObject("release")?.takeUnless { isGathering(it, pathOf(o)) }?.optString("title")?.takeIf { it.isNotBlank() }
         val cover = coverOf(o)
         val seconds = o.optDouble("seconds", 0.0).takeIf { it > 0 }
         val duration = seconds?.let { val s = it.toInt(); "${s / 60}:${"%02d".format(s % 60)}" }
@@ -794,7 +800,7 @@ object SeriesV3 {
     }.joinToString(", ")
 
     private fun coverOf(o: JSONObject): String? =
-        SeriesCatalog.anyUrl(o.optJSONObject("release")?.takeUnless { Gatherings.isRelease(it.optString("id")) }?.optString("cover")?.takeIf { it.isNotBlank() })
+        SeriesCatalog.anyUrl(o.optJSONObject("release")?.takeUnless { isGathering(it, pathOf(o)) }?.optString("cover")?.takeIf { it.isNotBlank() })
 
     /** A catalog video as the player takes it: a pCloud path made a full address. */
     fun playable(ref: VideoRef): VideoRef? = when (ref.site) {
