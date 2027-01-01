@@ -43,6 +43,8 @@ object BitChordLikes {
     private val lock = Mutex()
     @Volatile private var prefs: android.content.SharedPreferences? = null
     private var soon: Job? = null
+    /** BitChord Audio: what this phone has sent, kept here too: what the server's file lacks is put back in it. */
+    @Volatile private var kept: java.io.File? = null
 
     private val device: String
         get() = "phone-" + (Build.MODEL ?: "android").lowercase().replace(Regex("[^a-z0-9_-]+"), "_")
@@ -50,6 +52,7 @@ object BitChordLikes {
     fun init(context: Context) {
         if (prefs != null) return
         LikeHistory.init(context)
+        kept = java.io.File(context.filesDir, "bitchord_likes_sent.jsonl")
         prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         // BitChord Audio: what was waiting for a connection goes as soon as there is one.
         scope.launch {
@@ -133,13 +136,23 @@ object BitChordLikes {
             TrackLog.d(TAG, "BitChord Likes: adding through pCloud's API failed (${appended.exceptionOrNull()?.message})")
             // On any connection: the file is some tens of KB.
             WebDavClient.ensureCollection(dir, user, pass)
-            val existing = WebDavClient.readText(mine, user, pass, 16 * 1024 * 1024).getOrNull() ?: ""
-            val text = (if (existing.isEmpty() || existing.endsWith("\n")) existing else existing + "\n") + pending
+            // BitChord Audio: empty only when the folder says there is no such file: a read that failed
+            // passed for an empty file, and the new lines were written over all the older ones.
+            val listed = WebDavClient.listFiles(dir, user, pass).getOrThrow()
+            val existing = if (listed.none { it.displayName == "$device.jsonl" }) "" else
+                WebDavClient.readText(mine, user, pass, 16 * 1024 * 1024).getOrThrow()
+            // And what was sent before and isn't in the copy read (an older one) goes again.
+            val there = existing.lineSequence().toHashSet()
+            val lost = kept?.takeIf { it.exists() }?.readLines().orEmpty().filter { it.isNotBlank() && it !in there }
+            if (lost.isNotEmpty()) TrackLog.d(TAG, "BitChord Likes: ${lost.size} changes sent before weren't in the file read — put back")
+            val text = (if (existing.isEmpty() || existing.endsWith("\n")) existing else existing + "\n") +
+                lost.joinToString("") { it + "\n" } + pending
             val bytes = text.toByteArray()
             WebDavClient.putFile(mine, bytes.inputStream(), bytes.size.toLong(), "application/x-ndjson", user, pass, overwrite = true)
                 .isSuccess.also { if (it) TrackLog.d(TAG, "BitChord Likes: $count changes sent (file written whole)") }
         }
         if (sent) synchronized(this) {
+            runCatching { kept?.appendText(pending) }.onFailure { TrackLog.w(TAG, "BitChord Likes: not kept here: ${it.message}") }
             val now = p.getString(PENDING, "") ?: ""
             p.edit().putString(PENDING, now.removePrefix(pending)).apply()
         }
