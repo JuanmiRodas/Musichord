@@ -1873,6 +1873,8 @@
     <string name="starred_library_why_release">Not clear which album or single it is on</string>
     <string name="starred_library_why_hear">Waiting until its download is known to be the song</string>
     <string name="starred_library_why_unsure">Its download may be another version of the song, such as a karaoke. It is not uploaded</string>
+    <string name="starred_library_why_names">It is not clear what song this video is or who sings it</string>
+    <string name="starred_library_say_names">Review its details</string>
     <string name="starred_library_why_failed">It could not be uploaded. The app will try again</string>
     <!-- BitChord Audio: the song DNA page -->
     <string name="song_dna_title">Song DNA</string>

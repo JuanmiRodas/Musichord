@@ -16,6 +16,16 @@ y el artista principal también puede salir en `alias`. No escribe en `catalog/`
   "alias": ["L'Arc~en~Ciel/Proyectos paralelos/HYDE"] }             // carpetas que ya existen; puede ir vacío
 ```
 
+Si la canción es un vídeo que subió un canal (un montaje, un doblaje, una resubida), la línea lleva además:
+
+```jsonc
+{ "up": { "t": "One Piece - Ending 01 (Castellano) (Versión Larga)", "c": "Desierto La Espada" }, // título y canal en YouTube
+  "alone": true,                        // grabación propia: no unirla nunca a la canción oficial ni a otra versión
+  "use": "One Piece — ending 1" }       // dónde se usó, en texto; puede faltar
+```
+
+`t` y `a` son ya los nombres reales. `up.c` es solo quién lo subió: nunca es el artista.
+
 Por cada línea nueva, el Mac:
 
 1. pone `BITCHORD_ID` si el archivo no tiene;

@@ -1664,7 +1664,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         if (!com.music.bitchord.data.SongVersions.automatic) return
         if (!_signedIn.value || songVersionPass?.isActive == true) return
         val versions = com.music.bitchord.data.SongVersions
-        val todo = liked.filter { versions.looksLikeVideo(it) && !versions.tried(it.videoId) && com.music.bitchord.data.LocalLikes.isYouTubeId(it.videoId) }
+        val names = com.music.bitchord.data.cleanup.UploadNames
+        // An upload nobody is known to sing waits for its names, and takes nobody's turn; a fan's edit, a
+        // dub or a cover keeps its like: the released song is another recording.
+        val todo = liked.filter { versions.looksLikeVideo(it) && !versions.tried(it.videoId) && com.music.bitchord.data.LocalLikes.isYouTubeId(it.videoId) && !names.waiting(it) && !names.alone(it) }
         if (todo.isEmpty()) return
         songVersionPass = viewModelScope.launch {
             for (video in todo.take(30)) {
@@ -2623,6 +2626,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // BitChord Audio: liked uploads whose artist isn't known are looked for in the mapping.
                 it.filter(com.music.bitchord.data.catalog.ListedNames::nameless).take(200).map { s -> s.videoId }
                     .let(com.music.bitchord.data.catalog.ListedNames::lookUp)
+                // And those the mapping hasn't are found out; then a like may go to the song released.
+                com.music.bitchord.data.cleanup.UploadNames.look(it) { viewModelScope.launch { swapLikedVideos(LikedMusicCache.likedSongs.value) } }
                 swapLikedVideos(it)
                 // BitChord Audio: official Latin names for your likes, in the background.
                 com.music.bitchord.data.names.OfficialNames.enqueue(it)

@@ -57,8 +57,12 @@ object LibraryAdds {
     fun pathOf(videoId: String): String? = paths[videoId]
 
     /** One more, kept at once and sent with the next [send]. */
-    fun add(videoId: String, path: String, title: String, artist: String, release: LibraryFiling.Release, seconds: Int?, aliases: List<String>) {
+    fun add(videoId: String, path: String, title: String, artist: String, release: LibraryFiling.Release, seconds: Int?, aliases: List<String>, upload: com.music.bitchord.data.model.Upload? = null, alone: Boolean = false, use: String? = null) {
         val o = line("a-" + java.util.UUID.randomUUID(), System.currentTimeMillis(), videoId, path, title, artist, release, seconds, aliases)
+        upload?.let { o.put("up", JSONObject().put("t", it.title).put("c", it.channel)) }
+        // A recording of its own (a fan's edit, a dub, a cover): never one with the song released.
+        if (alone) o.put("alone", true)
+        use?.takeIf { it.isNotBlank() }?.let { o.put("use", it) }
         synchronized(this) {
             file?.appendText(o.toString() + "\n")
             learn(o)

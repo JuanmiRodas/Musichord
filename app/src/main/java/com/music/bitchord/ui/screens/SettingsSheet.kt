@@ -824,6 +824,10 @@ fun SettingsScreen(
                                     com.music.bitchord.data.library.StarredToLibrary.Say.entries.firstOrNull { it.of == w.why }?.let { say ->
                                         TextButton(onClick = { toLibrary.decide(w.id, say) }) { Text(stringResource(say.text)) }
                                     }
+                                    if (w.why == com.music.bitchord.data.library.StarredToLibrary.Why.NAMES) TextButton(onClick = {
+                                        showWaiting = false
+                                        toLibrary.songOf(w.id)?.let(com.music.bitchord.data.cleanup.CleanNow::review)
+                                    }) { Text(stringResource(R.string.starred_library_say_names)) }
                                     TextButton(onClick = { toLibrary.dismiss(w.id) }) { Text(stringResource(R.string.starred_library_dismiss)) }
                                 }
                             }

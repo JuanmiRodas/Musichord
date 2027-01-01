@@ -206,6 +206,9 @@ object SongSeries {
         }.map { nfc(it).trim('/') }.sortedBy { f -> f.count { it == '/' } }.toList()
     }
 
+    /** The page [key] ("anime/one-piece") and no place in it. */
+    internal fun page(key: String): Tag = tag(key)
+
     private fun tag(key: String, section: String? = null, show: String? = null, slot: String? = null, rec: String? = null): Tag {
         val page = SeriesCatalog.PREFIX + key
         return Tag(page, SeriesCatalog.entryOf(page)?.title ?: key.substringAfter('/'), section, show, slot, rec)

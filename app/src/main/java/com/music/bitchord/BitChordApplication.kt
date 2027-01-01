@@ -289,6 +289,7 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         com.music.bitchord.playback.smart.AudioCheck.init(this)
         com.music.bitchord.data.cleanup.Gemini.init(this)
         com.music.bitchord.data.cleanup.CleanNow.init(this)
+        com.music.bitchord.data.cleanup.UploadNames.init(this)
         com.music.bitchord.data.webdav.CloudCopies.init(this)
         com.music.bitchord.data.library.StarredToLibrary.init(this)
         com.music.bitchord.data.library.ReplacedFiles.init(this)

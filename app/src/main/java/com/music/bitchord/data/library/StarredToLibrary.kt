@@ -17,11 +17,14 @@ import com.music.bitchord.data.SongListStore
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.catalog.SeriesCatalog
+import com.music.bitchord.data.catalog.SeriesLinker
 import com.music.bitchord.data.catalog.SongSeries
 import com.music.bitchord.data.cleanup.FilingAssistant
 import com.music.bitchord.data.cleanup.Transcoder
+import com.music.bitchord.data.cleanup.UploadNames
 import com.music.bitchord.data.covers.CoverTags
 import com.music.bitchord.data.covers.CoverWriter
+import com.music.bitchord.data.edits.MetadataEdits
 import com.music.bitchord.data.edits.TagWriter
 import com.music.bitchord.data.library.LibraryFiling.Found
 import com.music.bitchord.data.model.LikeStatus
@@ -110,6 +113,8 @@ object StarredToLibrary {
         HEAR(R.string.starred_library_why_hear),
         /** Heard, and maybe a karaoke or another mix of it. */
         UNSURE(R.string.starred_library_why_unsure, stuck = true),
+        /** A channel's upload, and the assistant isn't sure of what song it is or who sings it. */
+        NAMES(R.string.starred_library_why_names, stuck = true),
         FAILED(R.string.starred_library_why_failed),
     }
 
@@ -295,6 +300,16 @@ object StarredToLibrary {
         forget(id)
     }
 
+    /** [id] has its names now: looked at again. */
+    fun lookAgain(id: String) {
+        scope.launch {
+            items().firstOrNull { it.song.videoId == id }?.let { keep(Item(it.song, it.at, down = it.down)); nudge.value++ }
+        }
+    }
+
+    /** The song that waits as [id]. */
+    fun songOf(id: String): Song? = items().firstOrNull { it.song.videoId == id }?.song
+
     private fun said(id: String): Say? = prefs?.getString(SAY + id, null)?.let { n -> Say.entries.firstOrNull { it.name == n } }
 
     private fun keep(i: Item) {
@@ -435,9 +450,17 @@ object StarredToLibrary {
         val base = SeriesCatalog.libraryUrl() ?: return Outcome.Later(Why.FAILED, "no library in pCloud")
         if (PcloudPreset.hostOf(base) == null) return Outcome.Later(Why.FAILED, "no library in pCloud")
 
-        val song = whole(starred)
+        val song = whole(starred).let { s ->
+            // Kept as its channel put it up: under the names found for it, or given to it by you.
+            val n = UploadNames.named(s, NAMES_WAIT_MS)
+            if (n === s) s else n.copy(albumName = n.albumName.takeIf { n.albumId != null } ?: MetadataEdits.get(s)?.album)
+        }
+        val upload = starred.upload ?: song.upload
+        // A fan's edit, a dub, a cover: a recording of its own, whatever it sounds like.
+        val alone = UploadNames.alone(song)
+        fun theirs(path: String) = !alone || LibraryNames.of(path).artist?.let { OwnFileMatcher.sameArtist(song.artist, it) } == true
         if (song.title.isBlank() || song.artist.isBlank()) return Outcome.Later(Why.FAILED, "YouTube Music doesn't say what it is")
-        if (UploadCredits.isNobody(song.artist)) return Outcome.Later(Why.FAILED, "only the channel that put it up is known, not who sings it")
+        if (UploadCredits.isNobody(song.artist)) return Outcome.Later(Why.NAMES, "only the channel that put it up is known, not who sings it")
         if (song != starred) inLibrary(song)?.let { return Outcome.There(it) }
         // A file taken back by its name may have another song in it: only once it has been heard.
         val say = said(starred.videoId)
@@ -447,17 +470,21 @@ object StarredToLibrary {
             Outcome.Later(Why.HEAR, "its download was taken back by its name and isn't known to be the song yet")
         }
         // The series it is of comes before its artist: its song there, or its folder.
-        val series = runCatching { SongSeries.of(song) }.onFailure { if (it is CancellationException) throw it }.getOrNull()
+        // An upload the catalog doesn't have: by the series the assistant said it is of, when it has a page.
+        val series = runCatching { SongSeries.of(song) ?: UploadNames.seriesOf(song.videoId)?.takeIf { alone }?.let { SeriesLinker.pageOf(it) } }.onFailure { if (it is CancellationException) throw it }.getOrNull()
         series?.rec?.takeIf(SongSeries::isLibraryRec)?.let { SongSeries.songOfRec(it) }?.let { f ->
             if (LibraryIndex.has(f.videoId)) LibraryNames.pathOf(f.videoId)?.let { return Outcome.There(it) }
         }
         LibraryQuality.alreadyThere(ctx, song, local)?.let { f ->
-            LibraryNames.pathOf(f.videoId)?.let { p ->
+            LibraryNames.pathOf(f.videoId)?.takeIf(::theirs)?.let { p ->
                 LibraryAdds.add(song.videoId, p, DownloadLayout.display(song.title), song.artist, namedBy(p.substringBeforeLast('/')), seconds(song), emptyList())
                 return Outcome.There(p)
             }
         }
-        val release = releaseOf(song) ?: LibraryFiling.Release(DownloadLayout.display(song.title), null, single = true).takeIf { say == Say.SINGLE }
+        val year = MetadataEdits.get(starred)?.year?.toIntOrNull()
+        val release = releaseOf(song) ?: LibraryFiling.Release(DownloadLayout.display(song.title), year.takeIf { alone }, single = true)
+            // What a fan put together came out on nothing: it goes as a single.
+            .takeIf { say == Say.SINGLE || alone }
         val drive = Drive(base, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value)
         val folders = folders(drive)
         if (folders.isEmpty()) return Outcome.Later(Why.FAILED, "the library couldn't be listed")
@@ -499,8 +526,11 @@ object StarredToLibrary {
         val title = DownloadLayout.display(song.title)
         val target: String
         val on: LibraryFiling.Release
+        // Sung in another language, in a series that keeps those apart: there, as the others are.
+        val dubs = if (seriesRoot != null && alone) LibraryFiling.dubsFolder(root, dirs.keys, OwnFileMatcher.dubTags(title)) else null
         val mapped = song.albumId?.let { id -> Releases.albumsById(listOf(id))[id]?.folders?.map { nfc(it.trim('/')) }?.filter { it in releases } }.orEmpty()
-        when (val f = if (mapped.size == 1) Found.One(mapped[0]) else release?.let { LibraryFiling.releaseFolder(releases, it) }) {
+        if (dubs != null) { target = dubs; on = LibraryFiling.Release("${series!!.title} ${LibraryFiling.inLanguage(dubs)}", year, single = false) }
+        else when (val f = if (mapped.size == 1) Found.One(mapped[0]) else release?.let { LibraryFiling.releaseFolder(releases, it) }) {
             is Found.One -> { target = f.path; on = release ?: namedBy(f.path) }
             Found.None -> if (seriesRoot != null) {
                 on = release!!
@@ -529,13 +559,13 @@ object StarredToLibrary {
 
         // 4. The file, unless that very song is in the folder under some other name.
         val here = files.filter { it.substringBeforeLast('/') == target }
-        (LibraryFiling.sameSong(song.title, here) ?: LibraryFiling.sameSong(title, here))?.let { p ->
+        (LibraryFiling.sameSong(song.title, here) ?: LibraryFiling.sameSong(title, here))?.takeIf(::theirs)?.let { p ->
             if (!p.endsWith(".alias", ignoreCase = true)) LibraryAdds.add(song.videoId, p, title, song.artist, on, seconds(song), aliases)
             return Outcome.There(p)
         }
         // Or in another of theirs, under a name written in another way: as long as this one, and the same sound.
         LibraryQuality.sameSound(ctx, song.videoId, seconds(song), local, LibraryIndex.under(LibraryRoot.name + "/" + root).values.toList())?.let { f ->
-            LibraryNames.pathOf(f.videoId)?.let { p ->
+            LibraryNames.pathOf(f.videoId)?.takeIf(::theirs)?.let { p ->
                 LibraryAdds.add(song.videoId, p, title, song.artist, namedBy(p.substringBeforeLast('/')), seconds(song), emptyList())
                 return Outcome.There(p)
             }
@@ -561,7 +591,7 @@ object StarredToLibrary {
                     return Outcome.Later(Why.FAILED, "it didn't arrive in pCloud as it was sent")
                 }
             }
-            LibraryAdds.add(song.videoId, path, title, song.artist, on, seconds(song), aliases)
+            LibraryAdds.add(song.videoId, path, title, song.artist, on, seconds(song), aliases, upload, alone, MetadataEdits.get(starred)?.comment)
             TrackLog.d(TAG, "starred to pCloud: '${song.title}' put in $path" + if (aliases.isEmpty()) "" else " — alias asked for in ${aliases.joinToString()}")
             // The library knows it from now on, without waiting for the night.
             // pCloud takes some seconds to list a file in a folder just made: then once more.
@@ -598,10 +628,14 @@ object StarredToLibrary {
                 albumName = song.albumName ?: l.albumName,
                 durationText = song.durationText ?: l.durationText,
                 thumbnailUrl = song.thumbnailUrl ?: l.thumbnailUrl,
+                upload = song.upload ?: l.upload,
             )
         }
         return song
     }
+
+    /** The assistant searches the web: it may take a while, and nobody is waiting for it. */
+    private const val NAMES_WAIT_MS = 150_000L
 
     private val YEAR = Regex("""\b(?:19|20)\d{2}\b""")
     private val SINGLE = Regex("""(?i)\b(single|sencillo)\b""")

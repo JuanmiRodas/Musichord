@@ -122,7 +122,8 @@ object MetadataEdits {
     /** The original title and artist, exactly (a live or remixed version is its own song). */
     private fun keyOf(title: String, artist: String): String? {
         val t = norm(title)
-        if (t.isEmpty()) return null
+        // By nobody known, the title alone ("Ending 1") is no song: one upload's names went to every other so called.
+        if (t.isEmpty() || com.music.bitchord.data.model.UploadCredits.isNobody(artist)) return null
         val a = norm(artist.split(ARTIST_SPLIT).firstOrNull().orEmpty())
         return "k:$t|$a"
     }
@@ -152,6 +153,10 @@ object MetadataEdits {
         val e = rawGet(song) ?: return null
         return if (isDubErasingEdit(song, e)) null else e
     }
+
+    /** The title and artist kept for the song [videoId], when both are. */
+    fun namesOf(videoId: String): Pair<String, String>? =
+        edits["id:$videoId"]?.let { e -> e.title?.let { t -> e.artist?.let { a -> t to a } } }
 
     /** Removes any stored edit that erased a dub/language marker, updating both local and pCloud metadata.json. */
     fun purgePoisonedDubEdits(songs: Collection<Song>): Int {

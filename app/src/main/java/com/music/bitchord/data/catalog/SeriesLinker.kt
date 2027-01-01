@@ -309,6 +309,9 @@ object SeriesLinker {
         return hits.singleOrNull() ?: hits.filter { it.startsWith("anime/") }.singleOrNull()
     }
 
+    /** The page of the series called [name], as a song's series; null when none is surely it. */
+    internal suspend fun pageOf(name: String): SongSeries.Tag? = (titles()[name] ?: pageNamed(name))?.let(SongSeries::page)
+
     // ── What it is to the song there ───────────────────────────────────────
 
     /** [t], in a list with no places, is the session's song: the same file or YouTube Music song, or by all its details. */

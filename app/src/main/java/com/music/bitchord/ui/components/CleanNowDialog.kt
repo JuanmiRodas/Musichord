@@ -139,7 +139,7 @@ fun CleanNowHost() {
                         if (session.failed != null && !session.working) {
                             TextButton(onClick = { CleanNow.song(session.song) }) { Text(stringResource(R.string.clean_now_retry)) }
                         }
-                        Button(onClick = { CleanNow.apply() }, enabled = p != null && !session.working) { Text(stringResource(R.string.cleanup_apply)) }
+                        Button(onClick = { CleanNow.apply() }, enabled = p != null && p.title.isNotBlank() && p.artist.isNotBlank() && !session.working) { Text(stringResource(R.string.cleanup_apply)) }
                     }
                 }
             }

@@ -276,6 +276,9 @@ object Downloads {
      */
     private val fromCache = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
+    /** How long a download waits for the names of a channel's upload ([com.music.bitchord.data.cleanup.UploadNames]). */
+    private const val NAMES_WAIT_MS = 45_000L
+
     /** Marks [videoIds] as wanted from the song cache; see [fromCache]. Call before [enqueue]. */
     fun preferCachedCopy(videoIds: Collection<String>) {
         fromCache += videoIds
@@ -1601,8 +1604,8 @@ object Downloads {
      * shared between them but the two state flows, and both are written through
      * atomic updates for exactly that reason.
      */
-    internal suspend fun run(context: Context, song: Song) = withContext(Dispatchers.IO) {
-        val id = song.videoId
+    internal suspend fun run(context: Context, asked: Song) = withContext(Dispatchers.IO) {
+        val id = asked.videoId
         // Set before the lookup, not after it. Resolving where a lossless track
         // comes from is the long part of a download, and leaving the row on
         // "Queued" for all of it reads as a queue that has stopped rather than
@@ -1610,7 +1613,10 @@ object Downloads {
         _active.update { it + (id to DownloadState.Running(0f)) }
         DownloadSession.running(id, 0f)
 
+        var song = asked
         try {
+            // BitChord Audio: a channel's upload is saved under its song's names, when they are found in a moment.
+            song = com.music.bitchord.data.cleanup.UploadNames.named(asked, NAMES_WAIT_MS)
             // BitChord Audio: a long queue (the whole library downloaded again) outlives a dropped
             // connection: a network failure waits for the network and tries again, up to
             // [NETWORK_TRIES] times, instead of leaving hundreds of failed rows.

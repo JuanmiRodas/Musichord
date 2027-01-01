@@ -67,6 +67,13 @@ object CleanNow {
         }
     }
 
+    /** What it wasn't sure of for an upload ([UploadNames]), for you to put right and apply; asked now when there is nothing kept. */
+    fun review(song: Song) {
+        val kept = UploadNames.proposal(song.videoId) ?: return song(song)
+        job?.cancel()
+        _session.value = Session(song, proposal = kept, working = false)
+    }
+
     /** What the assistant proposes for one song. */
     data class Proposal(
         val title: String,
@@ -80,7 +87,27 @@ object CleanNow {
         val cover: String?,
         val reason: String?,
         val confidence: Double,
-    )
+    ) {
+        /** As it is kept for the song. */
+        fun edit() = MetadataEdits.Edit(title = title, artist = artist, album = album, albumArtist = albumArtist, year = year, track = track, comment = usedIn)
+
+        fun toJson(): org.json.JSONObject = org.json.JSONObject().put("title", title).put("artist", artist).put("albumArtist", albumArtist).put("live", live).put("confidence", confidence).apply {
+            album?.let { put("album", it) }; year?.let { put("year", it) }; track?.let { put("track", it) }; usedIn?.let { put("usedIn", it) }; reason?.let { put("reason", it) }
+        }
+
+        companion object {
+            /** What an answer, or a proposal kept, says; the artist empty when it doesn't know. Null without a title. */
+            fun from(o: org.json.JSONObject): Proposal? {
+                fun text(k: String) = if (o.isNull(k)) null else o.optString(k).trim().takeIf { it.isNotEmpty() && it != "null" }
+                val artist = text("artist").orEmpty()
+                return Proposal(
+                    text("title") ?: return null, artist, text("album"), text("albumArtist") ?: artist.split(",", "&").first().trim(),
+                    text("year")?.takeIf { Regex("""\d{4}""").matches(it) }, o.optInt("track", 0).takeIf { it > 0 }?.toString(), text("usedIn"),
+                    o.optBoolean("live", false), null, text("reason"), o.optDouble("confidence", 0.0),
+                )
+            }
+        }
+    }
 
     // ── The window that shows it working ──
 
@@ -134,54 +161,56 @@ object CleanNow {
 
     private fun bigCover(url: String) = url.replace(Regex("=w\\d+-h\\d+.*$"), "=w1200-h1200")
 
-    /** One song, its proposal (null when it could not tell). */
-    private suspend fun propose(song: Song): Proposal? {
+    /** Asks the assistant what [song] is, with what it says of itself: its [description] and your files' names. */
+    internal suspend fun identify(song: Song, description: String?, fileNames: List<String>): org.json.JSONObject? {
         val shown = MetadataEdits.applied(song) ?: song
-        // Everything the song itself says: the video's description, your files' names.
-        step("Leyendo lo que dice la propia canción (descripción, archivos)…")
-        val description = if (com.music.bitchord.data.LocalLikes.isYouTubeId(song.videoId))
-            runCatching { com.music.bitchord.data.SongInfoRepository.load(song).description }.getOrNull()?.take(1500) else null
-        val fileNames = runCatching { com.music.bitchord.data.covers.CoverSources.filesOf(song) }.getOrDefault(emptyList())
-            .mapNotNull { WebDavConfig.fileUrlOf(it.videoId)?.let { u -> java.net.URLDecoder.decode(u.substringAfter("/Música/", u.substringAfterLast('/')), "UTF-8") } }
-            .take(3)
-
+        val up = song.upload?.takeIf { com.music.bitchord.data.model.UploadCredits.isNobody(shown.artist) }
         val prompt = """
 Identify this track in a music library, searching the web (Discogs, VGMdb, MusicBrainz, Wikipedia, anime and game wikis, lyrics sites, Spotify, Apple Music):
 title: "${shown.title}"
-artist / channel: "${shown.artist}"
+${up?.let { "put up by the YouTube channel: \"${it.channel}\" (only who uploaded it: a channel's name is never evidence of who sings)\nits title there: \"${it.title}\"" } ?: "artist / channel: \"${shown.artist}\""}
 album: "${shown.albumName ?: "?"}"
 length: ${shown.durationText ?: "?"}
 ${if (song.isVideo) "It is a YouTube video (maybe a TV appearance or a concert)." else ""}
 ${if (song.title != shown.title || song.artist != shown.artist) "As it came from YouTube: '${song.title}' by '${song.artist}'" else ""}
-${description?.let { "The video's description: <<< $it >>>" } ?: ""}
+${description?.take(1500)?.let { "The video's description: <<< $it >>>" } ?: ""}
 ${if (fileNames.isNotEmpty()) "The owner's files of it: ${fileNames.joinToString(" | ")}" else ""}
 CREDIT RULE: credit the artist of THIS recording. When the title, the description or the file name names a performer (e.g. "Gather way (FictionJunction)", "Song - Artist"), that is the artist — a cover or a version by another singer keeps that singer, not the song's original artist. Only credit the original artist when nothing about this recording says otherwise.
-DUB / LOCALIZED VERSION / FANDUB RULE: if the title, description, channel, or file name indicates a dubbed, localized, or fan-dubbed version (e.g. Castellano, Español, Latino, Spanish, English dub, French, Català, Fandub, Doblaje — NOT merely subtitles like "sub español" / "subtitulado"), this is NOT the Japanese/original-language recording. Keep the language/dub qualifier in "title", credit the dub singer/adapter or "<Series> (Castellano)" (or the channel for a fandub), and NEVER assign the original Japanese single/album.
+DUB / LOCALIZED VERSION / FANDUB RULE: if the title, description, channel, or file name indicates a dubbed, localized, or fan-dubbed version (e.g. Castellano, Español, Latino, Spanish, English dub, French, Català, Fandub, Doblaje — NOT merely subtitles like "sub español" / "subtitulado"), this is NOT the Japanese/original-language recording. Keep the language/dub qualifier in "title", credit whoever sings this version, as the title or the description names them (null when nobody does), and NEVER assign the original Japanese single/album.
 TV-SIZE / SHORT CUT RULE: if the duration is short (roughly 0:45–1:45 for an anime/TV opening or ending, or labeled TV Size / Opening / Ending without Full), include "(TV Size)" in "title" and treat it as a TV-size cut, not the full-length single/album version.
 Decide whether this is the STUDIO recording or a LIVE performance (concert, TV show, live album): use the title, the album name, the length and the channel. If live, the title must say where: "Title (Live at <venue or TV show>, <year>)" — only what you can confirm.
 Find also where the song was used: anime openings/endings with their number (e.g. "One Piece — opening 1"), video games, TV series, films, commercials.
 Answer ONLY a JSON object:
 {"live": true/false,
  "title": "official title (romanized/Latin when it has one), with the live note if live",
- "artist": "the real performing artist(s)", "album": "the release (live album for a live take) or null", "albumArtist": "...",
+ "artist": "the real performing artist(s), or null when neither the video nor a source says who",
+ "evidence": "the exact words of the title or the description above that say who performs it, copied as they are, or null",
+ "official": true only when this is the very recording its artist released; false for a fan edit, an extended or rebuilt version, a dub, a cover, a live or whenever you are not sure,
+ "series": "the anime, game or show it is from, by its usual name, or null", "album": "the release (live album for a live take) or null", "albumArtist": "...",
  "year": "YYYY or null", "track": number or null,
  "usedIn": "where it was used, short, comma-separated, or null",
  "coverUrl": "direct URL of the release's cover at the largest size you can find, or null",
  "confidence": 0.0-1.0, "reason": "one short sentence in Spanish"}
 """.trimIndent()
+        return Gemini.ask(prompt, null, null)
+    }
+
+    /** One song, its proposal (null when it could not tell). */
+    private suspend fun propose(song: Song): Proposal? {
+        // Everything the song itself says: the video's description, your files' names.
+        step("Leyendo lo que dice la propia canción (descripción, archivos)…")
+        val description = if (com.music.bitchord.data.LocalLikes.isYouTubeId(song.videoId))
+            runCatching { com.music.bitchord.data.SongInfoRepository.load(song).description }.getOrNull() else null
+        val fileNames = runCatching { com.music.bitchord.data.covers.CoverSources.filesOf(song) }.getOrDefault(emptyList())
+            .mapNotNull { WebDavConfig.fileUrlOf(it.videoId)?.let { u -> java.net.URLDecoder.decode(u.substringAfter("/Música/", u.substringAfterLast('/')), "UTF-8") } }
+            .take(3)
+
         step("Preguntando a la IA qué canción es (estudio o directo, dónde se usó)…")
-        val o = Gemini.ask(prompt, null, null) ?: return null
-        val title = o.optString("title").takeIf { it.isNotBlank() && it != "null" } ?: return null
-        val artist = o.optString("artist").takeIf { it.isNotBlank() && it != "null" } ?: return null
-        val album = o.optString("album").takeIf { it.isNotBlank() && it != "null" }
-        val year = o.optString("year").takeIf { Regex("""\d{4}""").matches(it) }
-        val track = o.optInt("track", 0).takeIf { it > 0 }?.toString()
-        val usedIn = o.optString("usedIn").takeIf { it.isNotBlank() && it != "null" }
-        val albumArtist = o.optString("albumArtist").takeIf { it.isNotBlank() && it != "null" } ?: artist.split(",", "&").first().trim()
+        val o = identify(song, description, fileNames) ?: return null
+        val partial = Proposal.from(o) ?: return null
+        val title = partial.title; val artist = partial.artist; val album = partial.album
 
         // What it has so far, on screen while the cover is looked for.
-        val partial = Proposal(title, artist, album, albumArtist, year, track, usedIn, o.optBoolean("live", false), null,
-            o.optString("reason").takeIf { it.isNotBlank() && it != "null" }, o.optDouble("confidence", 0.0))
         _session.value?.takeIf { it.song.videoId == song.videoId }?.let { _session.value = it.copy(proposal = partial) }
         step("Buscando la portada a su mayor tamaño y comparándola con la que tiene…")
         // Candidates: YouTube Music's album art, Apple's (both at 1200 px), the web's; the one
@@ -201,8 +230,7 @@ Answer ONLY a JSON object:
         val current = CoverOverrides.get(song) ?: Downloads.savedArtwork(song.videoId) ?: song.thumbnailUrl
         val cover = CoverMatch.best(current, candidates)
 
-        return Proposal(title, artist, album, albumArtist, year, track, usedIn, o.optBoolean("live", false), cover,
-            o.optString("reason").takeIf { it.isNotBlank() && it != "null" }, o.optDouble("confidence", 0.0))
+        return partial.copy(cover = cover)
     }
 
     /** Writes [p] for [song]: as shown in the app, its pCloud file, its download. A line saying what changed. */
@@ -211,8 +239,9 @@ Answer ONLY a JSON object:
         val year = p.year; val track = p.track; val usedIn = p.usedIn; val cover = p.cover
         step("Guardando los datos en la app…")
         // As it is shown, everywhere.
-        val edit = MetadataEdits.Edit(title = title, artist = artist, album = album, albumArtist = albumArtist, year = year, track = track, comment = usedIn)
-        MetadataEdits.set(listOf(song), edit)
+        MetadataEdits.set(listOf(song), p.edit())
+        UploadNames.said(song)
+        com.music.bitchord.data.library.StarredToLibrary.lookAgain(song.videoId)
         cover?.let { CoverOverrides.set(listOf(song.copy(title = title, artist = artist, albumName = album ?: song.albumName)), it) }
 
         step("Escribiéndolo en tu archivo de pCloud y en la descarga…")

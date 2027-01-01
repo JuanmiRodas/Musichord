@@ -156,6 +156,20 @@ object LibraryFiling {
         if (release.single || section in THEMES) newReleaseFolder(root, folders, Release("$title - $artist", release.year, single = true))
         else newReleaseFolder(root, folders, release)
 
+    private val DUBS = mapOf("es" to "cancionesenespanol", "en" to "cancioneseningles")
+
+    /** The folder of [root] for songs sung in the language of [tags] ("Canciones en español"), when it has one. */
+    fun dubsFolder(root: String, folders: Collection<String>, tags: Set<String>): String? {
+        val lang = tags.firstNotNullOfOrNull { t -> t.removePrefix("dub:").substringBefore('-').takeIf { t.startsWith("dub:") && it in DUBS } } ?: return null
+        return folders.firstOrNull { f ->
+            f.substringBeforeLast('/', "") == root &&
+                FileName.key(Normalizer.normalize(f.substringAfterLast('/'), Normalizer.Form.NFD).filter { it !in '\u0300'..'\u036f' }) == DUBS[lang]
+        }
+    }
+
+    /** "en español", of "One Piece/Canciones en español". */
+    fun inLanguage(folder: String): String = Normalizer.normalize(folder.substringAfterLast('/').substringAfter(' '), Normalizer.Form.NFC)
+
     // ── The file ───────────────────────────────────────────────────────────
 
     /** "01 - Title - Artist - Album - 2026.m4a". */

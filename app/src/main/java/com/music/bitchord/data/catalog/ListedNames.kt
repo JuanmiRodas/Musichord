@@ -95,6 +95,8 @@ object ListedNames {
     private fun mapped(id: String): Pair<String, String>? =
         known[id]?.takeIf { it.artist.isNotBlank() }?.let { it.title to it.artist }
             ?: runCatching { LibraryLinks.recFor(id) }.getOrNull()?.takeIf { id in it.sure && it.artist.isNotBlank() }?.let { it.title to it.artist }
+            // What the mapping hasn't yet: as the assistant found it or you put it right.
+            ?: com.music.bitchord.data.edits.MetadataEdits.namesOf(id)
 
     /** [songs] with the uploads nobody was known to sing by the names found since. */
     fun uploads(songs: List<Song>): List<Song> {
@@ -131,6 +133,18 @@ object ListedNames {
                 TrackLog.d(TAG, "listed names: $found of ${wanted.size} songs are in the mapping")
             }
         }
+    }
+
+    /** The title and artist the mapping has for the upload [id], asked now; null when it hasn't it. */
+    suspend fun find(id: String): Pair<String, String>? {
+        mapped(id)?.let { return it }
+        if (!CatalogStore.isV3) return null
+        val n = find(id, System.currentTimeMillis())
+        known[id] = n
+        if (n.artist.isBlank()) return null
+        save()
+        _version.value++
+        return n.title to n.artist
     }
 
     private suspend fun find(id: String, now: Long): Names {
