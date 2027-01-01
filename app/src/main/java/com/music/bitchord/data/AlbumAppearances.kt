@@ -247,7 +247,7 @@ object AlbumAppearances {
     /** The releases the Mac mapped the recording to, by any of its [ids]. */
     private fun mapped(song: Song, ids: Collection<String>): List<Album> = ids.filter(LocalLikes::isYouTubeId).flatMap { id ->
         val releases = com.music.bitchord.data.library.Releases
-        releases.releasesOf(id, song).filter { it.title.isNotBlank() }.map { r ->
+        releases.releasesOf(id, song).filter { it.title.isNotBlank() && !com.music.bitchord.data.library.Gatherings.isPage(it.id) }.map { r ->
             // Its page is its own id's, YouTube Music's or a folder of yours ("dir:…"): the tracks the
             // Mac lists on it. Never the album of one of its files: that is often a single's.
             Album(r.title, r.id, if (releases.isFolderAlbum(r.id)) "pCloud" else "YouTube Music", r.thumbnail ?: releases.cachedAlbum(r.id)?.thumbnail, r.type.ifBlank { null }, r.year?.toString())
@@ -259,7 +259,7 @@ object AlbumAppearances {
         val releases = com.music.bitchord.data.library.Releases
         val names = com.music.bitchord.data.library.LibraryNames
         val file = WebDavRepository.song(id)
-        releases.folderOf(id)?.let(releases::cachedAlbumOfFolder)?.let { a ->
+        releases.folderOf(id)?.takeUnless(com.music.bitchord.data.library.Gatherings::isFolder)?.let(releases::cachedAlbumOfFolder)?.let { a ->
             return@mapNotNull Album(a.title, a.id, "pCloud", a.thumbnail ?: file?.thumbnailUrl, a.type.ifBlank { null }, a.sortKey.ifBlank { null })
         }
         // An alias in another album's folder is no file of the listing: its folder says the album.

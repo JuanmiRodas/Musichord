@@ -334,6 +334,11 @@ fun SongRow(
      * songs folder's per-track download button. Null on every other list.
      */
     trailing: (@Composable () -> Unit)? = null,
+    /**
+     * BitChord Audio: the song whose cover is drawn, when [song] carries the row's own text for
+     * title and artist: a cover picked by hand is found by the song's.
+     */
+    art: Song = song,
 ) {
     SwipeToQueueBox(
         onSwipeToQueue = onSwipeToQueue,
@@ -355,6 +360,7 @@ fun SongRow(
             selected = selected,
             showSourceQuality = showSourceQuality,
             trailing = trailing,
+            art = art,
         )
     }
 }
@@ -496,6 +502,7 @@ private fun SongRowContent(
     selected: Boolean = false,
     showSourceQuality: Boolean = false,
     trailing: (@Composable () -> Unit)? = null,
+    art: Song = song,
 ) {
     // BitChord Audio: the copy picked for the song, as it is shown.
     // …and with the details you corrected by hand.
@@ -561,7 +568,7 @@ private fun SongRowContent(
         } else {
             Box(Modifier.trackArtSize(52.dp, shown.isVideo)) {
                 AsyncImage(
-                    model = com.music.bitchord.ui.player.rememberRemoteArtworkUrl(shown)?.artworkAt(ROW_ART_PX),
+                    model = com.music.bitchord.ui.player.rememberRemoteArtworkUrl(if (art === song || shown.videoId != song.videoId) shown else art)?.artworkAt(ROW_ART_PX),
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
                     modifier = Modifier

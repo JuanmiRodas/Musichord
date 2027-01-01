@@ -217,6 +217,8 @@ internal fun LazyListScope.seriesItems(
                     val current = isCurrentRow(song)
                     SongRow(
                         song = song.copy(title = title, artist = subtitle),
+                        // Its cover goes by the song, not by the text of its row.
+                        art = song,
                         onClick = { onSongClick(queue, queue.indexOf(song).coerceAtLeast(0)) },
                         onLongPress = { SeriesEditor.hold(page, t); onSongLongPress(song) },
                         onSwipeToQueue = { onSongSwipe(song) },

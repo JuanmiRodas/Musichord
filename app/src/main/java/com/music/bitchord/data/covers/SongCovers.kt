@@ -15,6 +15,7 @@ import com.music.bitchord.data.LikedMusicCache
 import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.NightShift
 import com.music.bitchord.data.TrackLog
+import com.music.bitchord.data.library.Gatherings
 import com.music.bitchord.data.library.LibraryCovers
 import com.music.bitchord.data.library.LibraryLinks
 import com.music.bitchord.data.library.Releases
@@ -135,7 +136,10 @@ object SongCovers {
 
     private val pathKeys = android.util.LruCache<String, String>(4000)
 
-    private fun find(id: String): Turn? {
+    /** One kept from before a folder of loose songs was known for that is no release of the song's. */
+    private fun find(id: String): Turn? = at(id)?.takeUnless { Gatherings.isPage(it.page) || Gatherings.isCover(it.cover) }
+
+    private fun at(id: String): Turn? {
         if (byId.isEmpty()) return null
         byId[id]?.let { return it }
         if (!WebDavConfig.isWebDavId(id)) return null
@@ -152,7 +156,7 @@ object SongCovers {
     }
 
     /** The cover [song] always has in Liked Music: its single's, else its first release's. Null when it isn't known. */
-    fun fixedOf(song: Song): String? = if (song.isVideo) null else fixed[song.videoId]?.ifEmpty { null }
+    fun fixedOf(song: Song): String? = if (song.isVideo) null else fixed[song.videoId]?.ifEmpty { null }?.takeUnless(Gatherings::isCover)
 
     // ── The turns ──────────────────────────────────────────────────────────
 
@@ -313,7 +317,7 @@ object SongCovers {
         address.substringBefore(OWN) to address.substringAfter(OWN, "").ifEmpty { null }
 
     private fun ownOf(song: Song): String? =
-        song.thumbnailUrl ?: song.videoId.takeIf(WebDavConfig::isWebDavId)?.let { RemoteArtworkStore.embeddedUrlFor(it) }
+        LibraryCovers.ownFirst(song) ?: song.videoId.takeIf(WebDavConfig::isWebDavId)?.let { RemoteArtworkStore.embeddedUrlFor(it) }
 
     /** Loads the addresses of [withOwn]: the cover, and with no connection the song's own if that is all there is. */
     class CoilInterceptor : Interceptor {

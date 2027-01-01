@@ -255,11 +255,7 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
         // BitChord Audio: also on the copies the song is shown as — the file of yours that
         // plays in its place, on its own album ("Guapa" under a YouTube single). Set only on
         // the song, the cover never showed where that copy stands in for it, and came "back".
-        val copies = targets.flatMap { t ->
-            listOfNotNull(runCatching { CoverOverrides.pickedCopyOf(t) }.getOrNull()) +
-                runCatching { com.music.bitchord.data.covers.CoverSources.filesOf(t).take(1) }.getOrDefault(emptyList())
-        }
-        CoverOverrides.set((targets + copies).distinctBy { it.videoId }, url)
+        CoverOverrides.set(withCopies(targets), url)
         if (saveToFiles && com.music.bitchord.data.settings.AppSettings.meteredConnection.value != false) {
             // On mobile data (or offline): written into the files later, on Wi-Fi.
             CoroutineScope(Dispatchers.IO + com.music.bitchord.data.JobCost("CoverPickerDialog")).launch {
@@ -332,6 +328,15 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
                 ) {
                     item(key = "terms", span = { GridItemSpan(maxLineSpan) }) {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            // BitChord Audio: first the songs it is for, to tick or untick before choosing. In
+                            // the same item as the search: read a moment later, they'd open above the screen's top.
+                            AlsoFor(
+                                release = release != null,
+                                songs = albumSongs,
+                                chosen = chosen,
+                                forSongs = forSongs,
+                                onForSongs = { forSongs = it },
+                            )
                             OutlinedTextField(
                                 value = titles,
                                 onValueChange = { titles = it; touched = true },
@@ -388,15 +393,6 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
                             )
                         }
                     }
-                    item(key = "songs", span = { GridItemSpan(maxLineSpan) }) {
-                        AlsoFor(
-                            release = release != null,
-                            songs = albumSongs,
-                            chosen = chosen,
-                            forSongs = forSongs,
-                            onForSongs = { forSongs = it },
-                        )
-                    }
                 }
                 HorizontalDivider()
                 Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp)) {
@@ -412,7 +408,7 @@ fun CoverPickerDialog(song: Song, onDismiss: () -> Unit) {
                         if (current != null) {
                             TextButton(onClick = {
                                 if (release != null) ReleaseCovers.clear(refs)
-                                if (forSongs) CoverOverrides.clear(listOfNotNull(song.takeIf { release == null }) + albumSongs.filter { it.videoId in chosen })
+                                if (forSongs) CoverOverrides.clear(withCopies(listOfNotNull(song.takeIf { release == null }) + albumSongs.filter { it.videoId in chosen }))
                                 onDismiss()
                             }) { Text(stringResource(R.string.cover_reset)) }
                         }
@@ -460,6 +456,14 @@ private fun CoverTile(c: CoverSources.Cover, probe: CoverSources.Probe?, selecte
     }
 }
 
+private const val SONGS_SHOWN = 6
+
+/** [songs] and the copies they are shown as: a cover picked, or taken off, is on all of them. */
+private fun withCopies(songs: List<Song>): List<Song> = (songs + songs.flatMap { t ->
+    listOfNotNull(runCatching { CoverOverrides.pickedCopyOf(t) }.getOrNull()) +
+        runCatching { CoverSources.filesOf(t).take(1) }.getOrDefault(emptyList())
+}).distinctBy { it.videoId }
+
 /** The songs of the album (or release) that get the cover too: which, ticked one by one. */
 @Composable
 private fun AlsoFor(release: Boolean, songs: List<Song>, chosen: MutableList<String>, forSongs: Boolean, onForSongs: (Boolean) -> Unit) {
@@ -501,7 +505,9 @@ private fun AlsoFor(release: Boolean, songs: List<Song>, chosen: MutableList<Str
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            songs.forEach { s ->
+            // A long album folded, so the covers stay near.
+            var all by remember(songs) { mutableStateOf(songs.size <= SONGS_SHOWN + 2) }
+            (if (all) songs else songs.take(SONGS_SHOWN)).forEach { s ->
                 Row(
                     Modifier.fillMaxWidth().clickable {
                         if (s.videoId in chosen) chosen -= s.videoId else chosen += s.videoId
@@ -533,6 +539,7 @@ private fun AlsoFor(release: Boolean, songs: List<Song>, chosen: MutableList<Str
                     }
                 }
             }
+            if (!all) TextButton(onClick = { all = true }) { Text(stringResource(R.string.song_dna_show_all, songs.size)) }
         }
     }
 }

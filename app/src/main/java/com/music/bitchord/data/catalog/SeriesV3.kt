@@ -2,6 +2,7 @@ package com.music.bitchord.data.catalog
 
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.canvas.AppleArtistArt
+import com.music.bitchord.data.library.Gatherings
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.remote.RemoteTagStore
 import com.music.bitchord.data.video.PcloudVideos
@@ -430,6 +431,7 @@ object SeriesV3 {
     /** Returns the last show it listed, so the next part doesn't repeat its heading. */
     private fun parse(page: Page, o: JSONObject, out: MutableList<Item>, library: LibraryJoin, lastShow: String?, section: String? = null): String? {
         var shown = lastShow
+        noteGatherings(o, library)
         o.optJSONArray("entries").objects().forEach { e ->
             val show = e.optString("show").takeIf { it.isNotBlank() } ?: o.optString("show").takeIf { it.isNotBlank() } ?: page.firstShow
             if (show != null && show != shown) {
@@ -475,6 +477,21 @@ object SeriesV3 {
             out += track(s, built?.second, null, null, emptyList(), 0)
         }
         return shown
+    }
+
+    /**
+     * The releases of [o] that are only a folder of loose songs ([Gatherings]), told by the albums
+     * the songs' own files say: their name and cover are one song's, not the others'. An album the
+     * page lists as one (a group with its release) is taken at its word.
+     */
+    private fun noteGatherings(o: JSONObject, library: LibraryJoin) {
+        val songs = o.optJSONArray("entries").objects().mapNotNull { it.optJSONObject("song") } + o.optJSONArray("tracks").objects() +
+            o.optJSONArray("groups").objects().filter { it.optJSONObject("release") == null }.flatMap { it.optJSONArray("songs").objects() }
+        songs.groupBy { it.optJSONObject("release")?.optString("id").orEmpty() }.forEach { (id, of) ->
+            if (id.isEmpty() || of.size < 3 || Gatherings.isRelease(id)) return@forEach
+            val tracks = of.map { s -> Gatherings.Track(s.optJSONObject("library")?.let(library::peek)?.albumName, artistOf(s)) }
+            if (Gatherings.gathers(tracks)) Gatherings.note(id, of.first().optJSONObject("release")?.optString("cover"))
+        }
     }
 
     private fun itemOf(page: Page, item: JSONObject, groupShow: String?, group: String? = null): Item {
@@ -541,7 +558,7 @@ object SeriesV3 {
 
     private fun releaseOf(r: JSONObject?): Release? {
         if (r == null) return null
-        val id = r.optString("id").takeIf { it.isNotBlank() } ?: return null
+        val id = r.optString("id").takeIf { it.isNotBlank() && !Gatherings.isRelease(it) } ?: return null
         val (rt, rj) = names(null, r.optString("title").ifBlank { id })
         return Release(id, rt, rj, SeriesCatalog.anyUrl(r.optString("cover").takeIf { it.isNotBlank() }), r.optString("date").takeIf { it.isNotBlank() }, r.optString("type").takeIf { it.isNotBlank() })
     }
@@ -708,7 +725,7 @@ object SeriesV3 {
         val rec = o.optString("rec").takeIf { it.isNotBlank() } ?: return null
         val title = titleOf(o)
         val artist = artistOf(o)
-        val album = o.optJSONObject("release")?.optString("title")?.takeIf { it.isNotBlank() }
+        val album = o.optJSONObject("release")?.takeUnless { Gatherings.isRelease(it.optString("id")) }?.optString("title")?.takeIf { it.isNotBlank() }
         val cover = coverOf(o)
         val seconds = o.optDouble("seconds", 0.0).takeIf { it > 0 }
         val duration = seconds?.let { val s = it.toInt(); "${s / 60}:${"%02d".format(s % 60)}" }
@@ -777,7 +794,7 @@ object SeriesV3 {
     }.joinToString(", ")
 
     private fun coverOf(o: JSONObject): String? =
-        SeriesCatalog.anyUrl(o.optJSONObject("release")?.optString("cover")?.takeIf { it.isNotBlank() })
+        SeriesCatalog.anyUrl(o.optJSONObject("release")?.takeUnless { Gatherings.isRelease(it.optString("id")) }?.optString("cover")?.takeIf { it.isNotBlank() })
 
     /** A catalog video as the player takes it: a pCloud path made a full address. */
     fun playable(ref: VideoRef): VideoRef? = when (ref.site) {
@@ -827,6 +844,12 @@ object SeriesV3 {
         private fun byId(id: String): Song? = WebDavRepository.exact(id)
         /** Liked files by their path: a file the library list hasn't got keeps the id it was liked under. */
         private val likedByKey: Map<String, Song> by lazy { keyed(com.music.bitchord.data.LocalLikes.liked.value.values) }
+
+        /** [songFor] without counting it as joined. */
+        fun peek(lib: JSONObject): Song? {
+            val (tag, path, address) = Triple(byTag, byPath, byAddress)
+            return songFor(lib).also { byTag = tag; byPath = path; byAddress = address }
+        }
 
         fun songFor(lib: JSONObject): Song? {
             val path = lib.optString("path").takeIf { it.isNotBlank() } ?: return null

@@ -44,6 +44,7 @@ object LibraryCovers {
     private const val FILE = "covers.json"
     private const val KEPT = "library_covers.tsv"
     private const val KEPT_TRACKS = "library_track_covers.tsv"
+    private const val KEPT_GATHERINGS = "library_gatherings.tsv"
     private const val WIFI_EVERY_MS = 6L * 60 * 60 * 1000
     private const val METERED_EVERY_MS = 24L * 60 * 60 * 1000
 
@@ -82,7 +83,12 @@ object LibraryCovers {
                         }
                         byTrack = TrackCovers(read)
                         // Without them (kept by an older version), the file is read again now.
-                        checkedAt = f.lastModified()
+                        val loose = File(context.filesDir, KEPT_GATHERINGS)
+                        if (loose.isFile) {
+                            val rows = loose.readLines().map { it.split('\t') }.filter { it.size == 3 }
+                            Gatherings.set(rows.mapTo(HashSet()) { it[0] }, rows.mapTo(HashSet()) { it[1] }, rows.mapTo(HashSet()) { it[2] })
+                            checkedAt = f.lastModified()
+                        }
                     }
                     _version.value++
                 }
@@ -123,8 +129,14 @@ object LibraryCovers {
             val map = HashMap<String, String>(8192)
             val ofRelease = HashMap<String, String>(8192)
             val original = HashMap<Long, String>(32_768)
+            val folders = HashMap<String, String>(8192)
+            val filed = HashMap<String, MutableList<Pair<String, String?>>>(8192)
             val ok = runCatching {
-                readCovers(tmp, onRelease = { id, folder, cover -> ofRelease[id] = cover; if (folder != null) map[folder] = cover }, onTrack = { id, release -> original[TrackCovers.key(id)] = release })
+                readCovers(
+                    tmp,
+                    onRelease = { id, folder, inside, cover -> ofRelease[id] = cover; if (folder != null) map[folder] = cover; (folder ?: inside)?.let { folders[id] = it } },
+                    onTrack = { id, release, picture -> original[TrackCovers.key(id)] = release; filed.getOrPut(release) { ArrayList(2) } += id to picture },
+                )
             }.isSuccess
             tmp.delete()
             if (!ok || ofRelease.isEmpty()) {
@@ -134,13 +146,30 @@ object LibraryCovers {
             val tracks = HashMap<Long, String>(original.size * 2)
             original.forEach { (k, release) -> ofRelease[release]?.let { tracks[k] = it } }
             keep(File(d, KEPT_TRACKS), tracks)
+            // Told by what the links say of each song: without them yet, found the next time.
+            val linked = LibraryLinks.count() > 0
+            if (linked) findGatherings(d, filed, folders, ofRelease)
             keep(kept, map)
             byFolder = map
             byTrack = TrackCovers(tracks)
             lastStamp = stamp
+            if (!linked) { lastStamp = null; checkedAt = 0L }
             _version.value++
             TrackLog.d(TAG, "library covers: ${map.size} folders and ${tracks.size} songs with a cover from the library")
         }
+    }
+
+    /** The folders of loose songs filed as one release ([Gatherings]): only those whose songs' pictures differ are looked at. */
+    private fun findGatherings(dir: File, filed: Map<String, List<Pair<String, String?>>>, folders: Map<String, String>, covers: Map<String, String>) {
+        val found = filed.filter { (release, songs) ->
+            release in folders && songs.size > 2 && songs.mapNotNull { it.second }.distinct().size != 1 && Gatherings.gathers(
+                songs.map { (id, picture) -> LibraryLinks.recFor("id:$id").let { Gatherings.Track(it?.album, it?.artist, picture) } },
+            )
+        }.keys
+        val rows = found.mapNotNull { r -> covers[r]?.let { Triple(r, folders.getValue(r), Gatherings.fileOf(it)) } }
+        Gatherings.set(rows.mapTo(HashSet()) { it.first }, rows.mapTo(HashSet()) { it.second }, rows.mapTo(HashSet()) { it.third })
+        runCatching { File(dir, KEPT_GATHERINGS).writeText(rows.joinToString("") { "${it.first}\t${it.second}\t${it.third}\n" }) }
+        TrackLog.d(TAG, "library covers: ${rows.size} folders of loose songs filed as one release: ${rows.take(12).joinToString { it.second }}")
     }
 
     private fun keep(file: File, rows: Map<*, String>) = runCatching {
@@ -151,9 +180,10 @@ object LibraryCovers {
 
     /**
      * covers.json, an entry at a time: of `releases`, each one's id, folder (none when the folder
-     * holds other releases too) and cover's file; of `tracks`, each song's id and its release's.
+     * holds other releases too), the folder it is in then ("in") and cover's file; of `tracks`, each
+     * song's id, its release's and the picture in its file.
      */
-    private fun readCovers(file: File, onRelease: (String, String?, String) -> Unit, onTrack: (String, String) -> Unit) {
+    private fun readCovers(file: File, onRelease: (String, String?, String?, String) -> Unit, onTrack: (String, String, String?) -> Unit) {
         file.bufferedReader(Charsets.UTF_8, 64 * 1024).use { input ->
             val r = JsonReader(input)
             r.isLenient = true
@@ -167,16 +197,29 @@ object LibraryCovers {
                     if (r.peek() != JsonToken.BEGIN_OBJECT) { r.skipValue(); continue }
                     if (part == "tracks") {
                         r.beginObject()
-                        while (r.hasNext()) if (r.nextName() == "original" && r.peek() == JsonToken.STRING) onTrack(id, r.nextString()) else r.skipValue()
+                        var original: String? = null
+                        var picture: String? = null
+                        while (r.hasNext()) {
+                            val name = r.nextName()
+                            if (r.peek() != JsonToken.STRING) r.skipValue()
+                            else when (name) {
+                                "original" -> original = r.nextString()
+                                "embeddedSha" -> picture = r.nextString()
+                                else -> r.skipValue()
+                            }
+                        }
                         r.endObject()
+                        original?.let { onTrack(id, it, picture) }
                         continue
                     }
                     var folder: String? = null
+                    var inside: String? = null
                     var cover: String? = null
                     r.beginObject()
                     while (r.hasNext()) {
                         when (r.nextName()) {
                             "folder" -> folder = if (r.peek() == JsonToken.STRING) r.nextString() else { r.skipValue(); null }
+                            "in" -> inside = if (r.peek() == JsonToken.STRING) r.nextString() else { r.skipValue(); null }
                             "cover" -> if (r.peek() == JsonToken.BEGIN_OBJECT) {
                                 r.beginObject()
                                 while (r.hasNext()) {
@@ -189,7 +232,7 @@ object LibraryCovers {
                     }
                     r.endObject()
                     val f = folder?.let(::norm)
-                    if (!cover.isNullOrBlank()) onRelease(id, f?.takeIf { it.isNotEmpty() }, cover!!)
+                    if (!cover.isNullOrBlank()) onRelease(id, f?.takeIf { it.isNotEmpty() }, inside?.let(::norm)?.takeIf { it.isNotEmpty() }, cover!!)
                 }
                 r.endObject()
             }
@@ -210,6 +253,8 @@ object LibraryCovers {
      */
     fun ownFirst(song: Song): String? {
         val given = song.thumbnailUrl
+        // A folder of loose songs' cover, saved with the song before it was known for one: never the song's.
+        if (Gatherings.isCover(given) && WebDavConfig.isWebDavId(song.videoId)) return RemoteArtworkStore.embeddedUrlFor(song.videoId)
         if (!isCover(given) || !WebDavConfig.isWebDavId(song.videoId) || given != coverFor(song.videoId)) return given
         return RemoteArtworkStore.embeddedUrlFor(song.videoId, given)
     }
@@ -224,7 +269,7 @@ object LibraryCovers {
         val base = SeriesCatalog.libraryUrl() ?: return null
         // BitChord Audio: the cover you picked for the album comes first.
         ReleaseCovers.ofFolder(folder)?.let { return it }
-        val cover = byFolder[folder] ?: run {
+        val cover = byFolder[folder]?.takeUnless { Gatherings.isFolder(folder) } ?: run {
             if (DISC.matches(folder.substringAfterLast('/'))) {
                 folder = folder.substringBeforeLast('/', "")
                 ReleaseCovers.ofFolder(folder)?.let { return it }
@@ -244,7 +289,7 @@ object LibraryCovers {
     private fun coverOfTrack(id: String?): String? {
         if (id == null || byTrack.isEmpty) return null
         val file = if (WebDavConfig.isWebDavId(id)) id else WebDavConfig.idFor(id)
-        return LibraryLinks.referenceOf(file)?.let(byTrack::of)
+        return LibraryLinks.referenceOf(file)?.let(byTrack::of)?.takeUnless(Gatherings::isCover)
     }
 
     /** Whether [folder] is a concert's of its own ("Yuki Kajiura/Lives/…"). */
