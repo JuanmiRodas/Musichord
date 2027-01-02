@@ -4595,6 +4595,8 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             var monthlyListenerCount: String? = null
             /** Whether this artist is subscribed to — see [DetailPage.subscription]. */
             var subscription: SubscriptionState? = null
+            /** BitChord Audio: deferred until after `_detailStack` receives this page so fillArtistPage never races UiState.Loading. */
+            var pendingArtistPage: com.music.bitchord.data.model.ArtistPage? = null
             val localPlaylist = com.music.bitchord.data.spotify.LocalPlaylistStore.getPlaylist(browseId)
             val remote = remoteLibrary(browseId)
             // A release downloaded whole and opened by its YouTube id — the
@@ -4713,9 +4715,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     YtMusicRepository.artistPage(browseId).fold(
                         onSuccess = { page0 ->
                             // BitChord Audio: your own music by them (pCloud, your uploads) blended in —
-                            // after the page is up, so YouTube Music's part never waits on it.
+                            // launched after the page is pushed into _detailStack below.
                             if (_signedIn.value) com.music.bitchord.data.OwnLibrary.refreshUploads()
-                            viewModelScope.launch(Dispatchers.Default) { fillArtistPage(browseId, page0, thumbnailUrl) }
+                            pendingArtistPage = page0
                             val page = page0
                             // BitChord Audio: as this phone last had the layout, so the page doesn't
                             // open with YouTube Music's shelves and then change.
@@ -4902,6 +4904,37 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                     )
                 } else {
                     it
+                }
+            }
+            // BitChord Audio: run artist enrichment only once the page is in _detailStack (no UiState.Loading race).
+            pendingArtistPage?.let { page0 ->
+                viewModelScope.launch(Dispatchers.Default) { fillArtistPage(browseId, page0, thumbnailUrl) }
+            }
+            // BitChord Audio: local pCloud artist pages also show Álbumes / Singles shelves, not only a flat track list.
+            if (local is UiState.Success && LocalGroups.isArtist(browseId)) {
+                val localArtistName = LocalGroups.artistNameOf(browseId) ?: name ?: title
+                val localSongs = local.data
+                viewModelScope.launch(Dispatchers.Default) {
+                    val merged = runCatching {
+                        com.music.bitchord.data.OwnLibrary.mergeArtist(
+                            localArtistName,
+                            localSongs,
+                            emptyList(),
+                            com.music.bitchord.data.OwnLibrary.Labels(
+                                albums = text(R.string.albums),
+                                singles = text(R.string.series_shelf_singles),
+                                appears = text(R.string.artist_shelf_appears),
+                                album = text(R.string.album).replaceFirstChar { it.uppercase() },
+                            ),
+                        )
+                    }.getOrNull() ?: return@launch
+                    if (merged.sections.isNotEmpty()) {
+                        _detailStack.update { stack ->
+                            stack.map { p ->
+                                if (p.browseId == browseId) p.copy(sections = merged.sections) else p
+                            }
+                        }
+                    }
                 }
             }
             // Only once the first page is on screen: [fillIn] appends to it,
@@ -5410,8 +5443,15 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             delay(300)
             _detailStack.update { stack ->
                 stack.map { p ->
-                    if (p.browseId == browseId && p.songs is UiState.Success) {
-                        p.copy(songs = UiState.Success(merged.songs.withArtwork(thumbnailUrl ?: page0.thumbnailUrl)), sections = merged.sections)
+                    // BitChord Audio: update even when YTM returned 0 songs (UiState.Error),
+                    // so streaming-absent artists like Tatsuro Yamashita still show their local albums and songs.
+                    if (p.browseId == browseId && p.songs !is UiState.Loading) {
+                        val nextSongs = if (merged.songs.isNotEmpty()) {
+                            UiState.Success(merged.songs.withArtwork(thumbnailUrl ?: page0.thumbnailUrl))
+                        } else {
+                            p.songs
+                        }
+                        p.copy(songs = nextSongs, sections = merged.sections)
                     } else p
                 }
             }

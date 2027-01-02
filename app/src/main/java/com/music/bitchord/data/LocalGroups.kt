@@ -100,6 +100,9 @@ object LocalGroups {
 
     fun isArtist(browseId: String?): Boolean = parse(browseId)?.kind == ARTIST
 
+    /** BitChord Audio: the artist name of a local artist grouping, or null. */
+    fun artistNameOf(browseId: String?): String? = parse(browseId)?.takeIf { it.kind == ARTIST }?.name
+
     /** BitChord Audio: the album name of an album grouping, or null. */
     fun albumNameOf(browseId: String?): String? = parse(browseId)?.takeIf { it.kind == ALBUM }?.name
 
@@ -111,7 +114,7 @@ object LocalGroups {
         return when (group.kind) {
             ALBUM -> release(group, folderSongs).oneOfEach().sortedForAlbum()
             FOLDER -> folderSongs.filter { it.directory() == group.name }.sortedByTitle()
-            else -> folderSongs.filter { it.artist == group.name }.sortedByTitle()
+            else -> folderSongs.filter { it.artist == group.name || OwnLibrary.samePerson(it.artist.substringBefore(',').trim(), group.name) }.sortedByTitle()
         }
     }
 
@@ -124,7 +127,7 @@ object LocalGroups {
                 ALBUM -> s.albumName == group.name || key.isNotEmpty() && s.albumName?.let { com.music.bitchord.data.sources.OwnFileMatcher.key(it) == key } == true
                 // Files in pCloud have no folder on the phone.
                 FOLDER -> false
-                else -> s.artist == group.name
+                else -> s.artist == group.name || OwnLibrary.samePerson(s.artist.substringBefore(',').trim(), group.name)
             }
         }
         return songsOf(browseId, some)

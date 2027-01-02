@@ -144,6 +144,32 @@ object OwnLibrary {
     private val artistLock = Any()
     private val shelvesLock = Any()
 
+    /**
+     * BitChord Audio: every index key for a single artist credit or folder name — e.g.
+     * `"Tatsuro Yamashita (山下達郎)"` indexes under `"tatsuroyamashita山下達郎"`,
+     * `"tatsuroyamashita"`, and `"山下達郎"`.
+     */
+    internal fun artistIndexKeys(credit: String): Set<String> {
+        val raw = credit.trim()
+        if (raw.isEmpty()) return emptySet()
+        val out = LinkedHashSet<String>(4)
+        val bare = raw.replace(BRACKETED, " ").trim()
+        val parts = ArrayList<String>(3)
+        parts += raw
+        if (bare.isNotEmpty() && bare != raw) parts += bare
+        BRACKETED.findAll(raw).forEach { m ->
+            val inner = m.groupValues[1].replace(VOICE, "").trim()
+            if (inner.isNotEmpty()) parts += inner
+        }
+        val fullKey = OwnFileMatcher.key(raw)
+        if (fullKey.isNotEmpty()) out += fullKey
+        for (p in parts) {
+            val k = OwnFileMatcher.key(p)
+            if (k.length >= 2) out += k
+        }
+        return out
+    }
+
     private fun buildArtists(version: String, uploads: List<Song>): Map<String, List<String>> {
         val map = HashMap<String, MutableList<String>>()
         val foldersOf = HashMap<String, String>() // an album's key → its artist folder ("" once there are two)
@@ -155,7 +181,7 @@ object OwnLibrary {
                 if (before != null && before != folder) foldersOf[k] = ""
             }
             val names = s.artist.split(PARTS) + listOfNotNull(folder)
-            names.map { OwnFileMatcher.key(it) }.filter { it.isNotEmpty() }.toSet()
+            names.flatMapTo(HashSet(), ::artistIndexKeys)
                 .forEach { map.getOrPut(it) { ArrayList(2) } += s.videoId }
         }
         WebDavRepository.forEachLight(::add)
@@ -168,10 +194,11 @@ object OwnLibrary {
     /** Your songs by [artist] (any of their names), pCloud and uploads. */
     fun songsBy(artist: String): List<Song> {
         val index = artistIndex()
-        val direct = artist.split(PARTS).flatMap { index[OwnFileMatcher.key(it)].orEmpty() }
+        val directKeys = artist.split(PARTS).flatMapTo(LinkedHashSet(), ::artistIndexKeys)
+        val direct = directKeys.flatMap { index[it].orEmpty() }
         // Names it is linked to (a romaji credit for a kanji one), and the slower spelling match
-        // only over the names the index holds — not every song.
-        val linked = index.keys.filter { k -> direct.isEmpty() && (ArtistLinks.linked(artist, k) || OwnFileMatcher.sameArtist(artist, k)) }
+        // over keys not already matched directly (so having 1-2 Latin tracks never hides bilingual ones).
+        val linked = index.keys.filter { k -> k !in directKeys && (ArtistLinks.linked(artist, k) || OwnFileMatcher.sameArtist(artist, k)) }
             .flatMap { index[it].orEmpty() }
         val uploads by lazy { _uploads.value.associateBy { it.videoId } }
         return (direct + linked).distinct().mapNotNull { id -> WebDavRepository.song(id) ?: uploads[id] }
@@ -745,11 +772,13 @@ object OwnLibrary {
      * to nobody and filed in their folder — not another singer's album that happens to
      * sit in their folder (an album they produced for someone else).
      */
+    internal fun matchesArtist(credit: String, artist: String): Boolean = samePerson(credit, artist)
+
     private fun isBy(s: Song, artist: String): Boolean {
         val names = s.artist.split(PARTS).filter { it.isNotBlank() && WebDavRepository.named(it) }
         if (names.isEmpty()) return true
         // The first credit: "Revo & Yuki Kajiura" is Revo's, not hers.
-        return sameName(artist, names.first())
+        return samePerson(artist, names.first())
     }
 
     /**
@@ -840,7 +869,7 @@ object OwnLibrary {
     private fun releaseFolder(id: String): String? = com.music.bitchord.data.library.Releases.folderOf(id)
         ?.let { f -> if (WebDavRepository.discFolder(f.substringAfterLast('/'))) f.substringBeforeLast('/', "") else f }
 
-    private fun creditedTo(artist: String, by: String?): Boolean? = by?.takeIf { it.isNotBlank() }?.let { c -> sameName(artist, c) || sameName(artist, c.split(PARTS).first()) }
+    private fun creditedTo(artist: String, by: String?): Boolean? = by?.takeIf { it.isNotBlank() }?.let { c -> samePerson(artist, c) || samePerson(artist, c.split(PARTS).first()) }
 
     /** How many of [held]'s tracks name [artist], alone or with others. */
     private fun tracksOf(artist: String, held: ArtistReleases.Listing): Int =
