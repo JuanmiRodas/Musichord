@@ -111,4 +111,32 @@ class ArtistPagesTest {
         assertEquals(null, ArtistPages.pageOf("MPREb_1D129vWqXiy"))
         assertEquals(null, ArtistPages.pageOf("artistpage:release/r7cc297c934cf"))
     }
+
+    @Test
+    fun `release keeps unowned tracks greyed while songsOf omits them`() {
+        val o = org.json.JSONObject(
+            """{"t":"For You","a":"Tatsuro Yamashita","tr":[
+              {"d":1,"n":1,"t":"Sparkle","s":255},
+              {"d":1,"n":2,"t":"Music Book","s":306,"v":"abc123"}
+            ]}"""
+        )
+        val forPage = ArtistPages.songs("r0123456789ab", o, includeMissing = true)
+        assertEquals(2, forPage.size)
+        assertTrue(com.music.bitchord.data.AlbumReference.isMissing(forPage[0]))
+        assertEquals("Sparkle", forPage[0].title)
+        assertEquals(1, forPage[0].trackNumber)
+        assertEquals("4:15", forPage[0].durationText)
+        assertEquals("abc123", forPage[1].videoId)
+
+        val playable = ArtistPages.songs("r0123456789ab", o, includeMissing = false)
+        assertEquals(listOf("abc123"), playable.map { it.videoId })
+    }
+
+    @Test
+    fun `artistByName matches bilingual local artist names even when channel is set`() {
+        val tatsuro = Artist("tatsuroyamashita", "Tatsuro Yamashita", "UCRissFBsWNatZGatPn5ZqRQ", emptyList())
+        assertEquals("tatsuroyamashita", ArtistPages.artistByNameIn(listOf(tatsuro), "Tatsuro Yamashita (山下達郎)")?.key)
+        assertEquals("tatsuroyamashita", ArtistPages.artistByNameIn(listOf(tatsuro), "Tatsuro Yamashita")?.key)
+        assertEquals(null, ArtistPages.artistByNameIn(listOf(tatsuro), "Other Artist"))
+    }
 }

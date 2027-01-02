@@ -4949,12 +4949,21 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             pendingArtistPage?.let { page0 ->
                 viewModelScope.launch(Dispatchers.Default) { fillArtistPage(browseId, page0, thumbnailUrl) }
             }
-            // BitChord Audio: local pCloud artist pages also show Álbumes / Singles shelves, not only a flat track list.
+            // BitChord Audio: local pCloud artist pages also show laid-out or Álbumes / Singles shelves, not only a flat track list.
             if (local is UiState.Success && LocalGroups.isArtist(browseId)) {
                 val localArtistName = LocalGroups.artistNameOf(browseId) ?: name ?: title
                 val localSongs = local.data
                 viewModelScope.launch(Dispatchers.Default) {
-                    val merged = runCatching {
+                    val artistPages = com.music.bitchord.data.library.ArtistPages
+                    runCatching { artistPages.refresh() }
+                    val laidOut = runCatching {
+                        val a = artistPages.artistByName(localArtistName) ?: return@runCatching null
+                        val p = artistPages.pages() ?: return@runCatching null
+                        artistPages.shelvesOf(a, p, emptyList(), laidOutLabels(), thumbnailUrl)
+                    }.onFailure {
+                        com.music.bitchord.data.TrackLog.w("BitChord", "artist pages: local '$localArtistName' couldn't be laid out (${it.message})")
+                    }.getOrNull()?.takeIf { it.isNotEmpty() }
+                    val sections = laidOut ?: runCatching {
                         com.music.bitchord.data.OwnLibrary.mergeArtist(
                             localArtistName,
                             localSongs,
@@ -4966,11 +4975,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 album = text(R.string.album).replaceFirstChar { it.uppercase() },
                             ),
                         )
-                    }.getOrNull() ?: return@launch
-                    if (merged.sections.isNotEmpty()) {
+                    }.getOrNull()?.sections.orEmpty()
+                    if (sections.isNotEmpty()) {
                         _detailStack.update { stack ->
                             stack.map { p ->
-                                if (p.browseId == browseId) p.copy(sections = merged.sections) else p
+                                if (p.browseId == browseId) p.copy(sections = sections) else p
                             }
                         }
                     }

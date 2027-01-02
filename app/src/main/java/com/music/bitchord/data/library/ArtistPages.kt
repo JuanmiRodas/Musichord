@@ -242,6 +242,22 @@ object ArtistPages {
         return if (key.isEmpty()) null else artists.firstOrNull { it.channel == null && OwnFileMatcher.key(it.name) == key }
     }
 
+    private val TRAILING_PARENS = Regex("""\s*\([^)]*\)\s*$""")
+
+    internal fun artistByNameIn(artists: Collection<Artist>, name: String): Artist? {
+        val keys = setOf(
+            OwnFileMatcher.key(name),
+            OwnFileMatcher.key(name.replace(TRAILING_PARENS, "").trim()),
+        ).filter { it.isNotEmpty() }.toSet()
+        if (keys.isEmpty()) return null
+        return artists.firstOrNull { OwnFileMatcher.key(it.name) in keys }
+            ?: artists.firstOrNull { OwnFileMatcher.key(it.name.replace(TRAILING_PARENS, "").trim()) in keys }
+    }
+
+    /** BitChord Audio: find a laid-out artist by name (including bilingual "Name (日本語)"), regardless of channel. */
+    fun artistByName(name: String): Artist? =
+        pages()?.artists?.values?.let { artistByNameIn(it, name) }
+
     fun artist(key: String): Artist? = pages()?.artists?.get(key)
 
     // ── The shelves ────────────────────────────────────────────────────────
@@ -624,10 +640,10 @@ object ArtistPages {
     /** The songs of the releases [ids], in that order, each once. */
     fun songsOf(ids: List<String>): List<Song> {
         val records = records(ids)
-        return ids.flatMap { id -> if (id.startsWith(NEW)) newSongs(id.removePrefix(NEW)) else records[id]?.let { songs(id, it) }.orEmpty() }.distinctBy { it.videoId }
+        return ids.flatMap { id -> if (id.startsWith(NEW)) newSongs(id.removePrefix(NEW)) else records[id]?.let { songs(id, it, includeMissing = false) }.orEmpty() }.distinctBy { it.videoId }
     }
 
-    private fun songs(id: String, o: JSONObject): List<Song> {
+    internal fun songs(id: String, o: JSONObject, includeMissing: Boolean = false): List<Song> {
         val album = o.optString("t")
         val by = o.optString("a")
         val cover = SeriesCatalog.anyUrl(o.text("c"))
@@ -656,7 +672,16 @@ object ArtistPages {
                     videoId = video, title = title, artist = by, thumbnailUrl = cover,
                     durationText = length, albumName = album, albumId = RELEASE + id, trackNumber = number,
                 )
-                else -> null
+                else -> if (!includeMissing || title.isBlank()) null else com.music.bitchord.data.AlbumReference.missing(
+                    place = "ap|" + id,
+                    at = "${t.optInt("d", 1)}:$number:${title.hashCode().toString(16)}:$i",
+                    title = title,
+                    artist = by,
+                    album = album,
+                    cover = cover,
+                    seconds = t.optInt("s", 0).takeIf { it > 0 },
+                    number = number,
+                )
             }
         }
         // A concert there is only the film of: its sound is the album.
@@ -703,7 +728,7 @@ object ArtistPages {
             title = o.optString("t").let { if (o.optJSONArray("tr").objects().any { t -> t.text("p")?.let { p -> nfc(p) in ArtistFolders.moved() } == true }) ArtistFolders.whole(it) else it },
             subtitle = listOfNotNull(o.text("a"), o.text("d")?.take(4)).joinToString(" · "),
             cover = cover,
-            songs = songs(id, o).distinctBy { it.videoId },
+            songs = songs(id, o, includeMissing = true).distinctBy { it.videoId },
             sections = if (films.isEmpty()) emptyList() else listOf(HomeShelf(labels.videos, films, layout = ShelfLayout.VIDEO)),
         )
     }
