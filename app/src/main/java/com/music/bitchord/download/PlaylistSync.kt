@@ -29,6 +29,7 @@ import com.music.bitchord.R
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.LikeState
 import com.music.bitchord.data.LikedMusicCache
+import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.library.LikeBook
 import com.music.bitchord.data.library.LikeHistory
@@ -37,13 +38,16 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 
 /**
@@ -104,11 +108,17 @@ object PlaylistSync {
      */
     private const val LIKED_SETTLE_SECONDS = 20L
 
+    /** BitChord Audio: grace period before deleting an unliked song's download (re-liking cancels it). */
+    internal const val UNLIKE_DELETE_DELAY_MS = 10_000L
+
     /** Between requests for pages and for playlists: none of this is in a hurry. */
     private const val PAUSE_MILLIS = 400L
 
     /** One check at a time, however many of the triggers fire together. */
     private val running = Mutex()
+
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("PlaylistSync"))
+    private val pendingUnlikes = ConcurrentHashMap<String, Job>()
 
     /** Whether either setting wants checks run at all. */
     private val enabled: Boolean
@@ -121,7 +131,6 @@ object PlaylistSync {
      * that reason: switches that default to off should cost a launch nothing.
      */
     fun init(app: Application) {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("PlaylistSync"))
         scope.launch {
             var was: Pair<Boolean, Boolean>? = null
             AppSettings.syncDownloadedPlaylists
@@ -147,18 +156,57 @@ object PlaylistSync {
                 }
         }
         scope.launch {
-            // Anything that turns a song liked, from any surface: the player,
+            // Anything that turns a song liked or unliked, from any surface: the player,
             // a menu, the notification. A rating read off the library or a
             // menu counts too, which costs one page at most and is how a like
             // made on another device gets noticed while the app is open.
             var before = LikeState.overrides.value
             LikeState.overrides.collect { now ->
-                val newlyLiked = now.any { (id, status) ->
+                val newlyLikedIds = now.filter { (id, status) ->
                     status == LikeStatus.LIKE && before[id] != LikeStatus.LIKE
-                }
+                }.keys
+                val likedCollection = Downloads.collections.value[YtMusicRepository.LIKED_MUSIC]?.videoIds.orEmpty()
+                val newlyUnlikedIds = now.filter { (id, status) ->
+                    status == LikeStatus.INDIFFERENT && before[id] != LikeStatus.INDIFFERENT &&
+                        (before[id] == LikeStatus.LIKE || LikedMusicCache.wasUnliked(id) || id in likedCollection)
+                }.keys
                 before = now
-                if (newlyLiked && AppSettings.downloadLikedSongs.value) checkLikedSoon(app)
+                for (id in newlyLikedIds) cancelPendingUnlike(id)
+                if (newlyLikedIds.isNotEmpty() && AppSettings.downloadLikedSongs.value) checkLikedSoon(app)
+                if (AppSettings.downloadLikedSongs.value) {
+                    for (id in newlyUnlikedIds) scheduleUnlikeDelete(app, id)
+                }
             }
+        }
+        scope.launch {
+            // BitChord Audio: local-only likes (pCloud / JioSaavn) don't go through LikeState.overrides.
+            var beforeLocal = LocalLikes.liked.value.keys
+            var firstEmission = true
+            LocalLikes.liked.collect { now ->
+                val current = now.keys
+                if (firstEmission) {
+                    firstEmission = false
+                    beforeLocal = current
+                    return@collect
+                }
+                val added = current - beforeLocal
+                val removed = beforeLocal - current
+                beforeLocal = current
+                for (id in added) cancelPendingUnlike(id)
+                if (AppSettings.downloadLikedSongs.value) {
+                    for (id in removed) scheduleUnlikeDelete(app, id)
+                }
+            }
+        }
+        scope.launch {
+            // BitChord Audio: clean up old unliked downloads once downloads and likes are loaded.
+            if (!AppSettings.downloadLikedSongs.value) return@launch
+            Downloads.saved.first { it.isNotEmpty() }
+            LikedMusicCache.likedIds.combine(LikeBook.version) { yt, _ -> LikeBook.leads || yt.isNotEmpty() }
+                .first { it }
+            delay(15_000L)
+            runCatching { pruneUnlikedDownloads(app, "startup") }
+                .onFailure { Log.w(TAG, "unliked downloads startup prune failed: ${it.message}") }
         }
         LikedMusicCache.onWalked = { songs ->
             scope.launch {
@@ -329,6 +377,9 @@ object PlaylistSync {
             )
         }
         likedListed(context, existing, listing, approved, announce = !newestOnly)
+        if (!newestOnly && listing.complete && listing.songs.isNotEmpty()) {
+            pruneUnlikedDownloadsLocked(context, "liked-walk")
+        }
         return listing.complete
     }
 
@@ -341,6 +392,123 @@ object PlaylistSync {
         running.withLock {
             val existing = Downloads.collections.value[YtMusicRepository.LIKED_MUSIC]
             likedListed(context, existing, Listing(songs, complete = true), approved = false, announce = true)
+            if (songs.isNotEmpty()) pruneUnlikedDownloadsLocked(context, "liked-walk")
+        }
+    }
+
+    // ---- Unlike grace cleanup & old unliked pruning ------------------------
+
+    /** BitChord Audio: reusable cancellable grace timer (also unit-tested with virtual time). */
+    internal fun scheduleGraceJob(
+        targetScope: CoroutineScope,
+        jobs: ConcurrentHashMap<String, Job>,
+        id: String,
+        delayMs: Long,
+        action: suspend () -> Unit,
+    ): Job {
+        jobs.remove(id)?.cancel()
+        lateinit var created: Job
+        created = targetScope.launch {
+            try {
+                delay(delayMs)
+                action()
+            } finally {
+                jobs.remove(id, created)
+            }
+        }
+        jobs[id] = created
+        return created
+    }
+
+    private fun cancelPendingUnlike(id: String) {
+        val group = setOf(id) + runCatching { LocalLikes.heartCopiesOf(id) }.getOrDefault(emptySet())
+        for (c in group) pendingUnlikes.remove(c)?.cancel()
+    }
+
+    private fun isStillLiked(id: String): Boolean {
+        if (LocalLikes.hasLike(id)) return true
+        if (LocalLikes.heartsOf(id).any(LocalLikes::hasLike)) return true
+        if (LocalLikes.sameAs(id).any { it != id && LocalLikes.hasLike(it) }) return true
+        val song = Downloads.recordedSong(id)
+        if (song != null && com.music.bitchord.data.AlbumAppearances.likedCopy(song) != null) return true
+        return false
+    }
+
+    private fun scheduleUnlikeDelete(context: Context, id: String, delayMs: Long = UNLIKE_DELETE_DELAY_MS) {
+        scheduleGraceJob(scope, pendingUnlikes, id, delayMs) {
+            if (!AppSettings.downloadLikedSongs.value) return@scheduleGraceJob
+            val group = linkedSetOf(id)
+            runCatching { LocalLikes.heartCopiesOf(id) }.getOrNull()?.let(group::addAll)
+            DownloadedCopies.foundFor(id)?.let(group::add)
+            if (group.any(::isStillLiked)) return@scheduleGraceJob
+
+            val saved = Downloads.saved.value
+            val downloadedCandidates = LinkedHashSet<String>()
+            for (c in group) if (c in saved) downloadedCandidates += c
+            Downloads.localCopyOf(id)?.let { uri ->
+                for ((ownerId, ownerUri) in saved) {
+                    if (ownerUri == uri && !isStillLiked(ownerId)) downloadedCandidates += ownerId
+                }
+            }
+            val toDelete = Downloads.unsharedDownloads(
+                candidates = downloadedCandidates,
+                ignoredCollectionId = YtMusicRepository.LIKED_MUSIC,
+                collections = Downloads.collections.value,
+                saved = saved,
+            )
+            Downloads.removeFromCollection(YtMusicRepository.LIKED_MUSIC, group + toDelete)
+            if (toDelete.isNotEmpty()) {
+                val gone = Downloads.deleteAll(context, toDelete)
+                Log.d(TAG, "unlike cleanup: deleted ${gone.size} file(s) for $id after ${delayMs / 1000}s (${gone.joinToString()})")
+            }
+        }
+    }
+
+    /**
+     * BitChord Audio: pure selector for old unliked downloads to remove. Only targets tracks
+     * listed in Liked Music or explicitly unliked; standalone manual downloads are never touched.
+     */
+    internal fun unlikedDownloadsToPrune(
+        likedCollectionIds: Collection<String>,
+        saved: Map<String, String>,
+        collections: Map<String, SavedCollection>,
+        isExplicitlyUnliked: (String) -> Boolean,
+        isLiked: (String) -> Boolean,
+    ): Pair<Set<String>, Set<String>> {
+        val candidates = likedCollectionIds.toMutableSet()
+        for (id in saved.keys) if (isExplicitlyUnliked(id)) candidates += id
+        val unliked = candidates.filterNot(isLiked).toSet()
+        val toDelete = Downloads.unsharedDownloads(unliked, YtMusicRepository.LIKED_MUSIC, collections, saved)
+        val toDrop = likedCollectionIds.filterTo(LinkedHashSet()) { it in unliked }
+        return toDelete to toDrop
+    }
+
+    internal suspend fun pruneUnlikedDownloads(context: Context, reason: String) {
+        running.withLock { pruneUnlikedDownloadsLocked(context, reason) }
+    }
+
+    private suspend fun pruneUnlikedDownloadsLocked(context: Context, reason: String) {
+        if (!AppSettings.downloadLikedSongs.value) return
+        val saved = Downloads.saved.value
+        if (saved.isEmpty()) return
+        if (!LikeBook.leads && LikedMusicCache.likedIds.value.size < 10) return
+        val collections = Downloads.collections.value
+        val likedIds = collections[YtMusicRepository.LIKED_MUSIC]?.videoIds.orEmpty()
+        val localUnlikes = LocalLikes.unlikes()
+        val (rawDelete, rawDrop) = unlikedDownloadsToPrune(
+            likedCollectionIds = likedIds,
+            saved = saved,
+            collections = collections,
+            isExplicitlyUnliked = { id -> LikedMusicCache.wasUnliked(id) || id in localUnlikes },
+            isLiked = ::isStillLiked,
+        )
+        val waiting = pendingUnlikes.keys
+        val toDelete = rawDelete - waiting
+        val toDrop = rawDrop - waiting
+        if (toDrop.isNotEmpty()) Downloads.removeFromCollection(YtMusicRepository.LIKED_MUSIC, toDrop)
+        val gone = if (toDelete.isNotEmpty()) Downloads.deleteAll(context, toDelete) else emptySet()
+        if (gone.isNotEmpty() || toDrop.isNotEmpty()) {
+            Log.d(TAG, "unliked downloads prune ($reason): deleted ${gone.size}/${toDelete.size} file(s), dropped ${toDrop.size} from Liked Music")
         }
     }
 

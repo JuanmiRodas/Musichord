@@ -730,6 +730,18 @@ object Downloads {
         recordCollections { it - id }
     }
 
+    /** BitChord Audio: drop [videoIds] from collection [id] without touching any other collection. */
+    fun removeFromCollection(id: String, videoIds: Collection<String>) {
+        if (videoIds.isEmpty()) return
+        val drop = videoIds.toHashSet()
+        recordCollections { current ->
+            val existing = current[id] ?: return@recordCollections current
+            val kept = existing.videoIds.filterNot { it in drop }
+            if (kept.size == existing.videoIds.size) current
+            else current + (id to existing.copy(videoIds = kept))
+        }
+    }
+
     /**
      * Delete every file downloaded for release [id] and drop the record of it.
      *
@@ -766,9 +778,26 @@ object Downloads {
         saved: Map<String, String>,
     ): List<String> {
         val record = collections[id] ?: return emptyList()
-        val others = collections.values.filter { it.id != id }.flatMapTo(HashSet()) { it.videoIds }
-        val otherFiles = others.mapNotNullTo(HashSet()) { saved[it] }
-        return record.videoIds.filter { it !in others && saved[it] !in otherFiles }
+        return unsharedDownloads(record.videoIds, id, collections, saved).toList()
+    }
+
+    /**
+     * BitChord Audio: the subset of [candidates] currently downloaded in [saved] whose id and file
+     * URI are not listed by any collection other than [ignoredCollectionId].
+     */
+    internal fun unsharedDownloads(
+        candidates: Collection<String>,
+        ignoredCollectionId: String,
+        collections: Map<String, SavedCollection>,
+        saved: Map<String, String>,
+    ): Set<String> {
+        if (candidates.isEmpty() || saved.isEmpty()) return emptySet()
+        val keptIds = collections.values.filter { it.id != ignoredCollectionId }.flatMapTo(HashSet()) { it.videoIds }
+        val keptFiles = keptIds.mapNotNullTo(HashSet()) { saved[it] }
+        return candidates.filterTo(LinkedHashSet()) { id ->
+            val file = saved[id] ?: return@filterTo false
+            id !in keptIds && file !in keptFiles
+        }
     }
 
     /**
@@ -1497,7 +1526,7 @@ object Downloads {
 
     // ---- fork: draining without the service ----------------------------------------
 
-    private val ownScope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate + com.music.bitchord.data.JobCost("Downloads"))
+    private val ownScope by lazy { kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + Dispatchers.Main.immediate + com.music.bitchord.data.JobCost("Downloads")) }
 
     @Volatile private var inApp: Job? = null
 

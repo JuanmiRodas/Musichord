@@ -1,16 +1,21 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.YtMusicRepository.SongPage
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.download.Downloads
 import com.music.bitchord.download.PlaylistSync
 import com.music.bitchord.download.SavedCollection
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * What decides which tracks a playlist check fetches. All of it fails quietly: a
@@ -129,5 +134,66 @@ class PlaylistSyncTest {
         )
         val saved = mapOf("video" to "file:x", "track" to "file:x", "a" to "file:a")
         assertEquals(listOf("a"), Downloads.tracksOnlyIn("one", collections, saved))
+    }
+
+    @Test
+    fun `unsharedDownloads excludes tracks listed in another downloaded playlist or album`() {
+        val collections = mapOf(
+            YtMusicRepository.LIKED_MUSIC to record(YtMusicRepository.LIKED_MUSIC, "a", "b", "video"),
+            "VLPL_OTHER" to record("VLPL_OTHER", "b", "track"),
+        )
+        val saved = mapOf("a" to "file:a", "b" to "file:b", "video" to "file:x", "track" to "file:x")
+        val result = Downloads.unsharedDownloads(listOf("a", "b", "video", "missing"), YtMusicRepository.LIKED_MUSIC, collections, saved)
+        assertEquals(setOf("a"), result)
+    }
+
+    @Test
+    fun `unlikedDownloadsToPrune deletes old unliked files while keeping liked, shared, and manual downloads`() {
+        val collections = mapOf(
+            YtMusicRepository.LIKED_MUSIC to record(YtMusicRepository.LIKED_MUSIC, "liked", "unliked_old", "shared_unliked"),
+            "MPREb_ALBUM" to record("MPREb_ALBUM", "shared_unliked", playlist = false),
+        )
+        val saved = mapOf(
+            "liked" to "file:liked",
+            "unliked_old" to "file:old",
+            "shared_unliked" to "file:shared",
+            "explicit_unliked" to "file:exp",
+            "manual_only" to "file:manual",
+        )
+        val (toDelete, toDrop) = PlaylistSync.unlikedDownloadsToPrune(
+            likedCollectionIds = collections.getValue(YtMusicRepository.LIKED_MUSIC).videoIds,
+            saved = saved,
+            collections = collections,
+            isExplicitlyUnliked = { it == "explicit_unliked" },
+            isLiked = { it == "liked" },
+        )
+        assertEquals(setOf("unliked_old", "explicit_unliked"), toDelete)
+        assertEquals(setOf("unliked_old", "shared_unliked"), toDrop)
+    }
+
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    @Test
+    fun `pending unlike deletion cancels cleanly when re-liked before 10s grace window expires`() = runTest {
+        val jobs = ConcurrentHashMap<String, Job>()
+        var deleted = false
+        PlaylistSync.scheduleGraceJob(this, jobs, "song1", PlaylistSync.UNLIKE_DELETE_DELAY_MS) { deleted = true }
+        advanceTimeBy(9_000L)
+        runCurrent()
+        assertFalse(deleted)
+        // Re-liked at 9s cancels pending deletion
+        jobs.remove("song1")?.cancel()
+        advanceTimeBy(5_000L)
+        runCurrent()
+        assertFalse(deleted)
+
+        // When not re-liked, deletes at 10s
+        PlaylistSync.scheduleGraceJob(this, jobs, "song2", PlaylistSync.UNLIKE_DELETE_DELAY_MS) { deleted = true }
+        advanceTimeBy(9_999L)
+        runCurrent()
+        assertFalse(deleted)
+        advanceTimeBy(1L)
+        runCurrent()
+        assertTrue(deleted)
+        assertTrue(jobs.isEmpty())
     }
 }
