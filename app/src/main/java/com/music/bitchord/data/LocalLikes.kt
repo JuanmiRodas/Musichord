@@ -90,7 +90,16 @@ object LocalLikes {
     val liked: StateFlow<Map<String, Song>> = _liked.asStateFlow()
 
     /** Songs seen in the queue, so a heart on one knows its name. Not stored. */
+    private const val MAX_SEEN = 1_000
     private val seen = java.util.concurrent.ConcurrentHashMap<String, Song>()
+
+    private fun noteSeen(song: Song) {
+        if (seen.size >= MAX_SEEN && !seen.containsKey(song.videoId)) seen.clear()
+        seen[song.videoId] = song
+    }
+
+    /** BitChord Audio: counts of in-memory seen/found/places maps (for the memory census). */
+    fun cacheCounts(): Triple<Int, Int, Int> = Triple(seen.size, found.size, places.size)
 
     /** BitChord Audio: a song played lately by its id (what was un-liked, when Liked Music hasn't it). */
     fun seenSong(id: String): Song? = seen[id]
@@ -129,7 +138,7 @@ object LocalLikes {
 
     /** [replacement] played in [original]'s place: a heart on it is a heart on [original]. */
     fun link(replacement: Song, original: Song) {
-        seen[replacement.videoId] = replacement
+        noteSeen(replacement)
         if (replacement.videoId == original.videoId || !isYouTubeId(original.videoId)) return
         if (com.music.bitchord.data.sources.NotSame.blocked(replacement.videoId, original.videoId)) return
         if (_links.value[replacement.videoId] == original.videoId) return
@@ -326,7 +335,7 @@ object LocalLikes {
 
     /** A song seen playing, so a heart tapped on it knows its name. */
     fun saw(song: Song) {
-        seen[song.videoId] = song
+        noteSeen(song)
     }
 
     fun songFor(id: String): Song? =

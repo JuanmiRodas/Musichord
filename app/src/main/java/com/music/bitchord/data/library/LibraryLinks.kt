@@ -159,6 +159,14 @@ object LibraryLinks {
     private val NONE = Rec("", "", 0.0, 0, "", "", null, emptyList(), emptyList(), emptyList())
     private val cache = object : android.util.LruCache<String, Rec>(6000) {}
 
+    /** BitChord Audio: cached recording lookups (for the memory census). */
+    fun cacheSize(): Int = cache.size()
+
+    /** BitChord Audio: evicts cached recording lookups under memory pressure. */
+    fun clearCache() {
+        cache.evictAll()
+    }
+
     @OptIn(kotlinx.coroutines.FlowPreview::class)
     fun init(context: Context) {
         if (dir != null) return

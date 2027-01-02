@@ -216,6 +216,16 @@ object MemoryWatch {
             runCatching { est("local likes", LocalLikes.liked.value.values) }.getOrDefault("local likes ?"),
             runCatching { est("offline lists", OfflinePlaylists.playlists.value.flatMap { it.songs }) }.getOrDefault("offline lists ?"),
             runCatching { est("downloads", com.music.bitchord.download.Downloads.savedMetadataSongs()) }.getOrDefault("downloads ?"),
+            runCatching { "key cache ${com.music.bitchord.data.sources.OwnFileMatcher.keyCacheSize()}" }.getOrDefault("key cache ?"),
+            runCatching { "person memo ${com.music.bitchord.data.OwnLibrary.personMemoSize()}" }.getOrDefault("person memo ?"),
+            runCatching { "link cache ${com.music.bitchord.data.library.LibraryLinks.cacheSize()}" }.getOrDefault("link cache ?"),
+            runCatching {
+                val (s, f, _) = LocalLikes.cacheCounts()
+                "local seen/found $s/$f"
+            }.getOrDefault("local seen/found ?"),
+            runCatching { "audio checks ${com.music.bitchord.playback.smart.AudioCheck.verdictCount()}" }.getOrDefault("audio checks ?"),
+            runCatching { "video syncs ${com.music.bitchord.playback.smart.VideoAligner.syncCount()}" }.getOrDefault("video syncs ?"),
+            runCatching { "pCloud lists ${com.music.bitchord.data.webdav.PcloudApiBridge.listingCacheSize()}" }.getOrDefault("pCloud lists ?"),
         )
         TrackLog.d(
             "BitChord",
@@ -262,11 +272,20 @@ object MemoryWatch {
         else -> "Android's files"
     }
 
+    private fun releaseSoftCaches() {
+        runCatching { com.music.bitchord.data.sources.OwnFileMatcher.clearKeyCache() }
+        runCatching { com.music.bitchord.data.OwnLibrary.clearPersonMemo() }
+        runCatching { com.music.bitchord.data.library.LibraryLinks.clearCache() }
+        runCatching { com.music.bitchord.data.webdav.PcloudApiBridge.clearListingCache() }
+        runCatching { com.music.bitchord.data.webdav.PcloudAlbums.clearSearchCache() }
+    }
+
     /** BitChord Audio: the night is over — caches emptied, the matcher's index dropped, a collection asked for. */
     private fun afterNight(context: Context) {
         val before = usedMb()
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
         runCatching { com.music.bitchord.data.sources.OwnFileMatcher.releaseIndex() }
+        releaseSoftCaches()
         Runtime.getRuntime().gc()
         HeapCount.sayLast(context)
         TrackLog.d("BitChord", "night over: caches emptied ($before → ${usedMb()} MB); ${line()}")
@@ -278,6 +297,7 @@ object MemoryWatch {
         if (before < maxMb() * 65 / 100) return
         lastApp?.let { runCatching { coil3.SingletonImageLoader.get(it).memoryCache?.clear() } }
         runCatching { com.music.bitchord.data.sources.OwnFileMatcher.releaseIndex() }
+        releaseSoftCaches()
         Runtime.getRuntime().gc()
         TrackLog.d("BitChord", "room made for the night's next job ($before → ${usedMb()} MB)")
     }
@@ -285,6 +305,7 @@ object MemoryWatch {
     private fun freeCaches(context: Context) {
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
         runCatching { com.music.bitchord.data.catalog.CatalogStore.releaseParsed() }
+        releaseSoftCaches()
         TrackLog.d("BitChord", "picture caches let go of; ${line()}")
     }
 }

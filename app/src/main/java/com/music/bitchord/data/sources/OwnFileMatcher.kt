@@ -208,6 +208,14 @@ object OwnFileMatcher {
     /** BitChord Audio: names in the index and files under them (for the memory census). */
     fun indexSize(): Pair<Int, Int>? = indexed?.let { m -> m.size to m.values.sumOf { it.size } }
 
+    /** BitChord Audio: cached title key entries (for the memory census). */
+    fun keyCacheSize(): Int = allKeysCache.size
+
+    /** BitChord Audio: drops cached title keys under memory pressure. */
+    fun clearKeyCache() {
+        allKeysCache.clear()
+    }
+
     /** The alias tables' version the index was built with: new names, new index. */
     @Volatile
     private var indexedNames = -1

@@ -406,6 +406,7 @@ fun DetailScreen(
         LaunchedEffect(searching) { if (searching) series.onLoadAll() }
     }
     // BitChord Audio: a song of the album with no picture of its own shows the album's.
+    val numbered = page.type == BrowseType.ALBUM
     val rawSongs = remember(page.songs, page.thumbnailUrl, page.type) {
         val all = (page.songs as? UiState.Success)?.data.orEmpty()
         if (page.type != BrowseType.ALBUM) all else all.map { com.music.bitchord.data.covers.ReleaseCovers.inherit(it, page.thumbnailUrl) }
@@ -413,29 +414,41 @@ fun DetailScreen(
     // A folder keeps its own sort — the one its top bar menu sets — rather
     // than the per-page one a release takes.
     val folderSort = folder?.sort
-    val songs = remember(rawSongs, songSort, folderSort) {
-        if (folderSort != null) rawSongs.sortedForLibrary(folderSort) else rawSongs.sortedForDetail(songSort)
+    val songs = if (rawSongs.size <= 300 || (folderSort == null && songSort == SongSort.DEFAULT)) {
+        remember(rawSongs, songSort, folderSort) {
+            if (folderSort != null) rawSongs.sortedForLibrary(folderSort) else rawSongs.sortedForDetail(songSort)
+        }
+    } else {
+        androidx.compose.runtime.produceState(initialValue = rawSongs, rawSongs, songSort, folderSort) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                if (folderSort != null) rawSongs.sortedForLibrary(folderSort) else rawSongs.sortedForDetail(songSort)
+            }
+        }.value
     }
     // What a numbered row shows regardless of [songSort] — an album's track
     // numbers are the sleeve's own and must not relabel themselves to match
     // wherever a sort put the row. An album grouped off a device's files
     // numbers from its tags where they say, since a release with a track
     // missing must not renumber the rest.
-    val originalTrackNumbers = remember(rawSongs) {
-        val byTag = rawSongs.useTrackTags()
-        rawSongs.withIndex().associate { (i, s) -> s.videoId to ((if (byTag) s.trackNumber else null) ?: (i + 1)) }
+    val originalTrackNumbers = remember(rawSongs, numbered) {
+        if (!numbered) emptyMap() else {
+            val byTag = rawSongs.useTrackTags()
+            rawSongs.withIndex().associate { (i, s) -> s.videoId to ((if (byTag) s.trackNumber else null) ?: (i + 1)) }
+        }
     }
     val missingScope = rememberCoroutineScope()
     val missingContext = androidx.compose.ui.platform.LocalContext.current
     // BitChord Audio: an album of several discs, each disc's first track — where the
     // numbers start again at 1. Only when there are at least two discs.
-    val discStarts = remember(rawSongs) {
-        val starts = LinkedHashMap<String, Int>()
-        var disc = 0
-        rawSongs.forEachIndexed { i, s ->
-            if (i == 0 || s.trackNumber == 1) { disc++; starts[s.videoId] = disc }
+    val discStarts = remember(rawSongs, numbered) {
+        if (!numbered) emptyMap() else {
+            val starts = LinkedHashMap<String, Int>()
+            var disc = 0
+            rawSongs.forEachIndexed { i, s ->
+                if (i == 0 || s.trackNumber == 1) { disc++; starts[s.videoId] = disc }
+            }
+            if (disc >= 2 && rawSongs.first().trackNumber == 1) starts else emptyMap()
         }
-        if (disc >= 2 && rawSongs.first().trackNumber == 1) starts else emptyMap()
     }
     val isArtist = page.type == BrowseType.ARTIST
     // Whether the top release card's album is already saved isn't on the shelf
@@ -526,11 +539,21 @@ fun DetailScreen(
     // Each surviving row still knows where it sat in the full running order, so
     // an album's track numbers stay the album's rather than becoming positions
     // in the filtered list.
-    val matches = remember(songs, query) { songs.matching(query) }
+    val matches = if (query.isBlank() || songs.size <= 300) {
+        remember(songs, query) { songs.matching(query) }
+    } else {
+        androidx.compose.runtime.produceState(initialValue = emptyList<IndexedValue<Song>>(), songs, query) {
+            value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) {
+                songs.matching(query)
+            }
+        }.value
+    }
     // What a tap plays: the filtered set of tracks currently standing in the
-    // list. When no filter is active, matches contains the full running order
-    // and plays the complete release/playlist from the tapped position.
-    val queue = remember(matches) { matches.map { it.value } }
+    // list. When no filter is active, reuse songs directly instead of copying matches.
+    val queue = remember(songs, matches, query) {
+        if (query.isBlank()) songs else matches.map { it.value }
+    }
+    val isCurrentRow = remember(queue, currentSong) { playingRowMatcher(queue, currentSong) }
     val suggested = remember(page.suggestedSongs, query) {
         page.suggestedSongs.matching(query).map { it.value }
     }
@@ -932,8 +955,6 @@ fun DetailScreen(
                     // Every row on an album carries the same sleeve, which is
                     // already the largest thing on the page — Apple Music
                     // numbers those rows instead, and so does this.
-                    val numbered = page.type == BrowseType.ALBUM
-                    val isCurrentRow = playingRowMatcher(matches.map { it.value }, currentSong)
                     if (matches.isEmpty() && state.data.isNotEmpty()) {
                         item(key = "no-matches") {
                             MessageState(stringResource(R.string.nothing_matches, query))

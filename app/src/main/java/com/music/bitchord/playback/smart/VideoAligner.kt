@@ -111,6 +111,9 @@ object VideoAligner {
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default + com.music.bitchord.data.JobCost("VideoAligner"))
     private val results = ConcurrentHashMap<String, Timeline>()
+
+    /** BitChord Audio: stored video sync timelines (for the memory census). */
+    fun syncCount(): Int = results.size
     /** Pairs being aligned, or settled (aligned, or not the same music). */
     private val settled = ConcurrentHashMap.newKeySet<String>()
     /** When a pair last couldn't be tried (no audio for the song yet); asked again after a while. */

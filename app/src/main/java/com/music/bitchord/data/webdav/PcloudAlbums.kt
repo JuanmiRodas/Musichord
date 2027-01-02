@@ -66,6 +66,14 @@ object PcloudAlbums {
     private val albumSearchLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
     private const val MAX_ALBUM_SEARCH_CACHE = 1_000
 
+    /** BitChord Audio: cached album search entries (for the memory census). */
+    fun searchCacheSize(): Int = albumSearchCache.size
+
+    /** BitChord Audio: clears cached album search entries under memory pressure. */
+    fun clearSearchCache() {
+        albumSearchCache.clear()
+    }
+
     /** YouTube Music's album named like [song]'s, by its artist; null when none matches. */
     suspend fun youTubeAlbumId(song: Song): String? {
         val album = song.albumName?.takeIf { it.isNotBlank() } ?: return null

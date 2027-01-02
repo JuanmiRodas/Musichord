@@ -829,6 +829,14 @@ object OwnLibrary {
     }
 
     private val personMemo = java.util.concurrent.ConcurrentHashMap<Pair<String, String>, Boolean>()
+
+    /** BitChord Audio: cached samePerson entries (for the memory census). */
+    fun personMemoSize(): Int = personMemo.size
+
+    /** BitChord Audio: drops cached samePerson decisions under memory pressure. */
+    fun clearPersonMemo() {
+        personMemo.clear()
+    }
     private val BRACKETED = Regex("""[(（\[【]([^)）\]】]+)[)）\]】]?""")
     private val VOICE = Regex("""(?i)^\s*cv\s*[.:：]?\s*""")
 

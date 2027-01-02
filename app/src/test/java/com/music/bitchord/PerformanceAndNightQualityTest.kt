@@ -1,8 +1,13 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.OwnLibrary
 import com.music.bitchord.data.YtMusicRepository
+import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.data.webdav.LibraryQuality
+import com.music.bitchord.data.webdav.PcloudAlbums
+import com.music.bitchord.data.webdav.PcloudApiBridge
 import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -36,5 +41,17 @@ class PerformanceAndNightQualityTest {
         val result = YtMusicRepository.trackLinks("webdav:https://ewebdav.pcloud.com/Biblioteca/foo.mp3")
         assertTrue(result.isFailure)
         assertTrue(result.exceptionOrNull() is IllegalArgumentException)
+    }
+
+    @Test
+    fun `soft cache clear hooks reset counts to zero`() {
+        OwnFileMatcher.clearKeyCache()
+        OwnLibrary.clearPersonMemo()
+        PcloudApiBridge.clearListingCache()
+        PcloudAlbums.clearSearchCache()
+        assertEquals(0, OwnFileMatcher.keyCacheSize())
+        assertEquals(0, OwnLibrary.personMemoSize())
+        assertEquals(0, PcloudApiBridge.listingCacheSize())
+        assertEquals(0, PcloudAlbums.searchCacheSize())
     }
 }

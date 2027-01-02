@@ -46,6 +46,9 @@ object AudioCheck {
     enum class Verdict { SAME, DIFFERENT, UNKNOWN }
 
     private val verdicts = ConcurrentHashMap<String, Verdict>()
+
+    /** BitChord Audio: stored audio-check verdicts (for the memory census). */
+    fun verdictCount(): Int = verdicts.size
     /** The size of your file when it was heard: another size is another file. */
     private val heardSize = ConcurrentHashMap<String, Long>()
     /** The songs with a copy heard to be another recording. */

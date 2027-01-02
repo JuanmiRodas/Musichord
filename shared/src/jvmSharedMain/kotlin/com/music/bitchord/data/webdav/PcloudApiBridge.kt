@@ -344,6 +344,14 @@ object PcloudApiBridge {
         }
     }
 
+    /** BitChord Audio: cached PROPFIND folder listings (for the memory census). */
+    fun listingCacheSize(): Int = folderLists.size
+
+    /** BitChord Audio: clears cached PROPFIND folder listings under memory pressure. */
+    fun clearListingCache() {
+        folderLists.clear()
+    }
+
     private fun propfind(chain: Interceptor.Chain, request: Request, api: String, auth: String, path: String, bearer: String? = null): Response? {
         val depth = request.header("Depth") ?: "1"
         val base = request.url.newBuilder().encodedPath("/").build().toString().trimEnd('/')

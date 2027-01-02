@@ -1194,7 +1194,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val _history = MutableStateFlow<UiState<List<Song>>>(UiState.Loading)
     val history: StateFlow<UiState<List<Song>>> = combine(_history, com.music.bitchord.data.catalog.ListedNames.version) { state, _ ->
         if (state is UiState.Success) UiState.Success(com.music.bitchord.data.catalog.ListedNames.songs(state.data)) else state
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, _history.value)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, _history.value)
 
     /** BitChord Audio: the uploads on Home and in the history get their songs' names, looked up behind them. */
     private fun nameUploads() {
