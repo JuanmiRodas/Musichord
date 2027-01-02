@@ -151,6 +151,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
     private val releaseContext = MutableStateFlow(com.music.bitchord.data.library.NewReleasesFilter.Context())
     private val ytmSubscribedArtists = MutableStateFlow<Set<String>>(emptySet())
     private var ytmSubscribedFetched = false
+    private var releaseContextJob: Job? = null
 
     /** Home as drawn. BitChord Audio: without YouTube's cards of Liked Music; BitChord's is put in by [com.music.bitchord.data.HomeSections.withFavorites]. */
     val home: StateFlow<UiState<List<HomeShelf>>> = combine(
@@ -166,8 +167,9 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             state
         }
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, _home.value)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, _home.value)
 
+    @OptIn(FlowPreview::class)
     private fun observeReleaseContext() {
         viewModelScope.launch(Dispatchers.IO) {
             combine(
@@ -176,86 +178,97 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 com.music.bitchord.data.library.LibraryLinks.version,
                 _library,
                 ytmSubscribedArtists,
-            ) { _, _, _, _, _ -> Unit }.collect {
-                refreshKnownReleaseArtists()
-            }
+            ) { _, _, _, _, _ -> Unit }
+                .debounce(300)
+                .collectLatest {
+                    computeReleaseContext()
+                }
         }
     }
 
     private fun refreshKnownReleaseArtists() {
-        viewModelScope.launch(Dispatchers.IO) {
-            val followed = LinkedHashSet<String>()
-            val subscribed = LinkedHashSet<String>(ytmSubscribedArtists.value)
-            val listened = LinkedHashSet<String>()
-            val likedByArtist = LinkedHashMap<String, String>()
-            runCatching<Unit> {
-                val page = (_library.value as? UiState.Success)?.data
-                page?.shelves?.forEach { shelf ->
-                    val t = shelf.title.trim().lowercase()
-                    if (t == "subscriptions" || t == "artists" || t == "suscripciones" || t == "artistas") {
-                        shelf.items.forEach { item ->
-                            if (item.title.isNotBlank()) subscribed += item.title
-                        }
+        releaseContextJob?.cancel()
+        releaseContextJob = viewModelScope.launch(Dispatchers.IO) {
+            computeReleaseContext()
+        }
+    }
+
+    private suspend fun computeReleaseContext() {
+        val followed = LinkedHashSet<String>()
+        val subscribed = LinkedHashSet<String>(ytmSubscribedArtists.value)
+        val listened = LinkedHashSet<String>()
+        val likedByArtist = LinkedHashMap<String, String>()
+        runCatching<Unit> {
+            val page = (_library.value as? UiState.Success)?.data
+            page?.shelves?.forEach { shelf ->
+                val t = shelf.title.trim().lowercase()
+                if (t == "subscriptions" || t == "artists" || t == "suscripciones" || t == "artistas") {
+                    shelf.items.forEach { item ->
+                        if (item.title.isNotBlank()) subscribed += item.title
                     }
                 }
             }
-            if (subscribed.isEmpty() && _signedIn.value && !ytmSubscribedFetched) {
-                ytmSubscribedFetched = true
-                runCatching<Unit> {
-                    val items = YtMusicRepository.subscribedArtists()
-                    val names = items.mapNotNull { it.title.takeIf(String::isNotBlank) }.toSet()
-                    if (names.isNotEmpty()) {
-                        subscribed += names
-                        ytmSubscribedArtists.value = names
-                    }
-                }
-            }
-            runCatching {
-                val folders = com.music.bitchord.data.webdav.LibraryIndex.folders() +
-                    com.music.bitchord.data.library.LibraryLinks.folders()
-                com.music.bitchord.data.library.LibraryFiling.artistFolders(
-                    folders,
-                    com.music.bitchord.data.library.LibraryNames::isSeries,
-                ).forEach { f ->
-                    val leaf = f.substringAfterLast('/')
-                    if (leaf.isNotBlank()) followed += leaf
-                }
-            }
+        }
+        if (subscribed.isEmpty() && _signedIn.value && !ytmSubscribedFetched) {
+            ytmSubscribedFetched = true
             runCatching<Unit> {
-                val allLiked = LikedMusicCache.likedSongs.value + com.music.bitchord.data.LocalLikes.liked.value.values
-                allLiked.forEach { song ->
-                    if (song.artist.isBlank() || song.title.isBlank()) return@forEach
-                    val parts = com.music.bitchord.data.library.LibraryFiling.credited(song.artist)
-                        .ifEmpty { listOf(song.artist) }
-                    parts.forEach { part ->
-                        val k = com.music.bitchord.data.library.NewReleasesFilter.key(part)
+                val items = YtMusicRepository.subscribedArtists()
+                val names = items.mapNotNull { it.title.takeIf(String::isNotBlank) }.toSet()
+                if (names.isNotEmpty()) {
+                    subscribed += names
+                    ytmSubscribedArtists.value = names
+                }
+            }
+        }
+        runCatching {
+            val folders = com.music.bitchord.data.webdav.LibraryIndex.folders() +
+                com.music.bitchord.data.library.LibraryLinks.folders()
+            com.music.bitchord.data.library.LibraryFiling.artistFolders(
+                folders,
+                com.music.bitchord.data.library.LibraryNames::isSeries,
+            ).forEach { f ->
+                val leaf = f.substringAfterLast('/')
+                if (leaf.isNotBlank()) followed += leaf
+            }
+        }
+        runCatching<Unit> {
+            val allLiked = LikedMusicCache.likedSongs.value + com.music.bitchord.data.LocalLikes.liked.value.values
+            allLiked.forEach { song ->
+                if (song.artist.isBlank() || song.title.isBlank()) return@forEach
+                val parts = com.music.bitchord.data.library.LibraryFiling.credited(song.artist)
+                    .ifEmpty { listOf(song.artist) }
+                parts.forEach { part ->
+                    com.music.bitchord.data.library.NewReleasesFilter.artistKeys(part).forEach { k ->
                         if (k.isNotEmpty() && k !in likedByArtist) {
                             likedByArtist[k] = song.title
                         }
                     }
                 }
             }
-            runCatching<Unit> {
-                ListeningStats.summary(ReplayPeriod.THIS_MONTH).artists.forEach { a ->
-                    if (a.title.isNotBlank()) listened += a.title
-                }
-                ListeningStats.summary(ReplayPeriod.ALL_TIME).artists.forEach { a ->
-                    if (a.title.isNotBlank()) listened += a.title
-                }
-            }
-            val app = getApplication<android.app.Application>()
-            releaseContext.value = com.music.bitchord.data.library.NewReleasesFilter.Context(
-                followedArtists = followed,
-                subscribedArtists = subscribed,
-                likedSongByArtist = likedByArtist,
-                listenedArtists = listened,
-                reasonLikedSong = { title -> app.getString(R.string.new_releases_reason_liked_song, title) },
-                reasonFollowed = { artist -> app.getString(R.string.new_releases_reason_followed, artist) },
-                reasonLibrary = { artist -> app.getString(R.string.new_releases_reason_library, artist) },
-                reasonListened = { artist -> app.getString(R.string.new_releases_reason_listened, artist) },
-                reasonNewYtm = app.getString(R.string.new_releases_reason_ytm),
-            )
         }
+        runCatching<Unit> {
+            ListeningStats.summary(ReplayPeriod.THIS_MONTH).artists.forEach { a ->
+                if (a.title.isNotBlank()) listened += a.title
+            }
+            ListeningStats.summary(ReplayPeriod.ALL_TIME).artists.forEach { a ->
+                if (a.title.isNotBlank()) listened += a.title
+            }
+        }
+        val app = getApplication<android.app.Application>()
+        val nextCtx = com.music.bitchord.data.library.NewReleasesFilter.Context(
+            followedArtists = followed,
+            subscribedArtists = subscribed,
+            likedSongByArtist = likedByArtist,
+            listenedArtists = listened,
+            reasonLikedSong = { title -> app.getString(R.string.new_releases_reason_liked_song, title) },
+            reasonFollowed = { artist -> app.getString(R.string.new_releases_reason_followed, artist) },
+            reasonLibrary = { artist -> app.getString(R.string.new_releases_reason_library, artist) },
+            reasonListened = { artist -> app.getString(R.string.new_releases_reason_listened, artist) },
+            reasonNewYtm = app.getString(R.string.new_releases_reason_ytm),
+        )
+        // Warm O(1) lookup index on Dispatchers.IO so filtering never builds it on UI thread.
+        nextCtx.allKnownKeys
+        releaseContext.value = nextCtx
     }
 
 
@@ -300,7 +313,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.music.bitchord.data.library.NewReleasesFilter.version,
     ) { picks, _ ->
         com.music.bitchord.data.library.NewReleasesFilter.filterTopPicks(picks)
-    }.stateIn(viewModelScope, SharingStarted.Eagerly, null)
+    }.flowOn(Dispatchers.Default).stateIn(viewModelScope, SharingStarted.Eagerly, null)
     private val _topPicksLoading = MutableStateFlow(false)
     val topPicksLoading: StateFlow<Boolean> = _topPicksLoading.asStateFlow()
     private var topPicksJob: Job? = null

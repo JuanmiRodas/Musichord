@@ -153,4 +153,47 @@ class NewReleasesFilterTest {
         assertEquals("Porque escuchas a Vetusta Morla", out[3].reason)
         assertEquals("Novedad en YouTube Music", out[4].reason)
     }
+
+    @Test
+    fun `matches bilingual artists in O(1) without samePerson scan`() {
+        val ctx = NewReleasesFilter.Context(
+            followedArtists = setOf("Tatsuro Yamashita (山下達郎)"),
+            likedSongByArtist = mapOf("Aki Okui (奥井亜紀)" to "Rinbu -revolution-"),
+        )
+        val shelf = HomeShelf(
+            title = "New albums & singles",
+            items = listOf(
+                album("1", "Softly", "Album • Tatsuro Yamashita • 2022"),
+                album("2", "For You", "Album • 山下達郎 • 1982"),
+                album("3", "Time", "Single • Aki Okui • 2026"),
+                album("4", "Other", "Single • Stranger • 2026"),
+            ),
+        )
+        val out = NewReleasesFilter.filter(
+            listOf(shelf),
+            ctx = ctx,
+            cfg = NewReleasesFilter.Config(onlyFollowed = true, hideAi = true),
+        ).single().items
+        assertEquals(listOf("1", "2", "3"), out.map { it.browseId })
+        assertEquals("Porque tienes música de Tatsuro Yamashita en Biblioteca", out[0].reason)
+        assertEquals("Porque tienes música de 山下達郎 en Biblioteca", out[1].reason)
+        assertEquals("Porque te gusta «Rinbu -revolution-»", out[2].reason)
+    }
+
+    @Test
+    fun `filters 100 releases against 3000 known artists quickly without ANR`() {
+        val known = (1..3000).map { "Known Artist $it (アーティスト$it)" }.toSet()
+        val ctx = NewReleasesFilter.Context(followedArtists = known)
+        val items = (1..100).map { album("MPREb_$it", "Release $it", "Album • Unfollowed Artist $it • 2026") }
+        val shelf = HomeShelf(title = "New albums & singles", items = items)
+        val startMs = System.nanoTime() / 1_000_000L
+        val out = NewReleasesFilter.filter(
+            listOf(shelf),
+            ctx = ctx,
+            cfg = NewReleasesFilter.Config(onlyFollowed = true, hideAi = true),
+        )
+        val elapsedMs = System.nanoTime() / 1_000_000L - startMs
+        assertTrue(out.single().items.isEmpty())
+        assertTrue("Expected fast O(1) filter (<1000ms), took ${elapsedMs}ms", elapsedMs < 1000L)
+    }
 }

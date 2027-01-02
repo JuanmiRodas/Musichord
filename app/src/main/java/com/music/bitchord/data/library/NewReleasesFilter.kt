@@ -62,6 +62,39 @@ object NewReleasesFilter {
                 addAll(listenedArtists)
                 addAll(likedSongByArtist.keys)
             }
+
+        internal val likedSongByKey: Map<String, String> by lazy {
+            buildMap {
+                for ((rawKey, song) in likedSongByArtist) {
+                    if (rawKey.isBlank() || song.isBlank()) continue
+                    putIfAbsent(rawKey, song)
+                    val norm = key(rawKey)
+                    if (norm.isNotEmpty()) putIfAbsent(norm, song)
+                    for (ak in artistKeys(rawKey)) putIfAbsent(ak, song)
+                }
+            }
+        }
+
+        internal val subscribedKeys: Set<String> by lazy {
+            subscribedArtists.flatMapTo(HashSet()) { artistKeys(it) }
+        }
+
+        internal val followedKeys: Set<String> by lazy {
+            followedArtists.flatMapTo(HashSet()) { artistKeys(it) }
+        }
+
+        internal val listenedKeys: Set<String> by lazy {
+            listenedArtists.flatMapTo(HashSet()) { artistKeys(it) }
+        }
+
+        internal val allKnownKeys: Set<String> by lazy {
+            HashSet<String>(subscribedKeys.size + followedKeys.size + listenedKeys.size + likedSongByKey.size).apply {
+                addAll(subscribedKeys)
+                addAll(followedKeys)
+                addAll(listenedKeys)
+                addAll(likedSongByKey.keys)
+            }
+        }
     }
 
     private var prefs: SharedPreferences? = null
@@ -122,6 +155,36 @@ object NewReleasesFilter {
             .lowercase(Locale.ROOT)
             .replace(Regex("""[^\p{L}\p{N}]+"""), "")
 
+    /**
+     * BitChord Audio: expands an artist name or bilingual credit into normalized O(1) lookup keys
+     * (full, Latin, CJK, and official Latin alias when present).
+     */
+    internal fun artistKeys(name: String): Set<String> {
+        val trimmed = name.trim()
+        if (trimmed.isEmpty()) return emptySet()
+        val out = LinkedHashSet<String>(6)
+        val parts = LibraryFiling.credited(trimmed).ifEmpty { listOf(trimmed) }
+        fun addVariants(raw: String) {
+            val k = key(raw)
+            if (k.isNotEmpty()) out += k
+            out.addAll(OwnLibrary.artistIndexKeys(raw))
+        }
+        addVariants(trimmed)
+        for (part in parts) {
+            val p = part.trim()
+            if (p.isEmpty()) continue
+            addVariants(p)
+            val official = runCatching {
+                com.music.bitchord.data.names.OfficialNames
+                    .get(com.music.bitchord.data.names.OfficialNames.Kind.ARTIST, p, null)
+                    ?.takeIf { it.source.official }
+                    ?.latin
+            }.getOrNull()
+            if (!official.isNullOrBlank()) addVariants(official)
+        }
+        return out
+    }
+
     internal fun titleArtistKey(title: String, artist: String): String =
         "${key(title)}|${key(artist)}"
 
@@ -177,14 +240,9 @@ object NewReleasesFilter {
         return parts.any { it in cfg.dismissedArtists }
     }
 
-    internal fun matchesKnownArtist(artist: String, knownKeys: Set<String>, knownRaw: Collection<String>): Boolean {
+    internal fun matchesKnownArtist(artist: String, knownKeys: Set<String>): Boolean {
         if (artist.isBlank() || knownKeys.isEmpty()) return false
-        val primary = LibraryFiling.credited(artist).ifEmpty { listOf(artist) }
-        for (part in primary) {
-            val k = key(part)
-            if (k.isNotEmpty() && k in knownKeys) return true
-        }
-        return primary.any { part -> knownRaw.any { OwnLibrary.samePerson(part, it) } }
+        return artistKeys(artist).any { it in knownKeys }
     }
 
     internal fun reasonFor(item: ShelfItem, ctx: Context): String {
@@ -195,40 +253,41 @@ object NewReleasesFilter {
             emptyList()
         }
         val normParts = artistParts(item)
+        val partKeys = primaryParts.map { it to artistKeys(it) }
+        val allItemKeys = LinkedHashSet<String>().apply {
+            addAll(normParts)
+            for ((_, keys) in partKeys) addAll(keys)
+        }
 
         // 1. Liked song by this artist
-        for (p in normParts) {
-            ctx.likedSongByArtist[p]?.takeIf { it.isNotBlank() }?.let { songTitle ->
+        for (k in allItemKeys) {
+            ctx.likedSongByKey[k]?.takeIf { it.isNotBlank() }?.let { songTitle ->
                 return ctx.reasonLikedSong(songTitle)
             }
         }
         // 2. YouTube Music subscribed artist
-        val subscribedKeys = ctx.subscribedArtists.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
-        for ((idx, part) in primaryParts.withIndex()) {
-            val k = key(part)
-            if ((k.isNotEmpty() && k in subscribedKeys) || ctx.subscribedArtists.any { OwnLibrary.samePerson(part, it) }) {
+        for ((idx, entry) in partKeys.withIndex()) {
+            val (part, keys) = entry
+            if (keys.any { it in ctx.subscribedKeys }) {
                 return ctx.reasonFollowed(part.ifBlank { artistDisplay })
             }
-            if (idx == 0 && normParts.any { it in subscribedKeys }) {
+            if (idx == 0 && normParts.any { it in ctx.subscribedKeys }) {
                 return ctx.reasonFollowed(artistDisplay.ifBlank { part })
             }
         }
         // 3. Artist in Biblioteca
-        val followedKeys = ctx.followedArtists.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
-        for ((idx, part) in primaryParts.withIndex()) {
-            val k = key(part)
-            if ((k.isNotEmpty() && k in followedKeys) || ctx.followedArtists.any { OwnLibrary.samePerson(part, it) }) {
+        for ((idx, entry) in partKeys.withIndex()) {
+            val (part, keys) = entry
+            if (keys.any { it in ctx.followedKeys }) {
                 return ctx.reasonLibrary(part.ifBlank { artistDisplay })
             }
-            if (idx == 0 && normParts.any { it in followedKeys }) {
+            if (idx == 0 && normParts.any { it in ctx.followedKeys }) {
                 return ctx.reasonLibrary(artistDisplay.ifBlank { part })
             }
         }
         // 4. Recently listened artist
-        val listenedKeys = ctx.listenedArtists.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
-        for (part in primaryParts) {
-            val k = key(part)
-            if ((k.isNotEmpty() && k in listenedKeys) || ctx.listenedArtists.any { OwnLibrary.samePerson(part, it) }) {
+        for ((part, keys) in partKeys) {
+            if (keys.any { it in ctx.listenedKeys }) {
                 return ctx.reasonListened(part.ifBlank { artistDisplay })
             }
         }
@@ -251,8 +310,7 @@ object NewReleasesFilter {
         ctx: Context,
         cfg: Config = _config.value,
     ): List<HomeShelf> {
-        val knownRaw = ctx.allKnownArtists.filter { it.isNotBlank() }.distinct()
-        val knownKeys = knownRaw.mapNotNull { key(it).takeIf(String::isNotEmpty) }.toSet()
+        val knownKeys = ctx.allKnownKeys
         val hasTarget = shelves.any { isNewReleasesShelf(it.title) }
 
         var fromYtm = 0
@@ -272,7 +330,7 @@ object NewReleasesFilter {
                     when {
                         dismissed -> { hiddenDismissed++; null }
                         ai -> { hiddenAi++; null }
-                        cfg.onlyFollowed && !matchesKnownArtist(artist, knownKeys, knownRaw) -> {
+                        cfg.onlyFollowed && !matchesKnownArtist(artist, knownKeys) -> {
                             hiddenUnfollowed++; null
                         }
                         else -> {
