@@ -1,11 +1,14 @@
 package com.music.bitchord
 
+import com.music.bitchord.data.AlbumAppearances
 import com.music.bitchord.data.canvas.AppleMusicCanvas
 import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.AlbumVersionContext
+import com.music.bitchord.data.sources.HeardLinks
 import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.data.webdav.PcloudAlbums
 import com.music.bitchord.playback.LiveTrackDuration
+import com.music.bitchord.playback.smart.AudioCheck
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -193,6 +196,42 @@ class DeluxeAndCanvasDurationTest {
             assertTrue(PcloudAlbums.isTake(standIn, demoCut))
         } finally {
             LiveTrackDuration.clear()
+        }
+    }
+
+    @Test
+    fun audioCheckLengthPairMatchesTrailingSilenceAndHiddenTracksOnly() {
+        // Trailing silence: Cuantos Cuentos Cuento (3:46 vs 3:41 = 5 s)
+        assertTrue(AlbumAppearances.isAudioCheckLengthPair(226, 221))
+        // CD hidden track: Mi Vida Sin Ti (7:45 vs 4:03 = +222 s)
+        assertTrue(AlbumAppearances.isAudioCheckLengthPair(465, 243))
+        // Reverse (shorter song) is NOT a hidden-track splice
+        assertFalse(AlbumAppearances.isAudioCheckLengthPair(243, 465))
+        // Already matched by OwnFileMatcher.sameLength
+        assertFalse(AlbumAppearances.isAudioCheckLengthPair(221, 222))
+        // 13 s shorter maqueta is neither trailing silence nor hidden track
+        assertFalse(AlbumAppearances.isAudioCheckLengthPair(208, 221))
+        // Short cue (< 90 s)
+        assertFalse(AlbumAppearances.isAudioCheckLengthPair(75, 65))
+        // Shorter side < 120 s for hidden-track rule
+        assertFalse(AlbumAppearances.isAudioCheckLengthPair(160, 80))
+    }
+
+    @Test
+    fun heardLinksSameRecordingConnectsHiddenTrackAndTrailingSilenceInAlbumAppearances() {
+        val guapaMiVida = song("qii03UQ-1Q4", "Mi Vida Sin Ti", "La Oreja de Van Gogh", album = "Guapa", duration = "4:03")
+        val masGuapaMiVida = song("kB-t0-DN7Fs", "Mi Vida Sin Ti", "La Oreja de Van Gogh", album = "Más Guapa", duration = "7:45")
+        val guapaCuantos = song("B9hphDQa6qw", "Cuantos Cuentos Cuento", "La Oreja de Van Gogh", album = "Guapa", duration = "3:41")
+        val masGuapaCuantos = song("gwP8zNj7oh4", "Cuantos Cuentos Cuento", "La Oreja de Van Gogh", album = "Más Guapa", duration = "3:46")
+        val masGuapaMaqueta = song("maqueta1234", "Cuantos Cuentos Cuento", "La Oreja de Van Gogh", album = "Más Guapa", duration = "3:28")
+        try {
+            HeardLinks.recordForTest("kB-t0-DN7Fs", "qii03UQ-1Q4", AudioCheck.Verdict.SAME)
+            HeardLinks.recordForTest("gwP8zNj7oh4", "B9hphDQa6qw", AudioCheck.Verdict.SAME)
+            assertTrue(AlbumAppearances.same(masGuapaMiVida, guapaMiVida))
+            assertTrue(AlbumAppearances.same(masGuapaCuantos, guapaCuantos))
+            assertFalse(AlbumAppearances.same(masGuapaMaqueta, guapaCuantos))
+        } finally {
+            HeardLinks.clearForTest()
         }
     }
 }

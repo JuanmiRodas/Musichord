@@ -876,11 +876,13 @@ object OwnFileMatcher {
         }
         val best = if (known != null && (known.file == null || knownFile != null)) {
             knownFile
+                ?: videoId?.let(HeardLinks::sameFileFor)?.let(WebDavRepository::song)
                 ?: return Keep("no file of yours matches ($librarySize songs in your library)")
         } else {
             // BitChord Audio: never one you said is another song.
             matches(title, artist, durationSec, album).firstOrNull { !NotSame.blocked(videoId, it.videoId) }
                 .also { found -> videoId?.let { SourceMap.record(it, found) } }
+                ?: videoId?.let(HeardLinks::sameFileFor)?.let(WebDavRepository::song)
                 ?: return Keep("no file of yours matches ($librarySize songs in your library)")
         }
         // BitChord Audio: found by its name, it is only this song once both have been heard. A video

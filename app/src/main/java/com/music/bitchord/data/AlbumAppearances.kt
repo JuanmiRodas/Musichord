@@ -85,6 +85,7 @@ object AlbumAppearances {
     internal fun same(one: Song, other: Song): Boolean {
         if (one.videoId == other.videoId) return true
         if (com.music.bitchord.data.sources.NotSame.blocked(one.videoId, other.videoId)) return false
+        if (com.music.bitchord.data.sources.HeardLinks.isSameRecording(one.videoId, other.videoId)) return true
         // Each as its own file says it is, not as the list it is shown in does.
         val a = com.music.bitchord.data.sources.RecordingIdentity.of(one)
         val b = com.music.bitchord.data.sources.RecordingIdentity.of(other)
@@ -228,6 +229,53 @@ object AlbumAppearances {
         // BitChord Audio: else the liked song it is under another spelling (romaji, Japanese), the
         // way pages and search find it: every list with a star says the same.
         return named ?: runCatching { com.music.bitchord.data.sources.SourceMap.likedSongFor(song) }.getOrNull()?.takeIf(::still)
+    }
+
+    /**
+     * BitChord Audio: whether two lengths outside [OwnFileMatcher.sameLength] are worth verifying
+     * by audio fingerprint — either 5–12 s of trailing silence / reissue fade drift on a full song,
+     * or a CD hidden track (+60 s appended after a >= 2 min studio song, e.g. 7:45 vs 4:03).
+     */
+    internal fun isAudioCheckLengthPair(songSec: Int, likedSec: Int): Boolean {
+        if (songSec <= 0 || likedSec <= 0) return false
+        val drift = kotlin.math.abs(songSec - likedSec)
+        if (OwnFileMatcher.sameLength(songSec, likedSec)) return false
+        if (drift in 5..12 && minOf(songSec, likedSec) >= 90) return true
+        return songSec >= likedSec + 60 && likedSec >= 120
+    }
+
+    /**
+     * BitChord Audio: finds a liked recording of the same title+artist whose duration is either
+     * 5–12 s off (trailing silence) or >= 60 s shorter (CD hidden track) and has no audio-check
+     * verdict yet. Returns `(likedSong, copyIdToCompare)` for [com.music.bitchord.data.sources.HeardLinks.ask].
+     */
+    fun audioCheckCandidate(song: Song, alreadyMatchedLikedIds: Set<String> = emptySet()): Pair<Song, String>? {
+        if (!LocalLikes.isYouTubeId(song.videoId) || song.isVideo || SongVersions.looksLikeVideo(song)) return null
+        val songSec = seconds(song) ?: return null
+        val key = keyOf(song.title, song.artist) ?: return null
+        fun still(s: Song) = LikeLookup.status(s.videoId) != com.music.bitchord.data.model.LikeStatus.INDIFFERENT
+        val a = com.music.bitchord.data.sources.RecordingIdentity.of(song)
+        val aKinds = OwnFileMatcher.kindsOf(a.title, a.albumName)
+        val aVer = OwnFileMatcher.versionLabel(a.title)
+        for (liked in index().likedByKey[key].orEmpty()) {
+            if (liked.videoId == song.videoId || liked.videoId in alreadyMatchedLikedIds || !still(liked)) continue
+            if (com.music.bitchord.data.sources.NotSame.blocked(song.videoId, liked.videoId)) continue
+            val b = com.music.bitchord.data.sources.RecordingIdentity.of(liked)
+            val likedSec = seconds(b) ?: continue
+            if (!isAudioCheckLengthPair(songSec, likedSec)) continue
+            if (OwnFileMatcher.kindsOf(b.title, b.albumName) != aKinds) continue
+            if (OwnFileMatcher.versionLabel(b.title) != aVer) continue
+            val artist = a.artist.ifBlank { b.artist }
+            if (artist.isNotBlank() && com.music.bitchord.data.sources.AlbumVersionContext.areIncompatibleAlbums(artist, a.albumName, b.albumName)) continue
+            val copyId = runCatching { com.music.bitchord.data.library.LibraryLinks.libraryFileFor(liked.videoId, liked) }.getOrNull()
+                ?: runCatching { com.music.bitchord.data.sources.SourceMap.entry(liked.videoId)?.file }.getOrNull()
+                ?: liked.videoId
+            if (com.music.bitchord.data.sources.HeardLinks.hasVerdict(song.videoId, copyId) ||
+                com.music.bitchord.data.sources.HeardLinks.hasVerdict(song.videoId, liked.videoId)
+            ) continue
+            return liked to copyId
+        }
+        return null
     }
 
     private fun albumOf(s: Song, source: String): Album? {

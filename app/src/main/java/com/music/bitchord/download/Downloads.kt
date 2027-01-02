@@ -486,6 +486,7 @@ object Downloads {
     private val otherLength = java.util.Collections.synchronizedSet(HashSet<String>())
 
     private fun sameLength(videoId: String, other: String, expected: Int?): Boolean {
+        if (com.music.bitchord.data.sources.HeardLinks.isSameRecording(videoId, other)) return true
         if (expected == null) return true
         val own = _savedMetadata.value[other]?.durationText?.let(::secondsOf) ?: return true
         if (kotlin.math.abs(own - expected) <= LENGTH_SLACK_S) return true
@@ -506,13 +507,17 @@ object Downloads {
      */
     fun playableCopyOf(videoId: String, seconds: Int? = null): String? {
         // BitChord Audio: a row marked as downloaded plays that download, found by its name too.
-        val uri = localCopyOf(videoId) ?: DownloadedCopies.foundFor(videoId)?.let(::localCopyOf) ?: return null
+        val direct = localCopyOf(videoId)
+        val foundId = if (direct == null) DownloadedCopies.foundFor(videoId) else null
+        val uri = direct ?: foundId?.let(::localCopyOf) ?: return null
         // BitChord Audio: a copy of a file that was replaced in pCloud (a preview, by the whole song).
         if (com.music.bitchord.data.webdav.ChangedFiles.outdated(videoId) && AppSettings.meteredConnection.value != null) return null
         if (seconds == null || seconds <= 0) return uri
         val own = _savedMetadata.value.values.firstOrNull { it.uri == uri }?.durationText?.let(::secondsOf) ?: return uri
         val online = AppSettings.meteredConnection.value != null
-        return if (online && kotlin.math.abs(own - seconds) > LENGTH_SLACK_S) null else uri
+        if (!online || kotlin.math.abs(own - seconds) <= LENGTH_SLACK_S) return uri
+        val ownerId = _savedMetadata.value.entries.firstOrNull { it.value.uri == uri }?.key ?: foundId
+        return if (ownerId != null && com.music.bitchord.data.sources.HeardLinks.isSameRecording(videoId, ownerId)) uri else null
     }
 
     private const val LENGTH_SLACK_S = 4

@@ -85,6 +85,54 @@ object HeardLinks {
         return h.what.takeIf { h.size == null || now == null || now == h.size }
     }
 
+    private val _version = kotlinx.coroutines.flow.MutableStateFlow(0)
+
+    /** BitChord Audio: bumped whenever a new SAME verdict is heard. */
+    val version: kotlinx.coroutines.flow.StateFlow<Int> = _version
+
+    fun hasVerdict(songId: String, copyId: String): Boolean =
+        verdict(songId, copyId) != null || verdict(copyId, songId) != null
+
+    /**
+     * BitChord Audio: whether [a] and [b] were confirmed to be the same recording by ear,
+     * either directly or transitively through either song's mapped Biblioteca file.
+     */
+    fun isSameRecording(a: String, b: String): Boolean {
+        if (a == b) return true
+        if (a.isBlank() || b.isBlank() || NotSame.blocked(a, b)) return false
+        if (verdict(a, b) == AudioCheck.Verdict.SAME || verdict(b, a) == AudioCheck.Verdict.SAME) return true
+        fun fileOf(id: String): String? = if (WebDavConfig.isWebDavId(id)) {
+            id
+        } else {
+            runCatching { LibraryLinks.libraryFileFor(id) }.getOrNull()
+                ?: runCatching { SourceMap.entry(id)?.file }.getOrNull()
+        }
+        val fileA = fileOf(a)
+        val fileB = fileOf(b)
+        if (fileB != null && (verdict(a, fileB) == AudioCheck.Verdict.SAME || verdict(fileB, a) == AudioCheck.Verdict.SAME)) return true
+        if (fileA != null && (verdict(b, fileA) == AudioCheck.Verdict.SAME || verdict(fileA, b) == AudioCheck.Verdict.SAME)) return true
+        return false
+    }
+
+    /** BitChord Audio: a Biblioteca file verified by ear to be the same recording as [songId]. */
+    fun sameFileFor(songId: String): String? = heard.values.firstOrNull { h ->
+        h.songId == songId &&
+            h.what == AudioCheck.Verdict.SAME &&
+            WebDavConfig.isWebDavId(h.copyId) &&
+            verdict(h.songId, h.copyId) == AudioCheck.Verdict.SAME &&
+            !NotSame.blocked(songId, h.copyId)
+    }?.copyId
+
+    internal fun recordForTest(songId: String, copyId: String, what: AudioCheck.Verdict) {
+        heard[key(songId, copyId)] = Heard(songId, copyId, what, null)
+    }
+
+    internal fun clearForTest() {
+        heard.clear()
+        asked.clear()
+        failed.clear()
+    }
+
     /** The pairs heard to be two recordings, for [NotSame]. */
     internal fun apart(): List<Pair<String, String>> =
         heard.values.filter { it.what == AudioCheck.Verdict.DIFFERENT && verdict(it.songId, it.copyId) != null }.map { it.songId to it.copyId }
@@ -180,15 +228,48 @@ object HeardLinks {
         heard[k] = Heard(songId, copyId, told.what, size)
         prefs?.edit()?.putString(k, "${told.what}|${size ?: ""}|$songId|$copyId")?.apply()
         if (told.what == AudioCheck.Verdict.DIFFERENT) NotSame.heardApart()
+        if (told.what == AudioCheck.Verdict.SAME) {
+            _version.value++
+            runCatching { com.music.bitchord.data.AlbumAppearances.invalidate(clearContext = false) }
+            runCatching { com.music.bitchord.download.DownloadedCopies.invalidate() }
+        }
         return told.what
     }
 
     private suspend fun fetchCopy(copyId: String, to: File): Boolean {
+        // BitChord Audio: reuse a local download first (zero network).
+        runCatching { com.music.bitchord.download.Downloads.localCopyOf(copyId) }.getOrNull()?.let { localUri ->
+            val ok = runCatching {
+                val input = if (localUri.startsWith("file:")) {
+                    File(java.net.URI(localUri)).inputStream()
+                } else {
+                    app?.contentResolver?.openInputStream(android.net.Uri.parse(localUri))
+                } ?: return@runCatching false
+                input.use { stream ->
+                    to.outputStream().use { out ->
+                        val buf = ByteArray(64 * 1024)
+                        var got = 0
+                        while (got < HEAD_BYTES) {
+                            val n = stream.read(buf)
+                            if (n < 0) break
+                            out.write(buf, 0, n)
+                            got += n
+                        }
+                        got > 0
+                    }
+                }
+            }.getOrDefault(false)
+            if (ok) return true
+        }
         WebDavConfig.fileUrlOf(copyId)?.let { url ->
             to.writeBytes(WebDavClient.readHead(url, AppSettings.webdavUsername.value, AppSettings.webdavPassword.value, HEAD_BYTES).getOrNull() ?: return false)
             return true
         }
-        val (configId, trackId) = SourceRegistry.parseTrackKey(copyId) ?: return false
+        val (configId, trackId) = SourceRegistry.parseTrackKey(copyId) ?: return if (LocalLikes.isYouTubeId(copyId)) {
+            AudioCheck.fetchYouTube(copyId, to)
+        } else {
+            false
+        }
         val stream = SourceRegistry.instance(configId)?.stream(trackId, StreamRequest.Best) ?: return false
         val req = Request.Builder().url(stream.url).apply { stream.headers.forEach { (k, v) -> header(k, v) } }
             .header("Range", "bytes=0-${HEAD_BYTES - 1}").build()

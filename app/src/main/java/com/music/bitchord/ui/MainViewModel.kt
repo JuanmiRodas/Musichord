@@ -2866,24 +2866,50 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         // copy — show liked too, like search results. Only the page on top, once per page.
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.Default) {
             val done = HashSet<String>()
-            _detailStack.collectLatest { stack ->
-                val page = stack.lastOrNull() ?: return@collectLatest
-                if (page.browseId in com.music.bitchord.data.LikedMusicCache.IDS) return@collectLatest
-                val songs = (page.songs as? UiState.Success)?.data.orEmpty()
-                if (songs.isEmpty() || !done.add(page.browseId + "#" + songs.size)) return@collectLatest
-                val statuses = likeStatuses.value
-                val batch = HashMap<String, String>()
-                for ((i, song) in songs.withIndex()) {
-                    if (i % 10 == 9) kotlinx.coroutines.yield()
-                    if (statuses[song.videoId] != null) continue
-                    val liked = runCatching { com.music.bitchord.data.AlbumAppearances.likedCopy(song) }.getOrNull() ?: continue
-                    if (liked.videoId != song.videoId) batch[song.videoId] = liked.videoId
+            combine(_detailStack, com.music.bitchord.data.sources.HeardLinks.version) { stack, hv -> stack to hv }
+                .collectLatest { (stack, hv) ->
+                    val page = stack.lastOrNull() ?: return@collectLatest
+                    if (page.browseId in com.music.bitchord.data.LikedMusicCache.IDS) return@collectLatest
+                    val songs = (page.songs as? UiState.Success)?.data.orEmpty()
+                    if (songs.isEmpty() || !done.add(page.browseId + "#" + songs.size + "#" + hv)) return@collectLatest
+                    val statuses = likeStatuses.value
+                    val batch = HashMap<String, String>()
+                    val matchedLikedIds = HashSet<String>()
+                    for ((i, song) in songs.withIndex()) {
+                        if (i % 10 == 9) kotlinx.coroutines.yield()
+                        if (statuses[song.videoId] == com.music.bitchord.data.model.LikeStatus.LIKE) {
+                            matchedLikedIds += song.videoId
+                            com.music.bitchord.data.LocalLikes.links.value[song.videoId]?.let { matchedLikedIds += it }
+                        }
+                        if (statuses[song.videoId] != null) continue
+                        val liked = runCatching { com.music.bitchord.data.AlbumAppearances.likedCopy(song) }.getOrNull() ?: continue
+                        if (liked.videoId != song.videoId) {
+                            batch[song.videoId] = liked.videoId
+                            matchedLikedIds += liked.videoId
+                        }
+                    }
+                    if (batch.isNotEmpty()) {
+                        com.music.bitchord.data.LocalLikes.aliasFound(batch)
+                        com.music.bitchord.data.TrackLog.d("BitChord", "hearts: ${batch.size} song(s) of '${page.title}' are liked songs from another release")
+                    }
+                    // BitChord Audio: on album pages over Wi-Fi, verify trailing-silence (5–12 s)
+                    // and CD hidden-track (+60 s) candidates against liked recordings by ear.
+                    if (page.type == BrowseType.ALBUM && AppSettings.meteredConnection.value == false) {
+                        var asked = 0
+                        for (song in songs) {
+                            if (statuses[song.videoId] != null || song.videoId in batch) continue
+                            val cand = runCatching { com.music.bitchord.data.AlbumAppearances.audioCheckCandidate(song, matchedLikedIds) }.getOrNull() ?: continue
+                            val (liked, copyId) = cand
+                            com.music.bitchord.data.TrackLog.d(
+                                "BitChord",
+                                "hearts: checking '${song.title}' (${song.durationText}) against '${liked.albumName ?: liked.videoId}' (${liked.durationText}) by ear",
+                            )
+                            com.music.bitchord.data.sources.HeardLinks.ask(song.videoId, song.title, copyId)
+                            asked++
+                            if (asked >= 3) break
+                        }
+                    }
                 }
-                if (batch.isNotEmpty()) {
-                    com.music.bitchord.data.LocalLikes.aliasFound(batch)
-                    com.music.bitchord.data.TrackLog.d("BitChord", "hearts: ${batch.size} song(s) of '${page.title}' are liked songs from another release")
-                }
-            }
         }
         // BitChord Audio: the library's songs, for "the rest of the album from this source".
         viewModelScope.launch {
