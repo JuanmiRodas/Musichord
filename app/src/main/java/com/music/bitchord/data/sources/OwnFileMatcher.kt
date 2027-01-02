@@ -102,12 +102,14 @@ object OwnFileMatcher {
             .toSet()
     }
 
+    private fun computeKeys(title: String): Set<String> = titleKeys(title) + soundKeys(title)
+
     internal fun allKeys(title: String): Set<String> {
         allKeysCache[title]?.let { return it }
-        val (out, whole) = JapaneseReading.reading { titleKeys(title) + soundKeys(title) }
+        val (out, whole) = JapaneseReading.reading { computeKeys(title) }
         // Kept once the reading dictionary is loaded (before, the readings are missing).
         if (whole) {
-            if (allKeysCache.size > 30_000) allKeysCache.clear()
+            if (allKeysCache.size > 4_000) allKeysCache.clear()
             allKeysCache[title] = out
         }
         return out
@@ -248,7 +250,8 @@ object OwnFileMatcher {
         WebDavRepository.forEachLight { song ->
             truncatedKey(song.title)?.let { cut += it to song.videoId }
             val titles = LyricAliases.queries(song.videoId, song.title, song.artist).map { it.title } + song.title
-            titles.flatMap(::allKeys).toSet().forEach { k -> map.getOrPut(k) { ArrayList(2) } += song.videoId }
+            // BitChord Audio: compute keys directly without filling allKeysCache with all 22k library titles.
+            titles.flatMap(::computeKeys).toSet().forEach { k -> map.getOrPut(k) { ArrayList(2) } += song.videoId }
         }
         truncated = cut
         indexed = map

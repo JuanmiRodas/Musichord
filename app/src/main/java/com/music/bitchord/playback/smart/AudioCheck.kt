@@ -90,6 +90,8 @@ object AudioCheck {
             o.keys().forEach { k ->
                 val v = o.getString(k).split(':')
                 val verdict = runCatching { Verdict.valueOf(v[0]) }.getOrNull() ?: return@forEach
+                // BitChord Audio: only non-SAME verdicts affect playback/metadata; keeping SAME wastes ~12k map entries in RAM.
+                if (verdict == Verdict.SAME) return@forEach
                 verdicts[k] = verdict
                 v.getOrNull(2)?.toLongOrNull()?.let { heardSize[k] = it }
                 if (verdict == Verdict.DIFFERENT) doubted += k.substringBefore('|')

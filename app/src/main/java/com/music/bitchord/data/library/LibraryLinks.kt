@@ -157,7 +157,7 @@ object LibraryLinks {
 
     /** Records looked up lately (and ids known to have none), so a row asked for twice costs nothing. */
     private val NONE = Rec("", "", 0.0, 0, "", "", null, emptyList(), emptyList(), emptyList())
-    private val cache = object : android.util.LruCache<String, Rec>(6000) {}
+    private val cache = object : android.util.LruCache<String, Rec>(1200) {}
 
     /** BitChord Audio: cached recording lookups (for the memory census). */
     fun cacheSize(): Int = cache.size()
@@ -165,6 +165,7 @@ object LibraryLinks {
     /** BitChord Audio: evicts cached recording lookups under memory pressure. */
     fun clearCache() {
         cache.evictAll()
+        verdicts.clear()
     }
 
     @OptIn(kotlinx.coroutines.FlowPreview::class)
@@ -400,6 +401,14 @@ object LibraryLinks {
         val rec = lookup(id) ?: if (k != id) lookup(k) else null
         cache.put(id, rec ?: NONE)
         return rec
+    }
+
+    /** BitChord Audio: lookup without filling [cache], used by bulk startup passes like [applyTo]. */
+    private fun recForUncached(id: String): Rec? {
+        if (id.isBlank() || helper == null) return null
+        cache.get(id)?.let { return it.takeIf { r -> r !== NONE } }
+        val k = key(id)
+        return lookup(id) ?: if (k != id) lookup(k) else null
     }
 
     /**
@@ -662,6 +671,10 @@ object LibraryLinks {
             }
         }
 
+        internal fun clear() {
+            last = emptyMap()
+        }
+
         internal fun of(rec: Rec, song: Song): Boolean {
             val v = (now[song.videoId] ?: last[song.videoId])?.takeIf { (it.rec === rec || it.rec.sameAs(rec)) && it.song == song }
                 ?: Verdict(rec, song, isOtherRecording(rec, song))
@@ -718,7 +731,7 @@ object LibraryLinks {
         ids.addAll(liked)
         ids.addAll(LocalLikes.liked.value.keys)
         for (likedId in ids) {
-            val rec = recFor(likedId) ?: continue
+            val rec = recForUncached(likedId) ?: continue
             if (otherRecording(rec, likedId, likedSongs)) continue
             if (!done.add(rec.id)) continue
             val file = fileIdOf(rec.file) ?: continue

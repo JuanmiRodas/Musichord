@@ -431,9 +431,9 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
             }
             .memoryCache {
                 MemoryCache.Builder()
-                    // BitChord Audio: 64 MB, not a fifth of the heap (102): several screens of covers,
-                    // and the disk has the rest.
-                    .maxSizeBytes(64L * 1024 * 1024)
+                    // BitChord Audio: 36 MB RAM (the preserved 250 MB disk cache holds the rest),
+                    // trimming ~28 MB PSS against OnePlus o-kill(40).
+                    .maxSizeBytes(36L * 1024 * 1024)
                     .build()
             }
             .diskCache {

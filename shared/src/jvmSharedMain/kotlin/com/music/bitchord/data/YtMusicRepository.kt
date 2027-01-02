@@ -531,16 +531,33 @@ object YtMusicRepository {
      *
      * Signed out, YouTube pairs nothing, so the request is not made at all.
      */
+    private const val MISSING_VERSION_PAIRS_TTL_MS = 6 * 60 * 60_000L
+    private const val MAX_MISSING_VERSION_PAIRS = 1_000
+    private val missingVersionPairs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     private suspend fun officialVersion(song: Song, wantAudio: Boolean): Song? {
         if (Innertube.cookie == null) return null
+        val cacheKey = "${song.videoId}|$wantAudio"
+        val now = System.currentTimeMillis()
+        missingVersionPairs[cacheKey]?.let { at ->
+            if (now - at < MISSING_VERSION_PAIRS_TTL_MS) return null
+            missingVersionPairs.remove(cacheKey, at)
+        }
+        var answered = false
         val pair = try {
-            InnertubeParser.parseVersionPair(Innertube.next(song.videoId), song.videoId, wantAudio)
+            val next = Innertube.next(song.videoId)
+            answered = true
+            InnertubeParser.parseVersionPair(next, song.videoId, wantAudio)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "version pair lookup failed for '${song.title}': ${e.message}")
             null
         } ?: run {
+            if (answered) {
+                if (missingVersionPairs.size >= MAX_MISSING_VERSION_PAIRS) missingVersionPairs.clear()
+                missingVersionPairs[cacheKey] = System.currentTimeMillis()
+            }
             Log.d(TAG, "version pair: YouTube pairs nothing with '${song.title}'")
             return null
         }
