@@ -1892,6 +1892,15 @@
     <!-- BitChord Audio: the song DNA page -->
     <string name="song_dna_title">Song DNA</string>
     <string name="song_dna_about">About the song</string>
+    <string name="song_dna_orig_with_kind_year">Originally released on %1$s “%2$s” (%3$s)</string>
+    <string name="song_dna_orig_with_kind">Originally released on %1$s “%2$s”</string>
+    <string name="song_dna_orig_with_year">Originally released on “%1$s” (%2$s)</string>
+    <string name="song_dna_orig_plain">Originally released on “%1$s”</string>
+    <string name="song_dna_orig_kind_single">the single</string>
+    <string name="song_dna_orig_kind_ep">the EP</string>
+    <string name="song_dna_orig_kind_album">the album</string>
+    <string name="song_dna_orig_kind_soundtrack">the soundtrack</string>
+    <string name="song_dna_orig_kind_compilation">the compilation</string>
     <string name="song_dna_read_more">Read more on %1$s</string>
     <string name="song_dna_credits">Credits</string>
     <string name="song_dna_connections">Connections</string>

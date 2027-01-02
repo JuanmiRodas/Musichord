@@ -885,9 +885,44 @@ object SongDna {
         mbRelCredits(rec.optJSONArray("relations"), f)
         credit(rec).takeIf { it.isNotBlank() }?.let { f.credits += Credit("performer", it, "MusicBrainz") }
         val releases = rec.optJSONArray("releases").objects()
-        val original = releases.filter { it.optString("status").equals("Official", true) }
-            .minByOrNull { it.optString("date").ifBlank { "9999" } } ?: releases.firstOrNull()
-        f.album = original?.optString("title")?.ifBlank { null }
+        // BitChord Audio: classify release-group types so the earliest non-compilation official release
+        // (preferring single/EP before album on ties) is persisted for "Originally released on…".
+        fun releaseTypeOf(r: JSONObject): String? {
+            val rg = r.optJSONObject("release-group") ?: return null
+            val primary = rg.optString("primary-type").lowercase(Locale.ROOT)
+            val secondary = rg.optJSONArray("secondary-types")?.let { a ->
+                (0 until a.length()).map { a.optString(it).lowercase(Locale.ROOT) }.toSet()
+            }.orEmpty()
+            return when {
+                "compilation" in secondary -> "compilation"
+                "soundtrack" in secondary -> "soundtrack"
+                primary in setOf("single", "ep", "album") -> primary
+                else -> null
+            }
+        }
+        fun typeRank(type: String?): Int = when (type) {
+            "single" -> 0
+            "ep" -> 1
+            "album" -> 2
+            "soundtrack" -> 3
+            "compilation" -> 5
+            else -> 4
+        }
+        val official = releases.filter { it.optString("status").equals("Official", true) }
+        val nonCompOfficial = official.filter { releaseTypeOf(it) != "compilation" }
+        val original = (nonCompOfficial.ifEmpty { official }).minWithOrNull(
+            compareBy<JSONObject> { it.optString("date").ifBlank { "9999" } }
+                .thenBy { typeRank(releaseTypeOf(it)) },
+        ) ?: releases.firstOrNull()
+        val originalTitle = original?.optString("title")?.ifBlank { null }
+        val originalType = original?.let(::releaseTypeOf)
+        val originalDate = original?.optString("date")?.ifBlank { null } ?: f.releaseDate
+        f.album = originalTitle
+        if (originalTitle != null) {
+            f.stats["original_release"] = originalTitle
+            originalType?.let { f.stats["original_release_type"] = it }
+            originalDate?.let { f.stats["original_release_date"] = it }
+        }
         for (r in rec.optJSONArray("relations").objects()) {
             val url = r.optJSONObject("url")?.optString("resource") ?: continue
             if (r.optString("type") == "wikidata") f.wikidata = url.substringAfterLast('/')

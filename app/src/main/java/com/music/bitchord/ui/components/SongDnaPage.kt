@@ -21,6 +21,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -67,6 +68,7 @@ import com.music.bitchord.data.dna.DnaPeople
 import com.music.bitchord.data.dna.DnaRoles
 import com.music.bitchord.data.dna.SongDna
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.data.webdav.WebDavConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -91,6 +93,117 @@ object SongDnaActions {
 private val Ink = Color.White
 private val Card = Color.White.copy(alpha = 0.08f)
 private val Dim = Color.White.copy(alpha = 0.62f)
+private val ORIG_YEAR = Regex("""\b(19\d{2}|20\d{2})\b""")
+
+/** BitChord Audio: earliest known release of a song, shown inside "About the song". */
+internal data class OriginalRelease(
+    val title: String,
+    val type: String?,
+    val year: String?,
+    val browseId: String?,
+    val cover: String?,
+)
+
+private fun origYearOf(date: String?): String? = date?.let { ORIG_YEAR.find(it)?.value }
+
+private fun origTypeRank(type: String?): Int = when (type?.lowercase()) {
+    "single" -> 0
+    "ep" -> 1
+    "album" -> 2
+    "soundtrack" -> 3
+    "compilation" -> 5
+    else -> 4
+}
+
+/**
+ * BitChord Audio: picks the earliest known non-compilation release for a song by merging
+ * candidates from SongDna (MusicBrainz), AlbumAppearances, YouTube Music, and the song itself.
+ */
+internal fun originalReleaseOf(
+    song: Song,
+    dna: SongDna.Dna?,
+    yt: SongInfo?,
+    albums: List<AlbumAppearances.Album>,
+): OriginalRelease? {
+    val merged = ArrayList<OriginalRelease>()
+    fun addCandidate(title: String?, type: String?, year: String?, browseId: String?, cover: String?) {
+        val clean = title?.trim()?.takeIf { it.isNotEmpty() } ?: return
+        val key = OwnFileMatcher.key(clean)
+        if (key.isEmpty()) return
+        val normType = type?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val at = merged.indexOfFirst { existing ->
+            OwnFileMatcher.key(existing.title) == key &&
+                (existing.type == null || normType == null || existing.type == normType)
+        }
+        if (at < 0) {
+            merged += OriginalRelease(clean, normType, year, browseId, cover)
+        } else {
+            val prev = merged[at]
+            val bestYear = listOfNotNull(prev.year, year).minOrNull()
+            merged[at] = prev.copy(
+                type = prev.type ?: normType,
+                year = bestYear,
+                browseId = prev.browseId ?: browseId,
+                cover = prev.cover ?: cover,
+            )
+        }
+    }
+
+    dna?.stats?.get("original_release")?.let {
+        addCandidate(it, dna.stats["original_release_type"], origYearOf(dna.stats["original_release_date"] ?: dna.releaseDate), null, null)
+    }
+    dna?.album?.let {
+        addCandidate(it, null, origYearOf(dna.releaseDate), null, null)
+    }
+    for (a in albums) {
+        addCandidate(a.name, a.type, origYearOf(a.date), a.browseId, a.cover)
+    }
+    yt?.album?.let {
+        addCandidate(it, null, origYearOf(yt.releaseDate ?: yt.releaseYear), null, null)
+    }
+    song.albumName?.let {
+        addCandidate(it, null, null, song.albumId, song.thumbnailUrl)
+    }
+    if (merged.isEmpty()) return null
+    val pool = merged.filter { it.type != "compilation" }.ifEmpty { merged }
+    return pool.minWithOrNull(
+        compareBy<OriginalRelease> { it.year ?: "9999" }
+            .thenBy { origTypeRank(it.type) }
+            .thenBy { if (it.browseId != null) 0 else 1 },
+    )
+}
+
+@Composable
+private fun OriginalReleaseLine(release: OriginalRelease, onOpen: (() -> Unit)?) {
+    val kindRes = when (release.type?.lowercase()) {
+        "single" -> R.string.song_dna_orig_kind_single
+        "ep" -> R.string.song_dna_orig_kind_ep
+        "album" -> R.string.song_dna_orig_kind_album
+        "soundtrack" -> R.string.song_dna_orig_kind_soundtrack
+        "compilation" -> R.string.song_dna_orig_kind_compilation
+        else -> null
+    }
+    val kind = kindRes?.let { stringResource(it) }
+    val year = release.year
+    val text = when {
+        kind != null && year != null -> stringResource(R.string.song_dna_orig_with_kind_year, kind, release.title, year)
+        kind != null -> stringResource(R.string.song_dna_orig_with_kind, kind, release.title)
+        year != null -> stringResource(R.string.song_dna_orig_with_year, release.title, year)
+        else -> stringResource(R.string.song_dna_orig_plain, release.title)
+    }
+    val modifier = if (onOpen != null) {
+        Modifier.fillMaxWidth().clickable(onClick = onOpen)
+    } else {
+        Modifier.fillMaxWidth()
+    }
+    Text(
+        text = text,
+        color = Ink,
+        fontSize = 14.sp,
+        fontWeight = FontWeight.Medium,
+        modifier = modifier,
+    )
+}
 
 /**
  * BitChord Audio: the song's DNA page — under the player, and from ⋯ → Song info
@@ -187,6 +300,18 @@ fun SongDnaPage(
         return
     }
 
+    val d0 = dna
+    val d = researched?.takeIf { it.key == d0?.key } ?: d0
+    val original = remember(song.videoId, song.albumName, d, yt, albums) {
+        originalReleaseOf(song, d, yt, albums)
+    }
+    val openOriginal: (() -> Unit)? = original?.browseId?.let { id ->
+        {
+            onClose?.invoke()
+            SongDnaActions.openAlbum?.invoke(id, original.title, original.cover)
+        }
+    }
+
     LazyColumn(modifier = modifier, state = listState, contentPadding = contentPadding, verticalArrangement = Arrangement.spacedBy(12.dp)) {
         item("head") {
             Column(Modifier.fillMaxWidth().padding(top = 4.dp, bottom = 4.dp)) {
@@ -205,11 +330,16 @@ fun SongDnaPage(
             }
         }
 
-        val d0 = dna
-        val d = researched?.takeIf { it.key == d0?.key } ?: d0
+        // ── About ──
+        // Never a page listing what the name may refer to.
+        val facts = d?.facts.orEmpty().filterNot { com.music.bitchord.data.dna.SongResearch.DISAMBIGUATION.containsMatchIn(it.text.take(300)) }
         if (needsResearch && researched == null) {
             item("researching") {
                 SectionCard(stringResource(R.string.song_dna_about), badge = null) {
+                    if (original != null) {
+                        OriginalReleaseLine(original, openOriginal)
+                        Spacer(Modifier.height(8.dp))
+                    }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         CircularProgressIndicator(Modifier.size(14.dp), color = Dim, strokeWidth = 1.75.dp)
                         Spacer(Modifier.width(8.dp))
@@ -217,13 +347,13 @@ fun SongDnaPage(
                     }
                 }
             }
-        }
-        // ── About ──
-        // Never a page listing what the name may refer to.
-        val facts = d?.facts.orEmpty().filterNot { com.music.bitchord.data.dna.SongResearch.DISAMBIGUATION.containsMatchIn(it.text.take(300)) }
-        if (d != null && facts.isNotEmpty()) {
-            items(facts) { f ->
+        } else if (d != null && facts.isNotEmpty()) {
+            itemsIndexed(facts) { idx, f ->
                 SectionCard(stringResource(R.string.song_dna_about), badge = f.source) {
+                    if (idx == 0 && original != null) {
+                        OriginalReleaseLine(original, openOriginal)
+                        Spacer(Modifier.height(8.dp))
+                    }
                     Expandable(f.text)
                     f.url?.let { u ->
                         Text(
@@ -232,6 +362,12 @@ fun SongDnaPage(
                             modifier = Modifier.padding(top = 8.dp).clickable { runCatching { uri.openUri(u) } },
                         )
                     }
+                }
+            }
+        } else if (original != null) {
+            item("original_release") {
+                SectionCard(stringResource(R.string.song_dna_about)) {
+                    OriginalReleaseLine(original, openOriginal)
                 }
             }
         }

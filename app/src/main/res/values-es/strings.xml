@@ -1962,6 +1962,15 @@
     <!-- BitChord Audio: the song DNA page -->
     <string name="song_dna_title">ADN de la canción</string>
     <string name="song_dna_about">Sobre la canción</string>
+    <string name="song_dna_orig_with_kind_year">Publicado originalmente en %1$s «%2$s» (%3$s)</string>
+    <string name="song_dna_orig_with_kind">Publicado originalmente en %1$s «%2$s»</string>
+    <string name="song_dna_orig_with_year">Publicado originalmente en «%1$s» (%2$s)</string>
+    <string name="song_dna_orig_plain">Publicado originalmente en «%1$s»</string>
+    <string name="song_dna_orig_kind_single">el single</string>
+    <string name="song_dna_orig_kind_ep">el EP</string>
+    <string name="song_dna_orig_kind_album">el álbum</string>
+    <string name="song_dna_orig_kind_soundtrack">la banda sonora</string>
+    <string name="song_dna_orig_kind_compilation">el recopilatorio</string>
     <string name="song_dna_read_more">Leer más en %1$s</string>
     <string name="song_dna_credits">Créditos</string>
     <string name="song_dna_connections">Conexiones</string>
