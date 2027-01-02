@@ -903,7 +903,44 @@ object AlbumReference {
 
     // ── A missing track, found to play ──
 
-    /** Somewhere [missing] plays (YouTube Music: same title in any script, length within 6 s when known). */
+    private val JUNK_KIND = Regex("""(?i)\b(karaoke|instrumental|off[\s_-]*vocal|minus[\s_-]*one|music\s*box|orgel)\b|カラオケ|インスト|オルゴール|オフボーカル""")
+
+    /**
+     * BitChord Audio: selects the best matching playable candidate for [missing] from [hits].
+     * When [allowArtistInTitle] is true (e.g. Internet Archive / bilibili addons where the uploader
+     * differs from the performer), accepts a hit whose title or album names one of [missing]'s
+     * bilingual artist variants.
+     */
+    internal fun pickPlayableCandidate(
+        missing: Song,
+        hits: List<Song>,
+        allowArtistInTitle: Boolean = false,
+    ): Song? {
+        if (hits.isEmpty()) return null
+        val want = secondsOf(missing)
+        val keys = OwnFileMatcher.allKeys(missing.title) + key(missing.title)
+        val live = OwnFileMatcher.isLiveRelease(missing.albumName.orEmpty())
+        val wantJunk = JUNK_KIND.containsMatchIn(missing.title)
+        val artistVariants = ArtistTopTracks.nameVariants(missing.artist).map { it.lowercase() }.filter { it.length >= 2 }
+        return hits.sortedBy { key(it.artist) != key(missing.artist) }.firstOrNull { s ->
+            val k = OwnFileMatcher.allKeys(s.title) + key(s.title)
+            val titleMatch = k.any { it.isNotEmpty() && it in keys }
+            if (!titleMatch) return@firstOrNull false
+            if (!wantJunk && JUNK_KIND.containsMatchIn(s.title)) return@firstOrNull false
+            val hay = "${s.title} ${s.albumName.orEmpty()}".lowercase()
+            val artistMatch = OwnFileMatcher.sameArtist(missing.artist, s.artist) ||
+                (allowArtistInTitle && artistVariants.any { it in hay })
+            if (!artistMatch) return@firstOrNull false
+            val lengthOk = want == null || secondsOf(s)?.let { kotlin.math.abs(it - want) <= 6 } != false
+            if (!lengthOk) return@firstOrNull false
+            val kindsOk = live || OwnFileMatcher.kindsOf(s.title, null) == OwnFileMatcher.kindsOf(missing.title, null)
+            val liveOk = !live || OwnFileMatcher.isLiveRelease(s.title) || OwnFileMatcher.isLiveRelease(s.albumName.orEmpty()) ||
+                OwnFileMatcher.sameAlbum(missing.albumName, s.albumName)
+            kindsOk && liveOk
+        }
+    }
+
+    /** Somewhere [missing] plays: YouTube Music first, then all enabled plugins/sources (addons, JioSaavn, SoundCloud, bilibili). */
     suspend fun findPlayable(missing: Song): Song? = withContext(Dispatchers.IO) {
         // BitChord Audio: the album's place among the kept lists (its name and artist) is in the id.
         val albumKey = missing.videoId.removePrefix(MISSING).substringBefore(':')
@@ -917,50 +954,89 @@ object AlbumReference {
         synchronized(cache) { cache.optJSONObject(albumKey)?.takeIf { it.optInt("v") == VERSION }?.optJSONObject("p")?.optJSONObject(trackKey) }?.let { p ->
             return@withContext missing.copy(videoId = p.optString("v"), title = p.optString("t", missing.title), artist = p.optString("a", missing.artist))
         }
+        val cleanArtist = ArtistTopTracks.nameVariants(missing.artist).firstOrNull() ?: missing.artist
+        val cleanTitle = ArtistTopTracks.nameVariants(missing.title).firstOrNull() ?: missing.title
         val q = "${missing.title} ${missing.artist}".trim()
-        val want = secondsOf(missing)
-        val keys = OwnFileMatcher.allKeys(missing.title) + key(missing.title)
         val live = OwnFileMatcher.isLiveRelease(missing.albumName.orEmpty())
-        // For a live album the concert's own name is asked first (its take, if YouTube Music has it).
-        val hits = (if (live) listOf("$q ${missing.albumName}", q) else listOf(q)).flatMap { query ->
+        // 1. YouTube Music first (for a live album the concert's own name is asked first).
+        val ytHits = (if (live) listOf("$q ${missing.albumName}", q) else listOf(q)).flatMap { query ->
             YtMusicRepository.search(query, SearchFilter.SONGS).getOrNull().orEmpty().mapNotNull { (it as? SearchResult.Track)?.song }
         }.distinctBy { it.videoId }
-        // The same artist; and for a live album, a live recording of it — a studio cut is
-        // another track, and a same-titled song by someone else is not this one.
-        // Credited to that artist alone first: with someone else in the credit it is often a cover.
-        hits.sortedBy { key(it.artist) != key(missing.artist) }.firstOrNull { s ->
-            val k = OwnFileMatcher.allKeys(s.title) + key(s.title)
-            k.any { it.isNotEmpty() && it in keys } &&
-                OwnFileMatcher.sameArtist(missing.artist, s.artist) &&
-                (want == null || secondsOf(s)?.let { kotlin.math.abs(it - want) <= 6 } != false) &&
-                (live || OwnFileMatcher.kindsOf(s.title, null) == OwnFileMatcher.kindsOf(missing.title, null)) &&
-                (!live || OwnFileMatcher.isLiveRelease(s.title) || OwnFileMatcher.isLiveRelease(s.albumName.orEmpty()) ||
-                    OwnFileMatcher.sameAlbum(missing.albumName, s.albumName))
-        }.also { found ->
-            TrackLog.d(TAG, "missing '${missing.title}': " + (found?.let { s -> "plays from YouTube Music (${s.videoId})" } ?: "nowhere found"))
-            if (found != null) {
-                synchronized(cache) {
-                    val entry = cache.optJSONObject(albumKey)?.takeIf { it.optInt("v") == VERSION }
-                        ?: JSONObject().put("v", VERSION).put("at", 0L).also { cache.put(albumKey, it) }
-                    val p = entry.optJSONObject("p") ?: JSONObject().also { entry.put("p", it) }
-                    p.put(trackKey, JSONObject().put("v", found.videoId).put("t", found.title).put("a", found.artist))
+        var matchedFrom = "YouTube Music"
+        var found = pickPlayableCandidate(missing, ytHits, allowArtistInTitle = false)
+
+        // 2. Fallback: search every enabled non-YouTube / non-pCloud source (addons, JioSaavn, SoundCloud, bilibili).
+        if (found == null) {
+            val queries = listOf("$cleanTitle $cleanArtist".trim(), q, "$cleanTitle".trim())
+                .filter { it.isNotBlank() }
+                .distinct()
+            val sources = runCatching {
+                com.music.bitchord.data.sources.SourceRegistry.active().filter {
+                    it.kind != com.music.bitchord.data.sources.SourceKind.YOUTUBE &&
+                        it.kind != com.music.bitchord.data.sources.SourceKind.MY_LIBRARY
                 }
-                save()
+            }.getOrDefault(emptyList())
+            outer@ for (source in sources) {
+                val allowInTitle = source.kind == com.music.bitchord.data.sources.SourceKind.ADDON ||
+                    source.kind == com.music.bitchord.data.sources.SourceKind.BILIBILI
+                for (sq in queries.take(2)) {
+                    val hits = withTimeoutOrNull(6_000) {
+                        runCatching { source.search(sq, limit = 8) }.getOrNull()
+                    }.orEmpty()
+                    if (hits.isEmpty()) continue
+                    val hit = pickPlayableCandidate(missing, hits, allowArtistInTitle = allowInTitle)
+                    if (hit != null) {
+                        found = hit
+                        matchedFrom = source.displayName
+                        break@outer
+                    }
+                }
             }
-        }?.let { found -> missing.copy(videoId = found.videoId, title = found.title, artist = found.artist, thumbnailUrl = found.thumbnailUrl ?: missing.thumbnailUrl) }
+        }
+
+        TrackLog.d(TAG, "missing '${missing.title}': " + (found?.let { s -> "plays from $matchedFrom (${s.videoId})" } ?: "nowhere found"))
+        if (found != null) {
+            synchronized(cache) {
+                val entry = cache.optJSONObject(albumKey)?.takeIf { it.optInt("v") == VERSION }
+                    ?: JSONObject().put("v", VERSION).put("at", 0L).also { cache.put(albumKey, it) }
+                val p = entry.optJSONObject("p") ?: JSONObject().also { entry.put("p", it) }
+                p.put(trackKey, JSONObject().put("v", found.videoId).put("t", found.title).put("a", found.artist))
+            }
+            save()
+        }
+        found?.let {
+            missing.copy(
+                videoId = it.videoId,
+                title = it.title.ifBlank { missing.title },
+                artist = it.artist.ifBlank { missing.artist },
+                thumbnailUrl = it.thumbnailUrl ?: missing.thumbnailUrl,
+            )
+        }
     }
 
     /**
-     * [songs] ready to play: each greyed track swapped for where it plays (kept from before,
-     * or found now — all at once, a few seconds at most); the ones found nowhere left out.
+     * [songs] ready to play: the tapped [start] track resolves first with its own timeout so it is
+     * never starved by siblings; each remaining greyed track resolves in parallel across YouTube
+     * Music and all enabled plugins/sources. Tracks found nowhere are left out.
      */
     suspend fun playable(songs: List<Song>, start: Int): Pair<List<Song>, Int> {
         if (songs.none(::isMissing)) return songs to start
-        val found = withTimeoutOrNull(8_000) {
-            kotlinx.coroutines.coroutineScope {
-                songs.filter(::isMissing).map { m -> async { m.videoId to runCatching { findPlayable(m) }.getOrNull() } }.map { it.await() }.toMap()
+        val found = HashMap<String, Song?>()
+        val startSong = songs.getOrNull(start)?.takeIf(::isMissing)
+        if (startSong != null) {
+            found[startSong.videoId] = withTimeoutOrNull(10_000) {
+                runCatching { findPlayable(startSong) }.getOrNull()
             }
-        }.orEmpty()
+        }
+        val others = songs.filter { isMissing(it) && it.videoId != startSong?.videoId }
+        if (others.isNotEmpty()) {
+            val rest = withTimeoutOrNull(12_000) {
+                kotlinx.coroutines.coroutineScope {
+                    others.map { m -> async { m.videoId to runCatching { findPlayable(m) }.getOrNull() } }.map { it.await() }.toMap()
+                }
+            }.orEmpty()
+            found.putAll(rest)
+        }
         val out = ArrayList<Song>()
         var at = 0
         songs.forEachIndexed { i, s ->

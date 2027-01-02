@@ -4949,20 +4949,23 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             pendingArtistPage?.let { page0 ->
                 viewModelScope.launch(Dispatchers.Default) { fillArtistPage(browseId, page0, thumbnailUrl) }
             }
-            // BitChord Audio: local pCloud artist pages also show laid-out or Álbumes / Singles shelves, not only a flat track list.
+            // BitChord Audio: local pCloud artist pages also show laid-out or Álbumes / Singles shelves,
+            // and rank top songs by external popularity (Last.fm / ListenBrainz / Deezer / iTunes).
             if (local is UiState.Success && LocalGroups.isArtist(browseId)) {
                 val localArtistName = LocalGroups.artistNameOf(browseId) ?: name ?: title
                 val localSongs = local.data
                 viewModelScope.launch(Dispatchers.Default) {
                     val artistPages = com.music.bitchord.data.library.ArtistPages
                     runCatching { artistPages.refresh() }
-                    val laidOut = runCatching {
-                        val a = artistPages.artistByName(localArtistName) ?: return@runCatching null
-                        val p = artistPages.pages() ?: return@runCatching null
-                        artistPages.shelvesOf(a, p, emptyList(), laidOutLabels(), thumbnailUrl)
-                    }.onFailure {
-                        com.music.bitchord.data.TrackLog.w("BitChord", "artist pages: local '$localArtistName' couldn't be laid out (${it.message})")
-                    }.getOrNull()?.takeIf { it.isNotEmpty() }
+                    val laidOutArtist = runCatching { artistPages.artistByName(localArtistName) }.getOrNull()
+                    val laidOut = laidOutArtist?.let { a ->
+                        runCatching {
+                            val p = artistPages.pages() ?: return@runCatching null
+                            artistPages.shelvesOf(a, p, emptyList(), laidOutLabels(), thumbnailUrl)
+                        }.onFailure {
+                            com.music.bitchord.data.TrackLog.w("BitChord", "artist pages: local '$localArtistName' couldn't be laid out (${it.message})")
+                        }.getOrNull()?.takeIf { it.isNotEmpty() }
+                    }
                     val sections = laidOut ?: runCatching {
                         com.music.bitchord.data.OwnLibrary.mergeArtist(
                             localArtistName,
@@ -4980,6 +4983,20 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         _detailStack.update { stack ->
                             stack.map { p ->
                                 if (p.browseId == browseId) p.copy(sections = sections) else p
+                            }
+                        }
+                    }
+                    val laidOutSongs = laidOutArtist?.let { a ->
+                        runCatching { artistPages.songsOf(a.sections.flatMap { s -> s.items.map { it.id } }) }.getOrDefault(emptyList())
+                    }.orEmpty()
+                    val pool = (localSongs + laidOutSongs).distinctBy { it.videoId }
+                    val ranked = runCatching {
+                        com.music.bitchord.data.ArtistTopTracks.topSongsFor(localArtistName, pool)
+                    }.getOrDefault(emptyList())
+                    if (ranked.isNotEmpty()) {
+                        _detailStack.update { stack ->
+                            stack.map { p ->
+                                if (p.browseId == browseId) p.copy(songs = UiState.Success(ranked.withArtwork(thumbnailUrl))) else p
                             }
                         }
                     }
@@ -5461,6 +5478,22 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         com.music.bitchord.data.library.ArtistPages.shelvesFor(browseId, page.name.orEmpty(), page.sections, laidOutLabels(), page.thumbnailUrl)
     }.onFailure { com.music.bitchord.data.TrackLog.w("BitChord", "artist pages: ${page.name} couldn't be laid out (${it.message})") }.getOrNull()
 
+    /** BitChord Audio: counts YouTube Music release cards vs non-YTM/pCloud release cards on an artist page. */
+    private fun releaseCountsForTopTracks(
+        laidOut: List<HomeShelf>?,
+        ytSections: List<HomeShelf>,
+        effectiveSections: List<HomeShelf>,
+    ): Pair<Int, Int> {
+        val ytReleases = ytSections.filter { it.layout == com.music.bitchord.data.model.ShelfLayout.CARDS }.flatMap { it.items }
+            .count { it.browseId?.startsWith("MPRE") == true }
+        val nonYtReleases = (laidOut ?: effectiveSections).filter { it.layout == com.music.bitchord.data.model.ShelfLayout.CARDS }.flatMap { it.items }
+            .count { item ->
+                val id = item.browseId
+                id != null && !id.startsWith("MPRE") && !id.startsWith("UC") && !id.startsWith("VL") && !item.isVideo
+            }
+        return ytReleases to nonYtReleases
+    }
+
     /**
      * BitChord Audio: the rest of an artist's page once YouTube Music's part, [page0], is up: the
      * layout and your own music; then what is new in pCloud in their folders, and the pictures of
@@ -5475,6 +5508,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             // An artist laid out by hand: pCloud's newest layout in place of the
             // shelves; only their songs are still blended in.
             val laidOut = laidOutShelves(browseId, page0)
+            val laidOutArtist = pages.artistOf(browseId, artist)
             val merged = runCatching {
                 com.music.bitchord.data.OwnLibrary.mergeArtist(
                     artist, page0.songs, page0.sections,
@@ -5501,6 +5535,35 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                         }
                         p.copy(songs = nextSongs, sections = merged.sections)
                     } else p
+                }
+            }
+            // BitChord Audio: when most of an artist's discography isn't on YouTube Music, rank
+            // "Top songs" via Last.fm → ListenBrainz → Deezer → iTunes across all playable tracks.
+            val (ytReleases, ownReleases) = releaseCountsForTopTracks(laidOut, page0.sections, merged.sections)
+            val ownSongs = runCatching { com.music.bitchord.data.OwnLibrary.songsBy(artist) }.getOrDefault(emptyList())
+            if (com.music.bitchord.data.ArtistTopTracks.needsExternalTopTracks(
+                    ytSongCount = page0.songs.size,
+                    ytReleaseCount = ytReleases,
+                    ownReleaseCount = ownReleases,
+                    ownSongCount = ownSongs.size,
+                    isLocalArtist = false,
+                )
+            ) {
+                val laidOutSongs = laidOutArtist?.let { a ->
+                    runCatching { pages.songsOf(a.sections.flatMap { s -> s.items.map { it.id } }) }.getOrDefault(emptyList())
+                }.orEmpty()
+                val pool = (merged.songs + laidOutSongs + ownSongs).distinctBy { it.videoId }
+                val ranked = runCatching {
+                    com.music.bitchord.data.ArtistTopTracks.topSongsFor(artist, pool)
+                }.getOrDefault(emptyList())
+                if (ranked.isNotEmpty()) {
+                    _detailStack.update { stack ->
+                        stack.map { p ->
+                            if (p.browseId == browseId && p.songs !is UiState.Loading) {
+                                p.copy(songs = UiState.Success(ranked.withArtwork(thumbnailUrl ?: page0.thumbnailUrl)))
+                            } else p
+                        }
+                    }
                 }
             }
         }
@@ -5578,7 +5641,16 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
         val (songs, sections) = withContext(Dispatchers.IO) {
             val shelves = pages.pages()?.let { pages.shelvesOf(artist, it, found?.sections.orEmpty(), laidOutLabels(), found?.thumbnailUrl) }.orEmpty()
             val own = runCatching { com.music.bitchord.data.OwnLibrary.songsBy(artist.name) }.getOrDefault(emptyList())
-            found?.songs.orEmpty().ifEmpty { own }.ifEmpty { pages.songsOf(artist.sections.flatMap { s -> s.items.map { it.id } }) } to shelves
+            val laidOutSongs = pages.songsOf(artist.sections.flatMap { s -> s.items.map { it.id } })
+            val ytSongs = found?.songs.orEmpty()
+            val top = if (ytSongs.size < 5) {
+                val pool = (ytSongs + own + laidOutSongs).distinctBy { it.videoId }
+                runCatching { com.music.bitchord.data.ArtistTopTracks.topSongsFor(artist.name, pool) }.getOrDefault(emptyList())
+                    .ifEmpty { pool }
+            } else {
+                ytSongs
+            }
+            top to shelves
         }
         show {
             it.copy(

@@ -291,7 +291,10 @@ object SourceResolver {
         // reopen disabled JioSaavn/addon tracks already sitting in the queue.
         // Resolve the pin only from the enabled list so Off means off for both
         // newly matched tracks and source-backed rows queued earlier.
+        // BitChord Audio: allow an explicitly resolved enabled addon (e.g. a missing track or manual
+        // addon pick) even when the Wi-Fi quality ceiling excludes addons from automatic upgrades.
         val pinned = active.firstOrNull { it.configId == configId }
+            ?: SourceRegistry.active().firstOrNull { it.configId == configId && it.kind == SourceKind.ADDON }
 
         // The upgrade path: with lossless asked for and the pinned source
         // unable to serve it, anything ranked above it that can is worth
