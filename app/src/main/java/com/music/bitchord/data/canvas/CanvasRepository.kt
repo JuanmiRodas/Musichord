@@ -5,6 +5,7 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.async
 import com.music.bitchord.data.DebugLog as Log
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.settings.AppSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -87,7 +88,13 @@ object CanvasRepository {
         // late arrival look like a different question and run the whole chain
         // a second time. [reusable] decides when the earlier answer still
         // stands instead.
-        val album = song.albumName
+        // BitChord Audio: recover album and duration from SongOrigins/LibraryLinks when a
+        // stand-in (e.g. JioSaavn) or playlist row lacks them, so Apple Music doesn't grab
+        // the wrong version's animated cover.
+        val album = song.albumName?.takeIf { it.isNotBlank() }
+            ?: runCatching { com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId)?.albumName?.takeIf { it.isNotBlank() } }.getOrNull()
+            ?: runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.album?.takeIf { it.isNotBlank() } }.getOrNull()
+        val durationSec = if (song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)) null else durationSecOf(song)
         val spotifyFirst = AppSettings.effectivePrioritizeSpotifyCanvas.value
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
         val key = cacheKey("song|${song.videoId}", spotifyFirst, spotifyDisabled)
@@ -96,13 +103,13 @@ object CanvasRepository {
             val got = if (spotifyFirst) {
                 firstHit(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
-                    { AppleMusicCanvas.search(title, artist, album) },
+                    { AppleMusicCanvas.search(title, artist, album, durationSec) },
                     { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
                 ) { it.matches(title, artist, album) }
             } else {
                 firstHit(
-                    { AppleMusicCanvas.search(title, artist, album) },
+                    { AppleMusicCanvas.search(title, artist, album, durationSec) },
                     { TidalCanvas.search(title, artist, album) },
                     { CommunityCanvas.search(title, artist, album) },
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
@@ -135,10 +142,11 @@ object CanvasRepository {
             return@coroutineScope playing?.let { mapOf(it.source to it) }.orEmpty()
         }
         val album = song.albumName ?: playing?.album
+        val durationSec = if (song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)) null else durationSecOf(song)
         fun CanvasArtwork?.ok() = this?.takeIf { it.matches(title, artist, album) }
         val apple = async(Dispatchers.IO) {
             if (playing?.source == CanvasSource.APPLE) playing
-            else runCatching { AppleMusicCanvas.search(title, artist, album) }.getOrNull().ok()
+            else runCatching { AppleMusicCanvas.search(title, artist, album, durationSec) }.getOrNull().ok()
         }
         val spotify = async(Dispatchers.IO) {
             when {
@@ -269,6 +277,21 @@ object CanvasRepository {
      * nothing and matching against it rejects everything, so it comes off
      * before either. Same treatment as the lyrics lookup gives it.
      */
+    private fun durationSecOf(song: Song): Int? {
+        fun parse(text: String?): Int? = text?.split(':')
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.takeIf { it.isNotEmpty() }
+            ?.fold(0) { acc, n -> acc * 60 + n }
+            ?.takeIf { it > 0 }
+        return parse(song.durationText)
+            ?: song.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
+            ?: runCatching { parse(com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId)?.durationText) }.getOrNull()
+            ?: runCatching {
+                com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.seconds
+                    ?.takeIf { it > 0 }?.let { Math.round(it).toInt() }
+            }.getOrNull()
+    }
+
     private fun String.cleaned(): String = replace(NOISE, " ")
         .substringBefore(" | ")
         .replace(NameText.SPACES, " ")

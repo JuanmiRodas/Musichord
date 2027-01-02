@@ -43,7 +43,7 @@ object AppleMusicCanvas {
         Locale.getDefault().country.takeIf { it.length == 2 }?.lowercase(Locale.ROOT) ?: "us"
     }
 
-    fun search(title: String, artist: String, album: String?): CanvasArtwork? {
+    fun search(title: String, artist: String, album: String?, durationSec: Int? = null): CanvasArtwork? {
         val bearer = token() ?: return null
 
         // The catalog search is term-based, so fold everything we know into
@@ -75,7 +75,7 @@ object AppleMusicCanvas {
 
         val ranked = hits.mapNotNull { hit ->
             val song = hit as? JsonObject ?: return@mapNotNull null
-            val score = score(song, title, artist, album) ?: return@mapNotNull null
+            val score = score(song, title, artist, album, durationSec = durationSec) ?: return@mapNotNull null
             score to song
         }.sortedByDescending { it.first }
 
@@ -177,13 +177,14 @@ object AppleMusicCanvas {
      * outright. Artist is a gate rather than a score: a clip credited to
      * someone else is never the right one, however well the title reads.
      */
-    private fun score(
+    internal fun score(
         song: JsonObject,
         title: String,
         artist: String,
         album: String?,
         // An album result has no `albumName` of its own — it *is* the album.
         albumIsSelf: Boolean = false,
+        durationSec: Int? = null,
     ): Int? {
         val attributes = song["attributes"]?.jsonObject ?: return null
         val hitName = attributes["name"]?.jsonPrimitive?.contentOrNull.orEmpty()
@@ -229,6 +230,19 @@ object AppleMusicCanvas {
             val inWanted = title.contains(word, ignoreCase = true)
             val inHit = hitName.contains(word, ignoreCase = true)
             if (inWanted && inHit) score += 5 else if (inHit) score -= 3
+        }
+
+        // BitChord Audio: gate duration so a demo/maqueta without an album hint cannot steal
+        // the studio album's animated cover when lengths differ (e.g. 4:02 vs 3:53).
+        if (!albumIsSelf && durationSec != null && durationSec > 0) {
+            val hitDurationSec = attributes["durationInMillis"]?.jsonPrimitive?.contentOrNull
+                ?.toLongOrNull()?.takeIf { it > 0L }?.let { (it / 1000L).toInt() }
+            if (hitDurationSec != null) {
+                val drift = kotlin.math.abs(durationSec - hitDurationSec)
+                if (album.isNullOrBlank() && drift > 5) return null
+                if (drift > 12) return null
+                if (drift <= 3) score += 5
+            }
         }
 
         return score

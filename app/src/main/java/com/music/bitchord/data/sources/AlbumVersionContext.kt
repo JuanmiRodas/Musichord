@@ -179,20 +179,27 @@ object AlbumVersionContext {
 
         // 2. Album-level alternate-version detection (covers career-spanning re-recordings
         //    and untagged live albums spanning multiple earlier releases).
-        // BitChord Audio: index tracks by baseTitleKey so step 2 runs in O(N) instead of O(N^2).
+        // BitChord Audio: index tracks by baseTitleKey so step 2 runs in O(N) instead of O(N^2),
+        // and evaluate in two passes so unmistakable re-recording / live albums cannot poison
+        // the original studio albums they cover.
         val byTitleKey = HashMap<String, MutableList<TrackInfo>>(valid.size * 2)
         for (t in valid) {
             for (k in t.baseTitleKeys) {
                 byTitleKey.getOrPut(k) { ArrayList(2) } += t
             }
         }
-        val alternateAlbums = LinkedHashSet<String>()
-        for (aKey in albumKeys) {
+        class AltStats(
+            val sameCount: Int,
+            val diffCount: Int,
+            val untold: Boolean,
+            val divergentOtherAlbums: Int,
+            val explicitVersionTracks: Int,
+            val totalTracks: Int,
+        )
+        fun evaluateAlternate(aKey: String, ignoredOtherAlbums: Set<String>): AltStats {
             val aTracks = byAlbum.getValue(aKey)
-            if (aTracks.size < 2) continue
             val aName = albumNames.getValue(aKey)
             val explicitVersionTracks = aTracks.count { it.kinds.isNotEmpty() }
-
             var sameCount = 0
             var diffCount = 0
             var untold = false
@@ -203,7 +210,10 @@ object AlbumVersionContext {
                 for (k in tA.baseTitleKeys) {
                     val bucket = byTitleKey[k] ?: continue
                     for (other in bucket) {
-                        if (other.albumKey != aKey && !OwnFileMatcher.sameAlbum(aName, other.albumName)) {
+                        if (other.albumKey != aKey &&
+                            other.albumKey !in ignoredOtherAlbums &&
+                            !OwnFileMatcher.sameAlbum(aName, other.albumName)
+                        ) {
                             others += other
                         }
                     }
@@ -223,13 +233,54 @@ object AlbumVersionContext {
                     }
                 }
             }
+            return AltStats(sameCount, diffCount, untold, divergentOtherAlbums.size, explicitVersionTracks, aTracks.size)
+        }
 
-            val overlap = sameCount + diffCount
-            if (untold && diffCount >= 2 &&
-                overlap > 0 && diffCount * 100 >= overlap * 50 &&
+        // Pass 1: greedily pick unmistakable career-spanning re-recording / untagged live albums,
+        // highest divergent ratio first, ignoring already-picked ones so a cover/re-recording album
+        // cannot tie with or poison the original studio albums it draws from.
+        val primaryAlternates = LinkedHashSet<String>()
+        while (true) {
+            var bestKey: String? = null
+            var bestRatio = -1
+            var bestAlbums = -1
+            var bestDiff = -1
+            for (aKey in albumKeys) {
+                if (aKey in primaryAlternates || byAlbum.getValue(aKey).size < 2) continue
+                val st = evaluateAlternate(aKey, primaryAlternates)
+                val overlap = st.sameCount + st.diffCount
+                if (st.untold && st.diffCount >= 3 &&
+                    overlap > 0 && st.diffCount * 100 >= overlap * 70 &&
+                    st.diffCount * 100 >= st.totalTracks * 50 &&
+                    st.divergentOtherAlbums >= 2
+                ) {
+                    val ratio = st.diffCount * 100 / st.totalTracks
+                    if (ratio > bestRatio ||
+                        (ratio == bestRatio && st.divergentOtherAlbums > bestAlbums) ||
+                        (ratio == bestRatio && st.divergentOtherAlbums == bestAlbums && st.diffCount > bestDiff)
+                    ) {
+                        bestKey = aKey
+                        bestRatio = ratio
+                        bestAlbums = st.divergentOtherAlbums
+                        bestDiff = st.diffCount
+                    }
+                }
+            }
+            if (bestKey == null) break
+            primaryAlternates += bestKey
+        }
+
+        // Pass 2: ignore primary alternates so they cannot poison the original studio albums.
+        val alternateAlbums = LinkedHashSet<String>(primaryAlternates)
+        for (aKey in albumKeys) {
+            if (aKey in primaryAlternates || byAlbum.getValue(aKey).size < 2) continue
+            val st = evaluateAlternate(aKey, primaryAlternates)
+            val overlap = st.sameCount + st.diffCount
+            if (st.untold && st.diffCount >= 2 &&
+                overlap > 0 && st.diffCount * 100 >= overlap * 50 &&
                 // BitChord Audio: two songs of fourteen that share a title with others ("Bonustrack") say nothing of the rest.
-                diffCount * 100 >= aTracks.size * 25 &&
-                (divergentOtherAlbums.size >= 2 || explicitVersionTracks >= 2)
+                st.diffCount * 100 >= st.totalTracks * 25 &&
+                (st.divergentOtherAlbums >= 2 || st.explicitVersionTracks >= 2)
             ) {
                 alternateAlbums += aKey
             }
@@ -273,19 +324,29 @@ object AlbumVersionContext {
             }
         }
 
+        // BitChord Audio: prefer LibraryLinks canonical titles (e.g. "(Maqueta)") over raw ID3 tags
+        // so demos/live/acoustic cuts are never misread as untagged divergent studio recordings.
+        val webdavIds = byId.keys.filter { com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(it) }
+        val recs = if (webdavIds.isNotEmpty()) {
+            runCatching { com.music.bitchord.data.library.LibraryLinks.recsForBatch(webdavIds) }.getOrDefault(emptyMap())
+        } else {
+            emptyMap()
+        }
+
         val tracks = byId.values.mapNotNull { s ->
             val album = s.albumName?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
             val aKey = OwnFileMatcher.key(album)
             if (aKey.isEmpty()) return@mapNotNull null
+            val title = recs[s.videoId]?.title?.takeIf { it.isNotBlank() } ?: s.title
             val sec = s.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
                 ?: durationSecOf(s.durationText)
             TrackInfo(
                 albumKey = aKey,
                 albumName = album,
-                title = s.title,
-                baseTitleKeys = baseTitleKeys(s.title),
+                title = title,
+                baseTitleKeys = baseTitleKeys(title),
                 durationSec = sec,
-                kinds = OwnFileMatcher.kindsOf(s.title, album),
+                kinds = OwnFileMatcher.kindsOf(title, album),
             )
         }
         return analyze(tracks)

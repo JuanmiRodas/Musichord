@@ -4,6 +4,7 @@ import com.music.bitchord.data.LocalGroups
 import com.music.bitchord.data.OwnLibrary
 import com.music.bitchord.data.TrackLog
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.sources.OwnFileMatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -220,8 +221,17 @@ object PcloudAlbums {
         fun plain(t: String) = t.lowercase().filter { it.isLetterOrDigit() }
         if (plain(song.title.replace(NOTES, "")) != plain(found.title) || !OwnFileMatcher.sameArtist(song.artist, found.artist)) return false
         if (OwnFileMatcher.kindsOf(song.title, null) != OwnFileMatcher.kindsOf(found.title, null)) return false
-        if (com.music.bitchord.data.LocalLikes.isYouTubeId(song.videoId)) return true
-        val a = seconds(song) ?: return true
+        // BitChord Audio: only music videos have intro/outro lengths unrelated to the song;
+        // audio tracks (YouTube Music, JioSaavn, pCloud) must agree in length so a 4:02 demo
+        // never resolves to the 3:53 album release.
+        if (song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)) return true
+        val a = seconds(song)
+            ?: song.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
+            ?: runCatching {
+                com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.seconds
+                    ?.takeIf { it > 0 }?.let { Math.round(it).toInt() }
+            }.getOrNull()
+            ?: return true
         val b = seconds(found) ?: return true
         return OwnFileMatcher.sameLength(a, b)
     }

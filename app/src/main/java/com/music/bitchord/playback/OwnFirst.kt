@@ -129,6 +129,8 @@ internal class OwnFirst(
         com.music.bitchord.data.LocalLikes.link(copy, song)
         com.music.bitchord.data.sources.SongOrigins.record(copy, song)
         return copy.copy(
+            albumName = copy.albumName ?: song.albumName,
+            durationText = copy.durationText ?: song.durationText,
             queueTier = song.queueTier,
             queueEntryId = song.queueEntryId,
             radioName = song.radioName,
