@@ -247,7 +247,7 @@ object OwnLibrary {
 
     private fun keysOf(name: String): Set<String> {
         keyCache[name]?.let { return it }
-        if (keyCache.size > 20_000) keyCache.clear()
+        if (keyCache.size > 4_000) keyCache.clear()
         val (keys, whole) = com.music.bitchord.data.sources.JapaneseReading.reading { OwnFileMatcher.allKeys(name) }
         if (whole) keyCache[name] = keys
         return keys
@@ -822,7 +822,7 @@ object OwnLibrary {
         }
         // Without the reading dictionary yet, a "no" may be only that.
         if (same || whole) {
-            if (personMemo.size > 20_000) personMemo.clear()
+            if (personMemo.size > 4_000) personMemo.clear()
             personMemo[pair] = same
         }
         return same
@@ -833,9 +833,18 @@ object OwnLibrary {
     /** BitChord Audio: cached samePerson entries (for the memory census). */
     fun personMemoSize(): Int = personMemo.size
 
-    /** BitChord Audio: drops cached samePerson decisions under memory pressure. */
+    /** BitChord Audio: drops cached samePerson and album key decisions under memory pressure. */
     fun clearPersonMemo() {
         personMemo.clear()
+        keyCache.clear()
+    }
+
+    /** BitChord Audio: releases the artist index (~8.5 MB) under memory pressure; rebuilt lazily on demand. */
+    fun releaseArtistIndex() {
+        synchronized(artistLock) {
+            byArtist = null
+            sharedNames = emptySet()
+        }
     }
     private val BRACKETED = Regex("""[(（\[【]([^)）\]】]+)[)）\]】]?""")
     private val VOICE = Regex("""(?i)^\s*cv\s*[.:：]?\s*""")

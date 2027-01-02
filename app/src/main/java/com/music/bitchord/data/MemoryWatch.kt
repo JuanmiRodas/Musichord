@@ -274,17 +274,26 @@ object MemoryWatch {
 
     private fun releaseSoftCaches() {
         runCatching { com.music.bitchord.data.sources.OwnFileMatcher.clearKeyCache() }
+        runCatching { com.music.bitchord.data.sources.JapaneseReading.releaseMemory() }
         runCatching { com.music.bitchord.data.OwnLibrary.clearPersonMemo() }
         runCatching { com.music.bitchord.data.library.LibraryLinks.clearCache() }
         runCatching { com.music.bitchord.data.webdav.PcloudApiBridge.clearListingCache() }
         runCatching { com.music.bitchord.data.webdav.PcloudAlbums.clearSearchCache() }
     }
 
-    /** BitChord Audio: the night is over — caches emptied, the matcher's index dropped, a collection asked for. */
+    /** BitChord Audio: rebuildable heavy indexes released on pressure, room-making, and night end. */
+    private fun releaseHeavyIndexes() {
+        runCatching { com.music.bitchord.data.sources.OwnFileMatcher.releaseIndex() }
+        runCatching { com.music.bitchord.data.OwnLibrary.releaseArtistIndex() }
+        runCatching { com.music.bitchord.data.AlbumAppearances.releaseCache() }
+        runCatching { com.music.bitchord.data.catalog.CatalogStore.releaseParsed() }
+    }
+
+    /** BitChord Audio: the night is over — caches emptied, heavy indexes dropped, a collection asked for. */
     private fun afterNight(context: Context) {
         val before = usedMb()
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
-        runCatching { com.music.bitchord.data.sources.OwnFileMatcher.releaseIndex() }
+        releaseHeavyIndexes()
         releaseSoftCaches()
         Runtime.getRuntime().gc()
         HeapCount.sayLast(context)
@@ -296,7 +305,7 @@ object MemoryWatch {
         val before = usedMb()
         if (before < maxMb() * 65 / 100) return
         lastApp?.let { runCatching { coil3.SingletonImageLoader.get(it).memoryCache?.clear() } }
-        runCatching { com.music.bitchord.data.sources.OwnFileMatcher.releaseIndex() }
+        releaseHeavyIndexes()
         releaseSoftCaches()
         Runtime.getRuntime().gc()
         TrackLog.d("BitChord", "room made for the night's next job ($before → ${usedMb()} MB)")
@@ -304,7 +313,7 @@ object MemoryWatch {
 
     private fun freeCaches(context: Context) {
         runCatching { coil3.SingletonImageLoader.get(context).memoryCache?.clear() }
-        runCatching { com.music.bitchord.data.catalog.CatalogStore.releaseParsed() }
+        releaseHeavyIndexes()
         releaseSoftCaches()
         TrackLog.d("BitChord", "picture caches let go of; ${line()}")
     }

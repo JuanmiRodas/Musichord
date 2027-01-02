@@ -610,12 +610,14 @@ internal fun CurrentLyricStrip(
     // strip level.  This lets us override the parent Column's forced
     // CenterHorizontally alignment and flush RTL lines to the right edge.
     val isSynced = remember(lines) { lines.any { it.timeMs > 0L } }
+    // BitChord Audio: create one 30 fps clock for both the strip's RTL check and CurrentLyricLine
+    // instead of running two separate 60 fps pacedFrames loops.
+    val sharedClock = if (isSynced) rememberLyricClock(trackKey, playhead, isPlaying, every = 2) else null
     var stripRtl by remember { mutableStateOf(false) }
     var activeText by remember { mutableStateOf("") }
-    if (isSynced) {
-        val clock = rememberLyricClock(trackKey, playhead, isPlaying)
+    if (sharedClock != null) {
         val index by remember(lines) {
-            derivedStateOf { lines.indexOfLast { it.timeMs <= clock.longValue } }
+            derivedStateOf { activeLineIndex(lines, sharedClock.longValue) }
         }
         val current = lines.getOrNull(index)
         val instrumental = current == null || current.isGap
@@ -651,6 +653,7 @@ internal fun CurrentLyricStrip(
                     isPlaying = isPlaying,
                     durationMs = durationMs,
                     onClick = onClick,
+                    sharedClock = sharedClock,
                     modifier = Modifier
                         .align(align),
                 )
@@ -734,12 +737,32 @@ private fun nanosToMs(nanos: Long): Double = nanos / 1_000_000.0
  * lambda, only the draw phase re-runs each frame. Read in composition, the
  * whole line would recompose sixty times a second.
  */
+/**
+ * BitChord Audio: binary-search lookup for the active lyric line at [nowMs] in a sorted list.
+ * Returns -1 when empty or before the first line. When [requireSung] is true, walks backward past
+ * gap or blank lines.
+ */
+internal fun activeLineIndex(lines: List<LyricLine>, nowMs: Long, requireSung: Boolean = false): Int {
+    if (lines.isEmpty() || nowMs < lines[0].timeMs) return -1
+    var lo = 0
+    var hi = lines.lastIndex
+    while (lo < hi) {
+        val mid = (lo + hi + 1) ushr 1
+        if (lines[mid].timeMs <= nowMs) lo = mid else hi = mid - 1
+    }
+    if (!requireSung) return lo
+    var i = lo
+    while (i >= 0 && (lines[i].isGap || lines[i].text.isBlank())) i--
+    return i
+}
+
 @Composable
 private fun rememberLyricClock(
     trackKey: Any,
     playhead: LyricPlayhead,
     isPlaying: Boolean,
     active: Boolean = true,
+    every: Int = 1,
 ): MutableLongState {
     val clock = remember(trackKey) {
         mutableLongStateOf(Snapshot.withoutReadObservation { playhead.positionMs })
@@ -769,10 +792,10 @@ private fun rememberLyricClock(
     // One loop for the whole run, reading the playhead itself. Keyed on the
     // reading instead, every reading restarted it, and each restart spent a
     // frame waiting for its first frame time — a hitch twice a second.
-    LaunchedEffect(engine, playhead, isPlaying, active, foreground) {
+    LaunchedEffect(engine, playhead, isPlaying, active, foreground, every) {
         if (!isPlaying || !active || !foreground) return@LaunchedEffect
         engine.restart()
-        pacedFrames { frameNanos ->
+        pacedFrames(every = every) { frameNanos ->
             // Readings are stamped on the System.nanoTime clock. The frame
             // time is that clock too wherever it is a vsync stamp, and is
             // preferred for being evenly spaced; anywhere it is not, the
@@ -2833,6 +2856,7 @@ private fun CurrentLyricLine(
     isPlaying: Boolean,
     durationMs: Long,
     onClick: () -> Unit,
+    sharedClock: MutableLongState? = null,
     modifier: Modifier = Modifier,
 ) {
     val isSynced = remember(lines) { lines.any { it.timeMs > 0L } }
@@ -2880,10 +2904,10 @@ private fun CurrentLyricLine(
         return
     }
 
-    val clock = rememberLyricClock(trackKey, playhead, isPlaying)
+    val clock = sharedClock ?: rememberLyricClock(trackKey, playhead, isPlaying, every = 2)
 
     val index by remember(lines) {
-        derivedStateOf { lines.indexOfLast { it.timeMs <= clock.longValue } }
+        derivedStateOf { activeLineIndex(lines, clock.longValue) }
     }
     val current = lines.getOrNull(index)
     // Before the first line, and through instrumental breaks, show the note.
@@ -3531,16 +3555,18 @@ internal fun VideoKaraokeLyrics(
     singleLine: Boolean = false,
     /** BitChord Audio: the size chosen in Settings, as a scale. */
     scale: Float = 1f,
+    /** BitChord Audio: false stops the frame loop while covered by queue or full lyrics. */
+    active: Boolean = true,
 ) {
     if (translation != null || singleLine) {
-        VideoLyricWithTranslation(lines, translation, trackKey, playhead, isPlaying, compact, modifier, scale)
+        VideoLyricWithTranslation(lines, translation, trackKey, playhead, isPlaying, compact, modifier, scale, active)
         return
     }
     val sung = remember(lines) { lines.filter { !it.isGap && it.text.isNotBlank() && lines.any { l -> l.timeMs > 0L } } }
     if (sung.isEmpty()) return
-    val clock = rememberLyricClock(trackKey, playhead, isPlaying)
+    val clock = rememberLyricClock(trackKey, playhead, isPlaying, active = active, every = 2)
     val index by remember(sung) {
-        derivedStateOf { sung.indexOfLast { it.timeMs <= clock.longValue } }
+        derivedStateOf { activeLineIndex(sung, clock.longValue) }
     }
     val page = (index.coerceAtLeast(0) / 2) * 2
     val base = MaterialTheme.typography.headlineLarge.copy(
@@ -3605,12 +3631,17 @@ private fun VideoLyricWithTranslation(
     compact: Boolean,
     modifier: Modifier,
     scale: Float = 1f,
+    active: Boolean = true,
 ) {
     if (lines.none { it.timeMs > 0L }) return
-    val clock = rememberLyricClock(trackKey, playhead, isPlaying)
+    val clock = rememberLyricClock(trackKey, playhead, isPlaying, active = active, every = 2)
     val index by remember(lines) {
-        derivedStateOf { lines.indexOfLast { it.timeMs <= clock.longValue && !it.isGap && it.text.isNotBlank() } }
+        derivedStateOf { activeLineIndex(lines, clock.longValue, requireSung = true) }
     }
+    val reduceAnimation by PlayerSettings.reduceAnimation.collectAsStateWithLifecycle()
+    val reduceDynamicBlur by PlayerSettings.reduceDynamicBlur.collectAsStateWithLifecycle()
+    val lyricsBlur by PlayerSettings.lyricsBlur.collectAsStateWithLifecycle()
+    val glowing = !reduceAnimation && !reduceDynamicBlur && lyricsBlur && renderEffectBlurSupported
     // Both lines from the left: a word-timed line sweeps from its start, and
     // a centred translation over a left-swept line read as two columns.
     val base = MaterialTheme.typography.headlineLarge.copy(
@@ -3669,7 +3700,7 @@ private fun VideoLyricWithTranslation(
                 sung = false,
                 synced = true,
                 browsing = false,
-                glowAlpha = GLOW_ALPHA,
+                glowAlpha = if (glowing) GLOW_ALPHA else 0f,
                 room = GLOW_ROOM,
                 alignEnd = false,
                 // The glow's room taken back out of the layout (left and top), so the line sits

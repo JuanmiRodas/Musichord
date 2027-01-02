@@ -32,7 +32,8 @@ object CatalogStore {
     private const val FOLDER_FRESH_MS = 2L * 60 * 1000
     private const val MAX_BYTES = 2 * 1024 * 1024
     /** Text of the files kept parsed; a parsed one takes several times this. */
-    private const val MAX_PARSED_CHARS = 3 * 1024 * 1024
+    // BitChord Audio: 1 MB of raw JSON is ~4 MB parsed (3 MB held ~12.3 MB in HeapCount).
+    private const val MAX_PARSED_CHARS = 1024 * 1024
 
     @Volatile private var dir: File? = null
     /** Path → sha1 of the last manifest read (pCloud's, or the copy kept here). */

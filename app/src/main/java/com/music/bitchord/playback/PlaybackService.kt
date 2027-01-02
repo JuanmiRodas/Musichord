@@ -8260,7 +8260,9 @@ class PlaybackService : MediaLibraryService() {
             /* bufferForPlaybackAfterRebufferMs = */ RESUME_PLAYBACK_MS,
         )
         .setTargetBufferBytes(FAR_BUFFER_BYTES)
-        .setPrioritizeTimeOverSizeThresholds(true)
+        // BitChord Audio: honor the byte ceiling so 24-bit/96kHz FLAC doesn't grow the Java heap
+        // past ~38 MB while AudioCache already holds played bytes on disk.
+        .setPrioritizeTimeOverSizeThresholds(false)
         .setBackBuffer(/* backBufferDurationMs = */ BACK_BUFFER_MS, /* retainBackBufferFromKeyframe = */ true)
         .build()
 
@@ -11357,14 +11359,16 @@ class PlaybackService : MediaLibraryService() {
         /** Past any song, so the byte ceiling is what stops loading. */
         const val FAR_BUFFER_MS = 15 * 60 * 1000
 
-        /** Covers 30s back-buffer plus generous forward cushion even on 24-bit/96kHz FLAC. */
-        const val FAR_BUFFER_BYTES = 32 * 1024 * 1024
+        /**
+         * BitChord Audio: capped for the 512 MB Java heap ceiling — 12 MB holds ~5 min of
+         * 320 kbps AAC/MP3, ~110 s of CD FLAC, or ~27 s of 24-bit/96 kHz hi-res FLAC.
+         */
+        const val FAR_BUFFER_BYTES = 12 * 1024 * 1024
 
         /**
-         * A short nudge backwards, and no more: this shares the byte ceiling
-         * above with the read-ahead it would otherwise starve.
+         * BitChord Audio: short in-RAM rewind window; seeks past 15 s read from local AudioCache.
          */
-        const val BACK_BUFFER_MS = 30 * 1000
+        const val BACK_BUFFER_MS = 15 * 1000
 
         /** Enough to absorb initial pCloud/network jitter without sluggish starts. */
         const val START_PLAYBACK_MS = 1_000

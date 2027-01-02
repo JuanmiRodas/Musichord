@@ -31,7 +31,7 @@ object JapaneseReading {
     private val cache = ConcurrentHashMap<String, String>()
 
     /** The rest are a moment away, in [store]. */
-    private const val KEPT_IN_MEMORY = 5_000
+    private const val KEPT_IN_MEMORY = 2_000
 
     private val JAPANESE = Regex("[\\u3040-\\u30ff\\u4e00-\\u9fff]")
 
@@ -73,22 +73,44 @@ object JapaneseReading {
 
     private val idle = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
     @Volatile private var usedAt = 0L
-    private const val IDLE_MS = 10 * 60_000L
+    @Volatile private var idleJob: kotlinx.coroutines.Job? = null
+    // BitChord Audio: ReadingStore persists every reading ever seen, so Kuromoji can drop sooner (~32 MB).
+    private const val IDLE_MS = 3 * 60_000L
 
     /** Lets go of the dictionary once nothing has been read in it for a while. */
     private fun letGoWhenIdle() {
         // Without the store (nothing kept) it stays.
         if (store == null) return
-        idle.launch {
+        idleJob?.cancel()
+        idleJob = idle.launch {
             while (true) {
                 kotlinx.coroutines.delay(IDLE_MS / 2)
+                if (tokenizer == null) return@launch
                 if (System.currentTimeMillis() - usedAt < IDLE_MS) continue
                 synchronized(this@JapaneseReading) {
+                    if (tokenizer == null || System.currentTimeMillis() - usedAt < IDLE_MS) return@synchronized
                     tokenizer = null
                     starting.set(false)
+                    com.music.bitchord.data.TrackLog.d("BitChord", "Japanese dictionary let go of: no new name to read in ${IDLE_MS / 60_000} min")
                 }
-                com.music.bitchord.data.TrackLog.d("BitChord", "Japanese dictionary let go of: no new name to read in ${IDLE_MS / 60_000} min")
-                return@launch
+                if (tokenizer == null) return@launch
+            }
+        }
+    }
+
+    /** BitChord Audio: drops in-memory reading caches and (when persisted on disk) the ~32 MB Kuromoji dictionary. */
+    fun releaseMemory() {
+        cache.clear()
+        wordsCache.clear()
+        soundMemo.clear()
+        if (store == null) return
+        synchronized(this) {
+            idleJob?.cancel()
+            idleJob = null
+            if (tokenizer != null) {
+                tokenizer = null
+                starting.set(false)
+                com.music.bitchord.data.TrackLog.d("BitChord", "Japanese dictionary released under memory pressure")
             }
         }
     }
@@ -208,7 +230,7 @@ object JapaneseReading {
     /** Letters and digits of the romaji, with its spelling variants folded together. */
     fun soundKey(romaji: String): String {
         soundMemo[romaji]?.let { return it }
-        if (soundMemo.size > 10_000) soundMemo.clear()
+        if (soundMemo.size > 3_000) soundMemo.clear()
         return soundKeyOf(romaji).also { soundMemo[romaji] = it }
     }
 

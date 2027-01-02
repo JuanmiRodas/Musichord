@@ -2580,6 +2580,7 @@ fun NowPlayingScreen(
                                 translation = if (withTranslation) lyricsTranslation.translatedLines else null,
                                 // One line at a time, as the lyrics view draws it.
                                 singleLine = true,
+                                active = true,
                             )
                         }
                     } else {
@@ -4679,6 +4680,7 @@ fun NowPlayingScreen(
                                                 scale = if (videoEdge) videoLyricsScale * 1.3f else videoLyricsScale,
                                                 translation = if (withTranslation) lyricsTranslation.translatedLines else null,
                                                 singleLine = true,
+                                                active = !queueOpen,
                                             )
                                         }
                                     }
@@ -4861,6 +4863,7 @@ fun NowPlayingScreen(
                                     scale = songLyricsScale,
                                     translation = if (withTranslation) lyricsTranslation.translatedLines else null,
                                     singleLine = true,
+                                    active = !queueOpen && !lyricsOpen,
                                 )
                                 // BitChord Audio: the lyrics' shift shown for a moment at the top,
                                 // as in video mode, after each tap that changes it.

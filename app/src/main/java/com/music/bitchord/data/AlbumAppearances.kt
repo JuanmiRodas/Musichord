@@ -65,22 +65,18 @@ object AlbumAppearances {
         return "$t|$a"
     }
 
-    // BitChord Audio: the library's songs by id only (read from its database when asked for):
-    // the index held the whole library before, for as long as the app ran.
+    // BitChord Audio: only liked songs live in Index (~1 MB); pCloud's 22k files stay separate in
+    // [ofLibrary] so rendering stars never forces building the full library key map (~14 MB).
     private class Index(
         val liked: List<Song>,
         /** The songs liked only here (files of yours), too. */
         val local: Map<String, Song>,
-        val library: String,
         val byKey: Map<String, List<String>>,
-        /** Your files, by the same key. */
-        val files: Map<String, List<String>>,
         val likedByKey: Map<String, List<Song>>,
         val likedById: Map<String, Song>,
-        val whole: Boolean,
     )
 
-    private val EMPTY_INDEX = Index(emptyList(), emptyMap(), "", emptyMap(), emptyMap(), emptyMap(), emptyMap(), false)
+    private val EMPTY_INDEX = Index(emptyList(), emptyMap(), emptyMap(), emptyMap(), emptyMap())
 
     private fun seconds(s: Song): Int? = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
         ?.fold(0) { acc, p -> acc * 60 + p }?.takeIf { it > 0 }
@@ -145,44 +141,51 @@ object AlbumAppearances {
 
     private fun index(): Index {
         val liked = LikedMusicCache.likedSongs.value
-        val library = WebDavRepository.version()
-        index?.takeIf { it.liked === liked && it.local === LocalLikes.liked.value && it.library == library && it.whole }?.let { return it }
+        val local = LocalLikes.liked.value
+        index?.takeIf { it.liked === liked && it.local === local }?.let { return it }
         // BitChord Audio: on the main thread (every star on screen asks) the index is never
-        // built there: the last one (or empty while starting) answers while the whole one
+        // built there: the last one (or empty while starting) answers while the liked index
         // is built aside.
         if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
             if (!building) {
                 building = true
                 Thread({
-                    try { build(LikedMusicCache.likedSongs.value, WebDavRepository.version(), whole = true) } finally { building = false }
+                    try { build(LikedMusicCache.likedSongs.value) } finally { building = false }
                     version.value++
                 }, "album-appearances-index").start()
             }
             return index ?: EMPTY_INDEX
         }
-        return build(liked, library, whole = true)
+        return build(liked)
     }
 
     private val lock = Any()
+    private val libraryLock = Any()
 
-    /** The library's half of the index, kept until the library changes: a like changes only the other. */
+    /** The library's half of the index, kept until the library changes or memory pressure drops it. */
     @Volatile private var ofLibrary: Pair<String, Map<String, List<String>>>? = null
 
     private fun libraryKeys(library: String): Map<String, List<String>> {
         ofLibrary?.takeIf { it.first == library }?.let { return it.second }
-        val map = HashMap<String, MutableList<String>>()
-        WebDavRepository.forEachLight { s -> keyOf(s.title, s.artist)?.let { map.getOrPut(it) { ArrayList(1) } += s.videoId } }
-        ofLibrary = library to map
-        return map
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+            return ofLibrary?.second.orEmpty()
+        }
+        return synchronized(libraryLock) {
+            ofLibrary?.takeIf { it.first == library }?.let { return@synchronized it.second }
+            val map = HashMap<String, MutableList<String>>()
+            WebDavRepository.forEachLight { s -> keyOf(s.title, s.artist)?.let { map.getOrPut(it) { ArrayList(1) } += s.videoId } }
+            ofLibrary = library to map
+            map
+        }
     }
 
-    private fun build(liked: List<Song>, library: String, whole: Boolean): Index = synchronized(lock) {
+    private fun build(liked: List<Song>): Index = synchronized(lock) {
+        val local = LocalLikes.liked.value
         // Built meanwhile by whoever had the lock: several songs at once ask for it.
-        index?.takeIf { it.liked === liked && it.local === LocalLikes.liked.value && it.library == library && it.whole }?.let { return it }
+        index?.takeIf { it.liked === liked && it.local === local }?.let { return it }
         val byKey = HashMap<String, MutableList<String>>()
         val likedByKey = HashMap<String, MutableList<Song>>()
         val likedById = HashMap<String, Song>(liked.size * 2)
-        val local = LocalLikes.liked.value
         (liked + local.values).forEach { s ->
             likedById[s.videoId] = s
             keyOf(s.title, s.artist)?.let {
@@ -190,8 +193,15 @@ object AlbumAppearances {
                 likedByKey.getOrPut(it) { ArrayList(2) } += s
             }
         }
-        val files = if (whole) runCatching { libraryKeys(library) }.getOrDefault(emptyMap()) else emptyMap()
-        Index(liked, local, library, byKey, files, likedByKey, likedById, whole).also { index = it }
+        Index(liked, local, byKey, likedByKey, likedById).also { index = it }
+    }
+
+    /** BitChord Audio: drops cached appearance indexes (~15.8 MB) without flickering visible stars. */
+    fun releaseCache() {
+        synchronized(lock) { index = null }
+        synchronized(libraryLock) { ofLibrary = null }
+        playing = null
+        searched.evictAll()
     }
 
     /**
@@ -275,7 +285,10 @@ object AlbumAppearances {
     private fun named(song: Song): List<Album> {
         val key = keyOf(song.title, song.artist)
         val idx = index()
-        val copies = listOf(song) + (key?.let { idx.byKey[it].orEmpty() + idx.files[it].orEmpty() }.orEmpty())
+        val files = key?.let { k ->
+            runCatching { libraryKeys(WebDavRepository.version())[k].orEmpty() }.getOrDefault(emptyList())
+        }.orEmpty()
+        val copies = listOf(song) + (key?.let { idx.byKey[it].orEmpty() + files }.orEmpty())
             .distinct().mapNotNull { id -> idx.likedById[id] ?: WebDavRepository.song(id) }.filter { same(song, it) }
         return copies.mapNotNull { s -> albumOf(s, if (WebDavConfig.isWebDavId(s.videoId)) "pCloud" else "YouTube Music") }
     }
@@ -327,7 +340,13 @@ object AlbumAppearances {
     }
 
     /** On more than one album (as far as is known here). */
-    fun onSeveral(song: Song): Boolean = known(song).size > 1
+    fun onSeveral(song: Song): Boolean {
+        val ids = idsOf(song)
+        val mapped = mapped(song, ids)
+        val direct = AlbumMerge.merge(song.title, mapped + ofFiles(song, ids, mapped.isNotEmpty()))
+        if (direct.size > 1) return true
+        return AlbumMerge.merge(song.title, direct + named(song)).size > 1
+    }
 
     /** What YouTube Music's search said of a song this run: a menu opened again doesn't ask again. */
     private val searched = android.util.LruCache<String, List<Album>>(200)

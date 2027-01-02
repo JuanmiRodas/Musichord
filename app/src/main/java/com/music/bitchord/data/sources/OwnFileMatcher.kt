@@ -159,7 +159,7 @@ object OwnFileMatcher {
      */
     private fun artistNames(s: String): List<Set<String>> {
         artistNamesMemo[s]?.let { return it }
-        if (artistNamesMemo.size > 20_000) artistNamesMemo.clear()
+        if (artistNamesMemo.size > 4_000) artistNamesMemo.clear()
         val out = s.split(ARTIST_SPLIT).flatMap { part ->
             // BitChord Audio: the name without its bracket is a name of its own: "AiM (前田愛)" is AiM,
             // which as part of a longer name is too short to tell anybody by.
@@ -213,9 +213,12 @@ object OwnFileMatcher {
     /** BitChord Audio: cached title key entries (for the memory census). */
     fun keyCacheSize(): Int = allKeysCache.size
 
-    /** BitChord Audio: drops cached title keys under memory pressure. */
+    /** BitChord Audio: drops cached title keys and string memos under memory pressure. */
     fun clearKeyCache() {
         allKeysCache.clear()
+        artistNamesMemo.clear()
+        cjkMemo.clear()
+        liveMemo.clear()
     }
 
     /** The alias tables' version the index was built with: new names, new index. */
@@ -712,7 +715,7 @@ object OwnFileMatcher {
     /** BitChord Audio: whether an album (or a track) name says it is a live recording. */
     fun isLiveRelease(name: String): Boolean {
         liveMemo[name]?.let { return it }
-        if (liveMemo.size > 30_000) liveMemo.clear()
+        if (liveMemo.size > 4_000) liveMemo.clear()
         return LIVE_RELEASE.containsMatchIn(name).also { liveMemo[name] = it }
     }
 
@@ -727,7 +730,7 @@ object OwnFileMatcher {
      */
     fun hasCjk(name: String): Boolean {
         cjkMemo[name]?.let { return it }
-        if (cjkMemo.size > 30_000) cjkMemo.clear()
+        if (cjkMemo.size > 4_000) cjkMemo.clear()
         return CJK.containsMatchIn(name).also { cjkMemo[name] = it }
     }
 
