@@ -174,17 +174,27 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // opens at startup — SourceRegistry's encrypted store most of all.
         // Started only once [AuthStore] exists, because both encrypted stores
         // share one keystore master key and a first launch must not have two
-        // threads racing to create it. Joined before onCreate returns, so
-        // nothing that runs after startup can see any of them half open.
-        val backgroundInit = thread(name = "startup-init") {
-            SourceRegistry.init(this)
+        // threads racing to create it. BitChord Audio: consumers wait on their
+        // own latches instead of blocking Application.onCreate().
+        SourceRegistry.beginAsyncInit()
+        CanvasCache.beginAsyncInit()
+        thread(name = "startup-init") {
+            try {
+                SourceRegistry.init(this)
+            } finally {
+                SourceRegistry.finishAsyncInit()
+            }
             AndroidStreamHooks.initInnerTubeX(this)
             // Its own directory: canvas clips are looping video, not audio, and
             // belong in a cache AudioCache's own limit and eviction policy were
             // never sized for. See CanvasCache's doc for why this one exists at
             // all — it is the fix for canvas clips re-fetching the same few
             // seconds of video from the network on every loop.
-            CanvasCache.init(this)
+            try {
+                CanvasCache.init(this)
+            } finally {
+                CanvasCache.finishAsyncInit()
+            }
         }
         // Migration-safe: an old single cookie becomes the first encrypted
         // session, while newer installs restore the profile the listener chose.
@@ -342,7 +352,6 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         initLastfm()
         // The public "apps open right now" count; see Presence.
         com.music.bitchord.data.presence.AndroidPresence.install(this)
-        backgroundInit.join()
     }
 
     /**

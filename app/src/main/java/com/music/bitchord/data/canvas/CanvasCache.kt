@@ -41,6 +41,21 @@ object CanvasCache {
     private const val CACHE_LIMIT_BYTES = 150L * 1024 * 1024
 
     private lateinit var cache: SimpleCache
+    @Volatile private var initLatch: java.util.concurrent.CountDownLatch? = null
+
+    internal fun beginAsyncInit() {
+        initLatch = java.util.concurrent.CountDownLatch(1)
+    }
+
+    internal fun finishAsyncInit() {
+        val latch = initLatch
+        initLatch = null
+        latch?.countDown()
+    }
+
+    internal fun awaitInit() {
+        initLatch?.await()
+    }
 
     /** Opened once per process, alongside [com.music.bitchord.playback.AudioCache.init]. */
     fun init(context: Context) {
@@ -58,9 +73,12 @@ object CanvasCache {
      * plain streaming rather than surfacing as a playback error, the same
      * choice [com.music.bitchord.playback.AudioCache] makes for audio.
      */
-    fun dataSourceFactory(upstream: DataSource.Factory): DataSource.Factory =
-        CacheDataSource.Factory()
+    fun dataSourceFactory(upstream: DataSource.Factory): DataSource.Factory {
+        awaitInit()
+        if (!::cache.isInitialized) return upstream
+        return CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(upstream)
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+    }
 }

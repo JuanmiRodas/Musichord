@@ -3,6 +3,7 @@ package com.music.bitchord
 import com.music.bitchord.data.OwnLibrary
 import com.music.bitchord.data.YtMusicRepository
 import com.music.bitchord.data.sources.OwnFileMatcher
+import com.music.bitchord.data.sources.SourceRegistry
 import com.music.bitchord.data.webdav.LibraryQuality
 import com.music.bitchord.data.webdav.PcloudAlbums
 import com.music.bitchord.data.webdav.PcloudApiBridge
@@ -11,6 +12,7 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.util.concurrent.atomic.AtomicBoolean
 
 class PerformanceAndNightQualityTest {
 
@@ -53,5 +55,21 @@ class PerformanceAndNightQualityTest {
         assertEquals(0, OwnLibrary.personMemoSize())
         assertEquals(0, PcloudApiBridge.listingCacheSize())
         assertEquals(0, PcloudAlbums.searchCacheSize())
+    }
+
+    @Test
+    fun `SourceRegistry async init latch unblocks awaitInit cleanly`() {
+        SourceRegistry.beginAsyncInit()
+        val unblocked = AtomicBoolean(false)
+        val waiter = Thread {
+            SourceRegistry.awaitInit()
+            unblocked.set(true)
+        }
+        waiter.start()
+        Thread.sleep(50)
+        assertFalse(unblocked.get())
+        SourceRegistry.finishAsyncInit()
+        waiter.join(2_000)
+        assertTrue(unblocked.get())
     }
 }

@@ -139,6 +139,21 @@ object SourceRegistry {
      * tracks instead of re-probing on every resolve.
      */
     private var instances: Map<String, MusicSource> = emptyMap()
+    @Volatile private var initLatch: java.util.concurrent.CountDownLatch? = null
+
+    internal fun beginAsyncInit() {
+        initLatch = java.util.concurrent.CountDownLatch(1)
+    }
+
+    internal fun finishAsyncInit() {
+        val latch = initLatch
+        initLatch = null
+        latch?.countDown()
+    }
+
+    internal fun awaitInit() {
+        initLatch?.await()
+    }
 
     fun init(context: Context) {
         // Same repair and degradation as AuthStore; see EncryptedPrefs.
@@ -220,6 +235,7 @@ object SourceRegistry {
      * apply no connection-quality ceiling — see [SourceResolver.forDownload].
      */
     fun active(): List<MusicSource> {
+        awaitInit()
         val unverified = AddonAuth.standingRefusal() != null
         return enabledConfigs(configs.value)
             // Not in the walk at all while it would be refused anyway: an addon
@@ -268,8 +284,9 @@ object SourceRegistry {
      * The second is the one that catches people out — the phone speaker and
      * ordinary Bluetooth don't count as lossless outputs.
      */
-    fun addonsLeftOutOfDownloads(): List<Pair<SourceConfig, DownloadExclusion>> =
-        enabledConfigs(configs.value)
+    fun addonsLeftOutOfDownloads(): List<Pair<SourceConfig, DownloadExclusion>> {
+        awaitInit()
+        return enabledConfigs(configs.value)
             .filter { it.kind == SourceKind.ADDON }
             .mapNotNull { config ->
                 when {
@@ -278,6 +295,7 @@ object SourceRegistry {
                     else -> null
                 }
             }
+    }
 
     /**
      * Records what an addon's manifest said about downloads, lossless output
@@ -373,9 +391,15 @@ object SourceRegistry {
         return ceiling.permits(kind)
     }
 
-    fun instance(configId: String): MusicSource? = instances[configId]
+    fun instance(configId: String): MusicSource? {
+        awaitInit()
+        return instances[configId]
+    }
 
-    fun config(configId: String): SourceConfig? = configs.value.firstOrNull { it.id == configId }
+    fun config(configId: String): SourceConfig? {
+        awaitInit()
+        return configs.value.firstOrNull { it.id == configId }
+    }
 
     /**
      * Drops completed addon track answers for an explicit quality retry.
@@ -395,12 +419,17 @@ object SourceRegistry {
 
     // ── Editing ─────────────────────────────────────────────────────────
 
-    fun add(config: SourceConfig) = publish(configs.value + config.tidied())
+    fun add(config: SourceConfig) {
+        awaitInit()
+        publish(configs.value + config.tidied())
+    }
 
-    fun update(config: SourceConfig) =
+    fun update(config: SourceConfig) {
+        awaitInit()
         config.tidied().let { tidied ->
             publish(configs.value.map { if (it.id == tidied.id) tidied else it })
         }
+    }
 
     /**
      * The config as it should be stored, rather than as it was typed.
@@ -417,6 +446,7 @@ object SourceRegistry {
         if (kind == SourceKind.ADDON) copy(baseUrl = AddonClient.normalizeBase(baseUrl)) else this
 
     fun remove(configId: String) {
+        awaitInit()
         val target = config(configId) ?: return
         if (target.kind in BUILT_IN_KINDS) return
         publish(configs.value.filterNot { it.id == configId })
@@ -434,6 +464,7 @@ object SourceRegistry {
      * see [SourcesScreen][com.music.bitchord.ui.screens.SourcesScreen].
      */
     fun setEnabled(configId: String, enabled: Boolean) {
+        awaitInit()
         if (!enabled && config(configId)?.kind == SourceKind.YOUTUBE) return
         publish(configs.value.map { if (it.id == configId) it.copy(enabled = enabled) else it })
     }
@@ -455,6 +486,7 @@ object SourceRegistry {
      * its rank is decided by its kind and is not the user's to set.
      */
     fun reorderAddons(orderedIds: List<String>) {
+        awaitInit()
         val addons = configs.value.filter { it.kind.isUserAdded }
         if (addons.size < 2) return
         val byId = addons.associateBy { it.id }
