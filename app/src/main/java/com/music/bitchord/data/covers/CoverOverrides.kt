@@ -263,6 +263,12 @@ object CoverOverrides {
                 if (inferredTracks.isNotEmpty() && inferredTracks.none { OwnFileMatcher.sameLength(songSec, it.durationSec!!) }) {
                     return false
                 }
+            } else {
+                // BitChord Audio: without album OR duration yet (e.g. a Quick Picks row before decoding),
+                // do not guess a legacy cover if the track isn't liked or has recordings on other albums.
+                if (!songIsLiked || knownTracks.any { t -> !t.albumName.isNullOrBlank() && !matchesInferred(t.albumName, inferredAlbums) }) {
+                    return false
+                }
             }
         }
         val songKinds = OwnFileMatcher.kindsOf(song.title, songAlbum)
@@ -320,6 +326,17 @@ object CoverOverrides {
             answers.clear()
             _version.value++
         }
+    }
+
+    /**
+     * BitChord Audio: true when [url] is the legacy title|artist cover for [song] that this
+     * version no longer permits (e.g. baked into a saved LastPlayed row by an older build).
+     */
+    fun isRejectedLegacy(song: Song, url: String?): Boolean {
+        if (url.isNullOrBlank() || covers.isEmpty()) return false
+        val base = PreferredSource.keyOf(song.title, song.artist) ?: return false
+        val legacy = covers[base] ?: return false
+        return OfflineCovers.key(url) == OfflineCovers.key(legacy) && get(song) == null
     }
 
     private fun linkedLibrarySong(song: Song): Song? {

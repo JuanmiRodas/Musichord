@@ -234,4 +234,71 @@ class CoverOverrideScopingTest {
             ),
         )
     }
+
+    @Test
+    fun blindLookupWithoutAlbumOrDurationRejectsAmbiguousLegacyCover() {
+        val entries = mapOf(
+            "lapazdetusojos|laorejadevangogh" to parisUrl,
+            "20deenero|laorejadevangogh" to parisUrl,
+            "vestidoazul|laorejadevangogh" to parisUrl,
+        )
+        val dormida = "Lo que te conté mientras te hacías la dormida"
+        val tracksByBase = mapOf(
+            "lapazdetusojos|laorejadevangogh" to listOf(
+                hint("La Paz de Tus Ojos", dormida, 232),
+                hint("La Paz de Tus Ojos", "Más Guapa", 242),
+            ),
+            "20deenero|laorejadevangogh" to listOf(hint("20 de Enero", dormida, 223)),
+            "vestidoazul|laorejadevangogh" to listOf(hint("Vestido Azul", dormida, 191)),
+        )
+        val inferred = CoverOverrides.inferLegacyUrlAlbums(entries, tracksByBase)[parisUrl]
+
+        // Blind lookup (album == null, duration == null) must NOT guess Paris on an ambiguous title.
+        assertFalse(
+            CoverOverrides.allowsLegacy(
+                song("_N0z0827A5U", "La Paz de Tus Ojos", "La Oreja de Van Gogh", null, null),
+                null, null, inferred, tracksByBase.getValue("lapazdetusojos|laorejadevangogh"), songIsLiked = false,
+            ),
+        )
+        assertFalse(
+            CoverOverrides.allowsLegacy(
+                song("_N0z0827A5U", "La Paz de Tus Ojos", "La Oreja de Van Gogh", null, null),
+                null, null, inferred, tracksByBase.getValue("lapazdetusojos|laorejadevangogh"), songIsLiked = true,
+            ),
+        )
+        // Once duration arrives: 233 s (studio cut) IS allowed; 242 s (Más Guapa maqueta) stays blocked.
+        assertTrue(
+            CoverOverrides.allowsLegacy(
+                song("y9bkDzV2pEI", "La Paz de Tus Ojos", "La Oreja de Van Gogh", null, null),
+                null, 233, inferred, tracksByBase.getValue("lapazdetusojos|laorejadevangogh"), songIsLiked = true,
+            ),
+        )
+        assertFalse(
+            CoverOverrides.allowsLegacy(
+                song("_N0z0827A5U", "La Paz de Tus Ojos", "La Oreja de Van Gogh", null, null),
+                null, 242, inferred, tracksByBase.getValue("lapazdetusojos|laorejadevangogh"), songIsLiked = false,
+            ),
+        )
+    }
+
+    @Test
+    fun singleAlbumLikedTrackStillAllowsLegacyWhenMetadataSparse() {
+        val entries = mapOf(
+            "20deenero|laorejadevangogh" to parisUrl,
+            "vestidoazul|laorejadevangogh" to parisUrl,
+        )
+        val dormida = "Lo que te conté mientras te hacías la dormida"
+        val tracksByBase = mapOf(
+            "20deenero|laorejadevangogh" to listOf(hint("20 de Enero", dormida, 223)),
+            "vestidoazul|laorejadevangogh" to listOf(hint("Vestido Azul", dormida, 191)),
+        )
+        val inferred = CoverOverrides.inferLegacyUrlAlbums(entries, tracksByBase)[parisUrl]
+
+        assertTrue(
+            CoverOverrides.allowsLegacy(
+                song("e1", "20 de Enero", "La Oreja de Van Gogh", null, null),
+                null, null, inferred, tracksByBase.getValue("20deenero|laorejadevangogh"), songIsLiked = true,
+            ),
+        )
+    }
 }

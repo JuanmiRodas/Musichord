@@ -4523,8 +4523,12 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
      * BitChord Audio: the album [id] that [song] was found on. A song that names no album leaves the
      * title empty until the page says its own: the song's title is never an album's.
      */
-    fun openAlbumOf(id: String, song: Song) =
-        openDetail(id, song.albumName.orEmpty().trim(), song.artist, song.thumbnailUrl, BrowseType.ALBUM)
+    fun openAlbumOf(id: String, song: Song) {
+        // BitChord Audio: an album page keeps its own fixed release cover, never the cover
+        // of the currently playing song (which may be a single's cover or a song override).
+        val albumCover = runCatching { com.music.bitchord.data.library.Releases.cachedAlbum(id)?.thumbnail }.getOrNull()
+        openDetail(id, song.albumName.orEmpty().trim(), song.artist, albumCover, BrowseType.ALBUM)
+    }
 
     fun openDetail(
         browseId: String,
@@ -4692,7 +4696,7 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
             if (local is UiState.Success) {
                 val record = Downloads.recordIdOf(browseId)?.let { Downloads.collections.value[it] }
                 val group = LocalGroups.groupOf(browseId, local.data)
-                if (thumbnailUrl == null) artwork = record?.thumbnailUrl ?: group?.thumbnailUrl
+                if (thumbnailUrl == null || resolved == BrowseType.ALBUM) artwork = record?.thumbnailUrl ?: group?.thumbnailUrl ?: artwork
                 if (subtitle.isBlank()) credit = (record?.subtitle ?: group?.subtitle)?.ifBlank { null }
                 // BitChord Audio: an album of your pCloud files: the cover you
                 // picked, else the one inside its first file.
@@ -4703,14 +4707,10 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // Else the one the library chose for its folder (covers.json), as its card has.
                 val chosen = linked?.thumbnail ?: if (resolved != BrowseType.ALBUM) null else local.data
                     .firstOrNull { com.music.bitchord.data.webdav.WebDavConfig.isWebDavId(it.videoId) }
-                    ?.takeIf { com.music.bitchord.data.covers.CoverOverrides.get(it) == null }
                     ?.let { com.music.bitchord.data.library.LibraryCovers.coverFor(it.videoId) }
                 chosen?.let { artwork = it }
                 if (chosen == null) (com.music.bitchord.data.OwnLibrary.albumNameOf(browseId) ?: LocalGroups.albumNameOf(browseId))?.let { album ->
-                    val first = (group?.songs ?: local.data).firstOrNull { !com.music.bitchord.data.AlbumReference.isMissing(it) }
-                    if (first == null || com.music.bitchord.data.covers.CoverOverrides.get(first) == null) {
-                        com.music.bitchord.data.AlbumReference.coverOf(album, group?.songs ?: local.data)?.let { artwork = it }
-                    }
+                    com.music.bitchord.data.AlbumReference.coverOf(album, group?.songs ?: local.data)?.let { artwork = it }
                 }
                 if (thumbnailUrl == null && artwork == null) {
                     val first = (group?.songs ?: local.data).firstOrNull()
@@ -4772,7 +4772,11 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                                 } else if (subtitle.isBlank()) {
                                     credit = header.subtitle
                                 }
-                                if (thumbnailUrl == null) artwork = header.thumbnailUrl
+                                // BitChord Audio: an album page always shows the release's own fixed cover from its header,
+                                // never a track thumbnail passed in by whoever opened it.
+                                if (thumbnailUrl == null || (resolved == BrowseType.ALBUM && !header.thumbnailUrl.isNullOrBlank())) {
+                                    artwork = header.thumbnailUrl
+                                }
                             }
                             description = page.description
                             if (page.songs.isEmpty()) {

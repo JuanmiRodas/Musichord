@@ -898,6 +898,8 @@ fun Song.toMediaItem(): MediaItem {
     // BitChord Audio: the release the song is shown with this time (its cover and its name).
     val turn = com.music.bitchord.data.covers.SongCovers.of(this)
     val shown = com.music.bitchord.data.model.ArtworkOverrides.edited?.invoke(this) ?: turn?.let { copy(albumName = it.album) }
+    val pickedArt = com.music.bitchord.data.model.ArtworkOverrides.lookup?.invoke(this)
+    val savedArt = Downloads.savedArtwork(videoId)
     return MediaItem.Builder()
         .setMediaId(videoId)
         .setUri(resolvePlaybackUri(uriString, localPath))
@@ -929,7 +931,7 @@ fun Song.toMediaItem(): MediaItem {
             // YouTube cover goes at the size every video has: a larger one is a
             // 404 for an old upload, and a blank lock screen.
             // BitChord Audio: a cover picked for the song, or the one saved with a download, first.
-            .setArtworkUri((com.music.bitchord.data.model.ArtworkOverrides.lookup?.invoke(this)?.let { artworkAt(NOTIFICATION_ART_PX) } ?: turn?.url?.artworkAt(NOTIFICATION_ART_PX) ?: Downloads.savedArtwork(videoId) ?: copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.ownFirst(this)).artworkAt(NOTIFICATION_ART_PX)?.let { youTubeThumbnailFallback(it) ?: it })?.toUri())
+            .setArtworkUri((pickedArt?.artworkAt(NOTIFICATION_ART_PX) ?: turn?.url?.artworkAt(NOTIFICATION_ART_PX) ?: savedArt ?: copy(thumbnailUrl = com.music.bitchord.data.library.LibraryCovers.ownFirst(this)).artworkAt(NOTIFICATION_ART_PX)?.let { youTubeThumbnailFallback(it) ?: it })?.toUri())
             // System media surfaces (One UI's Now Bar, Android Auto, Assistant)
             // classify a session by its media type; untyped sessions get treated
             // as generic audio and lose the music-specific card.
@@ -958,7 +960,7 @@ fun Song.toMediaItem(): MediaItem {
                     isExplicit != null || isVideo || isVideoOrigin || radioName != null ||
                     sourceQuality != null || videoId.startsWith("webdav:") || videoId.startsWith("smb:") ||
                     playbackSource != null || playbackSourceType != null || playbackSourceId != null ||
-                    shown != null
+                    shown != null || pickedArt != null || turn != null || savedArt != null
                 ) {
                     setExtras(
                         bundleOf(
@@ -986,7 +988,7 @@ fun Song.toMediaItem(): MediaItem {
                             EXTRA_ORIG_TITLE to title.takeIf { shown != null },
                             EXTRA_ORIG_ARTIST to artist.takeIf { shown != null },
                             EXTRA_ORIG_ALBUM to albumName.takeIf { shown != null },
-                            EXTRA_ORIG_ART to thumbnailUrl.orEmpty().takeIf { turn != null },
+                            EXTRA_ORIG_ART to thumbnailUrl.orEmpty().takeIf { pickedArt != null || turn != null || savedArt != null },
                             EXTRA_HAS_ORIG to (shown != null),
                         ),
                     )

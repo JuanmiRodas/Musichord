@@ -49,6 +49,21 @@ fun rememberRemoteArtworkUrl(song: Song?): String? {
         }
     }
     if (turned != null) return turned
+    // BitChord Audio: self-heal a song whose thumbnailUrl was poisoned by a rejected legacy cover
+    // (e.g. saved into LastPlayed by an older build before EXTRA_ORIG_ART preserved the original).
+    val healed = remember(song?.videoId, song?.thumbnailUrl, song?.title, song?.artist, song?.albumName, song?.durationText, coversVersion) {
+        if (song == null || !com.music.bitchord.data.covers.CoverOverrides.isRejectedLegacy(song, song.thumbnailUrl)) {
+            null
+        } else {
+            val origin = runCatching { com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId) }.getOrNull()
+            origin?.thumbnailUrl?.takeUnless { com.music.bitchord.data.covers.CoverOverrides.isRejectedLegacy(song, it) }
+                ?: song.videoId.takeIf(com.music.bitchord.data.LocalLikes::isYouTubeId)?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                ?: origin?.videoId?.takeIf(com.music.bitchord.data.LocalLikes::isYouTubeId)?.let { "https://i.ytimg.com/vi/$it/hqdefault.jpg" }
+                ?: com.music.bitchord.data.library.LibraryCovers.ofSong(song.videoId)
+                ?: com.music.bitchord.data.library.LibraryCovers.coverFor(song.videoId)
+        }
+    }
+    if (healed != null) return healed
     val covers by com.music.bitchord.data.library.LibraryCovers.version.collectAsState()
     val key = song?.let { Triple(it.videoId, it.thumbnailUrl, covers) }
     // BitChord Audio: a folder's cover saved with the song gives way to the song's own.

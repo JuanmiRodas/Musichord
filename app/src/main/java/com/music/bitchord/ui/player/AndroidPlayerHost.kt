@@ -437,7 +437,7 @@ class AndroidPlayerHost(context: Context) : PlayerHost {
             scope.launch(kotlinx.coroutines.Dispatchers.IO) {
                 val first = runCatching { com.music.bitchord.data.catalog.CatalogAlbums.originalOf(song) }.getOrNull()
                 if (first != null) {
-                    com.music.bitchord.data.webdav.PcloudAlbums.open(first.browseId, song.copy(albumName = first.title, thumbnailUrl = first.cover ?: song.thumbnailUrl))
+                    com.music.bitchord.data.webdav.PcloudAlbums.open(first.browseId, song.copy(albumName = first.title, thumbnailUrl = first.cover))
                 } else {
                     main.post { openOwnAlbumOf(song) }
                 }
