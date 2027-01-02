@@ -412,6 +412,59 @@ object LibraryLinks {
     }
 
     /**
+     * BitChord Audio: batch lookup for bulk passes ([applyTo], [com.music.bitchord.download.DownloadedCopies]).
+     * Queries SQLite in chunks of 400 keys, parses each unique recording row once, and leaves [cache] untouched.
+     */
+    internal fun recsForBatch(ids: Collection<String>): Map<String, Rec> {
+        if (ids.isEmpty() || helper == null) return emptyMap()
+        val result = HashMap<String, Rec>()
+        val missing = ArrayList<String>()
+        for (id in ids) {
+            if (id.isBlank()) continue
+            val cached = cache.get(id)
+            if (cached != null) {
+                if (cached !== NONE) result[id] = cached
+            } else {
+                missing += id
+            }
+        }
+        if (missing.isEmpty()) return result
+        val database = db() ?: return result
+        val keyMap = HashMap<String, String>(missing.size * 2)
+        val queryKeys = LinkedHashSet<String>(missing.size * 2)
+        for (id in missing) {
+            queryKeys += id
+            val k = key(id)
+            if (k != id) {
+                keyMap[id] = k
+                queryKeys += k
+            }
+        }
+        val byKey = HashMap<String, Rec>(queryKeys.size)
+        val parsedByN = HashMap<Long, Rec>()
+        runCatching {
+            val allKeys = queryKeys.toList()
+            for (chunk in allKeys.chunked(400)) {
+                val placeholders = chunk.joinToString(",") { "?" }
+                val sql = "SELECT k.k, r.n, r.json FROM keys k JOIN recs r ON r.n = k.n WHERE k.k IN ($placeholders)"
+                database.rawQuery(sql, chunk.toTypedArray()).use { c ->
+                    while (c.moveToNext()) {
+                        val k = c.getString(0)
+                        val n = c.getLong(1)
+                        val rec = parsedByN[n] ?: recOf(JSONObject(c.getString(2)))?.also { parsedByN[n] = it } ?: continue
+                        byKey[k] = rec
+                    }
+                }
+            }
+        }
+        for (id in missing) {
+            val rec = byKey[id] ?: keyMap[id]?.let(byKey::get)
+            if (rec != null) result[id] = rec
+        }
+        return result
+    }
+
+    /**
      * BitChord Audio: every place in Biblioteca the recording of [id] is — its file first, then
      * each other album and compilation it is on — as library file ids. Empty when the links
      * don't know the song.
@@ -694,11 +747,17 @@ object LibraryLinks {
     private fun Rec.sameAs(o: Rec) = file == o.file && title == o.title && artist == o.artist && album == o.album && seconds == o.seconds && sure == o.sure
 
     /** BitChord Audio: the id a heart on [rec] goes to (see [canonicalOf]), or null. */
-    private fun canonical(rec: Rec, liked: Set<String>, local: Set<String>, likedSongs: Map<String, Song>): String? {
+    private fun canonical(
+        rec: Rec,
+        liked: Set<String>,
+        local: Set<String>,
+        likedSongs: Map<String, Song>,
+        validYtm: List<String>? = null,
+    ): String? {
         val file = fileIdOf(rec.file) ?: return null
         // BitChord Audio: a liked YouTube song by another artist or another version tied to the
         // file by the links is not this recording: it keeps its own heart.
-        val ytm = rec.ytm.filterNot { otherRecording(rec, it, likedSongs) }
+        val ytm = validYtm ?: rec.ytm.filterNot { otherRecording(rec, it, likedSongs) }
         return ytm.firstOrNull { it in liked }
             ?: file.takeIf { it in local }
             ?: rec.old.firstOrNull { it in local }
@@ -726,12 +785,15 @@ object LibraryLinks {
         val pairs = HashMap<String, String>()
         var moved = 0
         val likedSongs = likedById()
+        val localKeys = LocalLikes.liked.value.keys
         val done = HashSet<String>()
-        val ids = ArrayList<String>(liked.size + LocalLikes.liked.value.size)
+        val ids = ArrayList<String>(liked.size + localKeys.size)
         ids.addAll(liked)
-        ids.addAll(LocalLikes.liked.value.keys)
+        ids.addAll(localKeys)
+        // BitChord Audio: batch lookup (~11 chunked queries instead of ~4,074 individual SQLite queries).
+        val recs = recsForBatch(ids)
         for (likedId in ids) {
-            val rec = recForUncached(likedId) ?: continue
+            val rec = recs[likedId] ?: continue
             if (otherRecording(rec, likedId, likedSongs)) continue
             if (!done.add(rec.id)) continue
             val file = fileIdOf(rec.file) ?: continue
@@ -743,14 +805,15 @@ object LibraryLinks {
                     }
                 }
             }
-            val canonical = canonical(rec, liked, LocalLikes.liked.value.keys, likedSongs) ?: continue
+            val validYtm = rec.ytm.filterNot { otherRecording(rec, it, likedSongs) }
+            val canonical = canonical(rec, liked, localKeys, likedSongs, validYtm) ?: continue
             fun link(id: String) {
                 if (id != canonical && !NotSame.blocked(id, canonical)) pairs[id] = canonical
             }
             link(file)
             rec.also.forEach { p -> fileIdOf(p)?.let(::link) }
             rec.old.forEach(::link)
-            rec.ytm.filterNot { otherRecording(rec, it, likedSongs) }.forEach(::link)
+            validYtm.forEach(::link)
         }
         LocalLikes.aliasAll(pairs)
         LocalLikes.nameAsFiles()

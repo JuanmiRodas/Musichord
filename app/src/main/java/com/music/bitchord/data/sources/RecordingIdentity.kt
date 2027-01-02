@@ -65,8 +65,10 @@ object RecordingIdentity {
         }
         // Two albums whose other songs differ are only a hint: lengths that agree know better,
         // unless one of the two is an album of new versions and the names don't tell which this is.
+        // BitChord Audio: short-circuit before computing the artist's album profile when it cannot change the verdict.
         val by = artist.ifBlank { song.artist }
-        if (AlbumVersionContext.areIncompatibleAlbums(by, album, song.albumName) &&
+        if (!(drift != null && drift <= SAME_SEC && sameVersion) &&
+            AlbumVersionContext.areIncompatibleAlbums(by, album, song.albumName) &&
             (drift == null || drift > SAME_SEC || !sameVersion &&
                 (AlbumVersionContext.isAlternateVersionAlbum(by, album) || AlbumVersionContext.isAlternateVersionAlbum(by, song.albumName)))
         ) return true

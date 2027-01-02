@@ -64,7 +64,9 @@ object AlbumVersionContext {
     private val cache = ConcurrentHashMap<String, ArtistAlbumProfile>()
     private val testOverrides = ConcurrentHashMap<String, ArtistAlbumProfile>()
     private val inFlight = ConcurrentHashMap.newKeySet<String>()
-    @Volatile private var cacheStamp: String = ""
+    @Volatile private var cacheLib: String = ""
+    @Volatile private var cacheLiked: Int = -1
+    @Volatile private var likedByArtist: Pair<List<com.music.bitchord.data.model.Song>, Map<String, List<com.music.bitchord.data.model.Song>>>? = null
 
     private fun artistKey(artist: String): String =
         OwnFileMatcher.key(artist.substringBefore(',').trim())
@@ -177,6 +179,13 @@ object AlbumVersionContext {
 
         // 2. Album-level alternate-version detection (covers career-spanning re-recordings
         //    and untagged live albums spanning multiple earlier releases).
+        // BitChord Audio: index tracks by baseTitleKey so step 2 runs in O(N) instead of O(N^2).
+        val byTitleKey = HashMap<String, MutableList<TrackInfo>>(valid.size * 2)
+        for (t in valid) {
+            for (k in t.baseTitleKeys) {
+                byTitleKey.getOrPut(k) { ArrayList(2) } += t
+            }
+        }
         val alternateAlbums = LinkedHashSet<String>()
         for (aKey in albumKeys) {
             val aTracks = byAlbum.getValue(aKey)
@@ -190,10 +199,14 @@ object AlbumVersionContext {
             val divergentOtherAlbums = LinkedHashSet<String>()
 
             for (tA in aTracks) {
-                val others = valid.filter { other ->
-                    other.albumKey != aKey &&
-                        !OwnFileMatcher.sameAlbum(aName, other.albumName) &&
-                        sharesKey(tA, other)
+                val others = LinkedHashSet<TrackInfo>()
+                for (k in tA.baseTitleKeys) {
+                    val bucket = byTitleKey[k] ?: continue
+                    for (other in bucket) {
+                        if (other.albumKey != aKey && !OwnFileMatcher.sameAlbum(aName, other.albumName)) {
+                            others += other
+                        }
+                    }
                 }
                 if (others.isEmpty()) continue
                 if (others.any { isSame(tA, it) }) {
@@ -229,29 +242,36 @@ object AlbumVersionContext {
         }
     }
 
-    private fun versionStamp(): String {
+    private fun checkStamp() {
         val lib = runCatching { WebDavRepository.version() }.getOrDefault("")
         val liked = runCatching { LikedMusicCache.likedSongs.value.size }.getOrDefault(0)
-        return "$lib|$liked"
-    }
-
-    private fun checkStamp() {
-        val stamp = versionStamp()
-        if (stamp != cacheStamp) {
-            cacheStamp = stamp
+        if (lib != cacheLib || liked != cacheLiked) {
+            cacheLib = lib
+            cacheLiked = liked
             cache.clear()
         } else if (cache.size > 500) {
             cache.clear()
         }
     }
 
+    /** BitChord Audio: groups liked songs by artist string once per list snapshot (~600 keys vs ~4k songs). */
+    private fun groupedLiked(): Map<String, List<com.music.bitchord.data.model.Song>> {
+        val list = runCatching { LikedMusicCache.likedSongs.value }.getOrDefault(emptyList())
+        likedByArtist?.takeIf { it.first === list }?.let { return it.second }
+        val grouped = list.groupBy { it.artist }
+        likedByArtist = list to grouped
+        return grouped
+    }
+
     private fun computeProfile(artist: String): ArtistAlbumProfile {
         val byId = LinkedHashMap<String, com.music.bitchord.data.model.Song>()
         runCatching { LibraryIndex.artist(artist) }.getOrDefault(emptyList())
             .forEach { s -> byId[s.videoId] = s }
-        runCatching { LikedMusicCache.likedSongs.value }.getOrDefault(emptyList())
-            .filter { OwnFileMatcher.sameArtist(artist, it.artist) }
-            .forEach { s -> byId.putIfAbsent(s.videoId, s) }
+        for ((groupArtist, songs) in groupedLiked()) {
+            if (OwnFileMatcher.sameArtist(artist, groupArtist)) {
+                for (s in songs) byId.putIfAbsent(s.videoId, s)
+            }
+        }
 
         val tracks = byId.values.mapNotNull { s ->
             val album = s.albumName?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
@@ -324,6 +344,13 @@ object AlbumVersionContext {
 
     fun invalidate() {
         cache.clear()
+        likedByArtist = null
+    }
+
+    /** BitChord Audio: drops cached artist album profiles and liked grouping under memory pressure. */
+    fun releaseCache() {
+        cache.clear()
+        likedByArtist = null
     }
 
     internal fun setProfileForTest(artist: String, profile: ArtistAlbumProfile?) {
@@ -336,6 +363,8 @@ object AlbumVersionContext {
         cache.clear()
         testOverrides.clear()
         inFlight.clear()
-        cacheStamp = ""
+        likedByArtist = null
+        cacheLib = ""
+        cacheLiked = -1
     }
 }

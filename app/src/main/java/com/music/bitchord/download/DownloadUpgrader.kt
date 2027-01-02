@@ -264,6 +264,14 @@ object DownloadUpgrader {
         val app = context.applicationContext
         flacRun = scope.launch {
             delay(30_000)
+            // BitChord Audio: skip scanning thousands of downloaded files on disk when none are FLAC.
+            val hasFlac = Downloads.savedMetadataSnapshot().values.any { m ->
+                LocalLikes.isYouTubeId(m.videoId) && (
+                    m.downloadFormat?.contains("FLAC", ignoreCase = true) == true ||
+                        android.net.Uri.decode(m.uri).endsWith(".flac", ignoreCase = true)
+                    )
+            }
+            if (!hasFlac) return@launch
             val all = runCatching { Downloads.getDownloadedSongs(app) }.getOrDefault(emptyList())
             fun isFlac(s: com.music.bitchord.data.model.Song) = s.downloadFormat?.contains("FLAC", ignoreCase = true) == true ||
                 android.net.Uri.decode(s.localUri.orEmpty()).endsWith(".flac", ignoreCase = true)

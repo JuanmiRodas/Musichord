@@ -275,6 +275,8 @@ object MemoryWatch {
     private fun releaseSoftCaches() {
         runCatching { com.music.bitchord.data.sources.OwnFileMatcher.clearKeyCache() }
         runCatching { com.music.bitchord.data.sources.JapaneseReading.releaseMemory() }
+        runCatching { com.music.bitchord.data.sources.AlbumVersionContext.releaseCache() }
+        runCatching { com.music.bitchord.download.DownloadedCopies.releaseCaches() }
         runCatching { com.music.bitchord.data.OwnLibrary.clearPersonMemo() }
         runCatching { com.music.bitchord.data.library.LibraryLinks.clearCache() }
         runCatching { com.music.bitchord.data.webdav.PcloudApiBridge.clearListingCache() }

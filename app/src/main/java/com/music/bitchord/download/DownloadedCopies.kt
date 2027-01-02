@@ -101,6 +101,13 @@ object DownloadedCopies {
         return copy
     }
 
+    /** BitChord Audio: drops rebuildable name/verdict caches under memory pressure without flashing badges. */
+    fun releaseCaches() {
+        named = null
+        judged.clear()
+        found.clear()
+    }
+
     private fun withCopies(keys: Set<String>, links: Map<String, String>): Set<String> {
         if (keys.isEmpty()) return keys
         val out = HashSet<String>(keys.size * 3)
@@ -109,17 +116,22 @@ object DownloadedCopies {
             val v = "${LibraryLinks.version.value}|${NotSame.version.value}|${refresh.value}"
             if (v != copiesFor) { copiesOf.clear(); copiesFor = v }
             copiesOf.keys.retainAll(keys)
-            for (k in keys) {
-                val copies = copiesOf.getOrPut(k) {
-                    val rec = LibraryLinks.recFor(k)
-                    if (rec == null || LibraryLinks.isOtherRecordingId(rec, k)) {
+            val missing = keys.filter { it !in copiesOf }
+            if (missing.isNotEmpty()) {
+                // BitChord Audio: batch lookup (~11 chunked queries instead of ~4,051 individual SQLite queries).
+                val recs = LibraryLinks.recsForBatch(missing)
+                for (k in missing) {
+                    val rec = recs[k]
+                    copiesOf[k] = if (rec == null || LibraryLinks.isOtherRecordingId(rec, k)) {
                         emptyList()
                     } else {
                         (rec.ytm + listOfNotNull(LibraryLinks.fileIdOf(rec.file)))
                             .filter { c -> c != k && !NotSame.blocked(k, c) && !LibraryLinks.isOtherRecordingId(rec, c) }
                     }
                 }
-                out.addAll(copies)
+            }
+            for (k in keys) {
+                copiesOf[k]?.let(out::addAll)
             }
             for ((file, yt) in links) {
                 if (NotSame.blocked(file, yt)) continue

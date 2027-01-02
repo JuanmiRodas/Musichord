@@ -150,21 +150,23 @@ object OwnFileMatcher {
             .toSet()
 
     /** The same person or group, in any order of names or with a member list around it. */
-    private val artistNamesMemo = java.util.concurrent.ConcurrentHashMap<String, List<Set<String>>>()
+    private class ArtistParsed(val names: List<Set<String>>, val fileKey: String)
+    private val artistNamesMemo = java.util.concurrent.ConcurrentHashMap<String, ArtistParsed>()
 
     /**
-     * BitChord Audio: an artist credit's names as word sets (a kanji name read as romaji too),
-     * worked out once per credit — reading kanji takes the dictionary, and album pages and
-     * the player weigh one artist against every artist of the library.
+     * BitChord Audio: an artist credit's names as word sets (a kanji name read as romaji too) and
+     * its normalized [FileName.key], worked out once per credit — avoiding repeated Normalizer and
+     * regex allocations during bulk artist comparisons.
      */
-    private fun artistNames(s: String): List<Set<String>> {
+    private fun artistParsed(s: String): ArtistParsed {
         artistNamesMemo[s]?.let { return it }
         if (artistNamesMemo.size > 4_000) artistNamesMemo.clear()
-        val out = s.split(ARTIST_SPLIT).flatMap { part ->
+        val names = s.split(ARTIST_SPLIT).flatMap { part ->
             // BitChord Audio: the name without its bracket is a name of its own: "AiM (前田愛)" is AiM,
             // which as part of a longer name is too short to tell anybody by.
             listOfNotNull(words(part), words(part.replace(ARTIST_NOTE, " ")), JapaneseReading.romajiWords(part))
         }.filter { it.isNotEmpty() }
+        val out = ArtistParsed(names, FileName.key(s.replace('$', 's')))
         artistNamesMemo[s] = out
         return out
     }
@@ -177,17 +179,18 @@ object OwnFileMatcher {
     }
 
     fun sameArtist(a: String, b: String): Boolean {
+        if (a == b || a.equals(b, ignoreCase = true)) return true
         // A name in kanji read as romaji words too: 森川美穂 = Miho Morikawa.
-        val left = artistNames(a)
-        val right = artistNames(b)
-        for (x in left) for (y in right) {
+        val left = artistParsed(a)
+        val right = artistParsed(b)
+        for (x in left.names) for (y in right.names) {
             if (x == y) return true
             val shorter = if (x.size <= y.size) x else y
             val longer = if (shorter === x) y else x
             if (longer.containsAll(shorter) && shorter.joinToString("").length >= 4) return true
         }
-        val ka = FileName.key(a.replace('$', 's'))
-        val kb = FileName.key(b.replace('$', 's'))
+        val ka = left.fileKey
+        val kb = right.fileKey
         return ka.length >= 4 && kb.length >= 4 && (ka in kb || kb in ka)
     }
 
