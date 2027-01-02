@@ -160,7 +160,9 @@ object PcloudAlbums {
         // The album named on the song decides (a live album isn't its studio album, whatever
         // id a matched copy carries); the id alone only for a song with no album name.
         val album = song.albumName?.takeIf { it.isNotBlank() }
-            ?: return song.albumId?.takeIf { it.startsWith("MPREb") } ?: ytAlbums["song|" + song.videoId]?.takeIf { it != NONE }
+            ?: return song.albumId?.takeIf { it.startsWith("MPREb") }
+                ?: ytAlbums["song|" + song.videoId + "|" + (durationSecOf(song) ?: 0)]?.takeIf { it != NONE }
+                ?: ytAlbums["song|" + song.videoId]?.takeIf { it != NONE }
         return ytAlbums[albumKey(song.artist, album)]?.takeIf { it != NONE }
     }
 
@@ -198,7 +200,20 @@ object PcloudAlbums {
             ytAlbums[key] = id ?: NONE
             return id
         }
-        val key = "song|" + song.videoId
+        val origin = runCatching { com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId) }.getOrNull()
+        val recovered = origin?.albumName?.takeIf { it.isNotBlank() }
+            ?: runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.album?.takeIf { it.isNotBlank() } }.getOrNull()
+            ?: origin?.videoId?.let { oid -> runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(oid)?.album?.takeIf { it.isNotBlank() } }.getOrNull() }
+        if (recovered != null) {
+            val rKey = albumKey(song.artist, recovered)
+            if (ytAlbums[rKey] != NONE) {
+                val id = ytAlbums[rKey] ?: runCatching { youTubeAlbumId(song.copy(albumName = recovered)) }.getOrElse { return null }
+                ytAlbums[rKey] = id ?: NONE
+                if (id != null) return id
+            }
+        }
+        val dur = durationSecOf(song)
+        val key = "song|" + song.videoId + "|" + (dur ?: 0)
         if (ytAlbums[key] == NONE) return null
         val title = song.title.replace(NOTES, "").trim()
         val artist = song.artist.substringBefore(',').trim()
@@ -207,9 +222,41 @@ object PcloudAlbums {
             .firstOrNull { s ->
                 s.albumId?.startsWith("MPREb") == true && isTake(song, s)
             }
-        TrackLog.d("BitChord", "album of '${song.title}' (no album name): " + (hit?.let { "${it.albumName} on YouTube Music" } ?: "not found"))
-        ytAlbums[key] = hit?.albumId ?: NONE
-        return hit?.albumId
+        var resolvedId = hit?.albumId
+        var resolvedName = hit?.albumName
+        if (resolvedId == null && dur != null) {
+            val matches = runCatching { OwnFileMatcher.matches(title, song.artist, dur) }.getOrDefault(emptyList())
+            val albums = matches.mapNotNull { it.albumName?.takeIf(String::isNotBlank) }
+            val uniqueKey = albums.map(OwnFileMatcher::key).filter(String::isNotEmpty).distinct().singleOrNull()
+            if (uniqueKey != null) {
+                val uniqueAlbum = albums.first { OwnFileMatcher.key(it) == uniqueKey }
+                resolvedId = runCatching { youTubeAlbumId(song.copy(albumName = uniqueAlbum)) }.getOrNull()
+                if (resolvedId != null) resolvedName = uniqueAlbum
+            }
+        }
+        TrackLog.d("BitChord", "album of '${song.title}' (no album name): " + (resolvedName?.let { "$it on YouTube Music" } ?: "not found"))
+        if (dur != null || resolvedId != null) {
+            ytAlbums[key] = resolvedId ?: NONE
+        }
+        return resolvedId
+    }
+
+    internal fun durationSecOf(song: Song): Int? {
+        seconds(song)?.let { return it }
+        song.durationMillis().takeIf { it > 0 }?.let { return (it / 1000).toInt() }
+        com.music.bitchord.playback.LiveTrackDuration.secondsOf(song.videoId)?.let { return it }
+        val origin = runCatching { com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId) }.getOrNull()
+        origin?.let { o -> seconds(o) ?: com.music.bitchord.playback.LiveTrackDuration.secondsOf(o.videoId) }?.let { return it }
+        runCatching {
+            com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.seconds
+                ?.takeIf { it > 0 }?.let { Math.round(it).toInt() }
+        }.getOrNull()?.let { return it }
+        return origin?.videoId?.let { oid ->
+            runCatching {
+                com.music.bitchord.data.library.LibraryLinks.recFor(oid)?.seconds
+                    ?.takeIf { it > 0 }?.let { Math.round(it).toInt() }
+            }.getOrNull()
+        }
     }
 
     /**
@@ -225,13 +272,7 @@ object PcloudAlbums {
         // audio tracks (YouTube Music, JioSaavn, pCloud) must agree in length so a 4:02 demo
         // never resolves to the 3:53 album release.
         if (song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)) return true
-        val a = seconds(song)
-            ?: song.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
-            ?: runCatching {
-                com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.seconds
-                    ?.takeIf { it > 0 }?.let { Math.round(it).toInt() }
-            }.getOrNull()
-            ?: return true
+        val a = durationSecOf(song) ?: return true
         val b = seconds(found) ?: return true
         return OwnFileMatcher.sameLength(a, b)
     }

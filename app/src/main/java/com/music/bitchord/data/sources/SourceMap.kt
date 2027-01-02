@@ -465,6 +465,8 @@ object SourceMap {
     }
 
     private val ensuring = ConcurrentHashMap<String, kotlinx.coroutines.Deferred<Unit>>()
+    private val saavnMeta = ConcurrentHashMap<String, Pair<String?, String?>>()
+    private const val MAX_SAAVN_META = 2_000
 
     /**
      * Makes sure the map knows whether JioSaavn has [song] — asked now when it
@@ -482,6 +484,10 @@ object SourceMap {
                 try {
                     val hit = saavnCopyOf(song, saavn)
                     if (!lastLookupFailed) {
+                        if (hit != null) {
+                            if (saavnMeta.size >= MAX_SAAVN_META) saavnMeta.clear()
+                            saavnMeta[hit.videoId] = hit.albumName to hit.durationText
+                        }
                         val old = entries[song.videoId] ?: Entry(null, 0, false, gen())
                         entries[song.videoId] = old.copy(saavn = hit?.videoId, saavnChecked = true, saavnVersion = SAAVN_VERSION)
                         save()
@@ -533,8 +539,11 @@ object SourceMap {
         ensureSaavn(song)
         val key = entries[song.videoId]?.saavn ?: return null
         if (!saavnMayPlay(song.videoId, song.title, key)) return null
+        val meta = saavnMeta[key]
         return song.copy(
             videoId = key,
+            albumName = song.albumName ?: meta?.first,
+            durationText = song.durationText ?: meta?.second,
             sourceQuality = "MP3 $SAAVN_KBPS kbps",
             localUri = null,
             isVideo = false,

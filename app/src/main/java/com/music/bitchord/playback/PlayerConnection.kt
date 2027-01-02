@@ -479,10 +479,12 @@ fun rememberPlayerState(controller: MediaController?): PlayerState {
             // the scrubber (the poll loop only runs on play).
             val playing = player.isPlaying
             position.report(player.currentPosition.coerceAtLeast(0L), isPlaying = playing)
+            val dur = player.duration.coerceAtLeast(0L)
+            if (dur > 0L) LiveTrackDuration.record(item?.mediaId, dur)
             state = state.copy(
                 song = item?.toSong(),
                 isPlaying = playing,
-                durationMs = player.duration.coerceAtLeast(0L),
+                durationMs = dur,
                 error = error,
                 isLoading = player.playbackState == Player.STATE_BUFFERING,
                 repeatMode = player.repeatMode,
@@ -568,7 +570,10 @@ fun rememberPlayerState(controller: MediaController?): PlayerState {
         while (controller != null && state.isPlaying && foreground) {
             position.report(controller.currentPosition.coerceAtLeast(0L), isPlaying = controller.isPlaying)
             val duration = controller.duration.coerceAtLeast(0L)
-            if (duration != state.durationMs) state = state.copy(durationMs = duration)
+            if (duration != state.durationMs) {
+                if (duration > 0L) LiveTrackDuration.record(state.song?.videoId, duration)
+                state = state.copy(durationMs = duration)
+            }
             delay(500)
         }
     }

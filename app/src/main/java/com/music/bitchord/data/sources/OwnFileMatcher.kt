@@ -418,7 +418,7 @@ object OwnFileMatcher {
         "remix" to Regex("""\bremix(es)?\b|リミックス|\bre-?mix\b"""),
         "acoustic" to Regex("""\bacoustic\b|\bac[uú]stic[oa]\b|アコースティック"""),
         "karaoke" to Regex("""\bkaraoke\b|カラオケ|\binstrumental\b|\binst\.?\b|インスト(?!ール)|\b(?:off|less|without|no|minus) vocals?\b"""),
-        "orchestra" to Regex("""\borchestra|\bsymphonic\b|オーケストラ|\bpiano (ver|collection)"""),
+        "orchestra" to Regex("""\borchestra|\bsymphonic\b|\bclassical\b|オーケストラ|\bpiano (ver|collection)"""),
         "short" to Regex("""\btv\s*size\b|tvサイズ|ｔｖサイズ|テレビサイズ|\bshort ver|\bradio edit\b"""),
         "demo" to Regex("""\bdemo\b|\bmaqueta\b"""),
     )

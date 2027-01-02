@@ -1,19 +1,31 @@
 package com.music.bitchord.data.covers
 
 import android.content.Context
+import com.music.bitchord.data.LikedMusicCache
+import com.music.bitchord.data.LocalLikes
 import com.music.bitchord.data.library.CloudDocs
+import com.music.bitchord.data.library.Releases
 import com.music.bitchord.data.model.ArtworkOverrides
 import com.music.bitchord.data.model.Song
+import com.music.bitchord.data.model.durationMillis
 import com.music.bitchord.data.settings.AppSettings
+import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.data.sources.PreferredSource
+import com.music.bitchord.data.sources.SongOrigins
+import com.music.bitchord.data.sources.SourceMap
 import com.music.bitchord.data.webdav.WebDavClient
 import com.music.bitchord.data.webdav.WebDavConfig
+import com.music.bitchord.data.webdav.WebDavRepository
+import com.music.bitchord.playback.LiveTrackDuration
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import org.json.JSONObject
 import java.io.File
@@ -73,6 +85,18 @@ object CoverOverrides {
             _version.value++
             CloudDocs.register(DOC, doc)
         }
+        scope.launch {
+            combine(LikedMusicCache.likedSongs, LocalLikes.liked) { l, loc -> l.size to loc.size }
+                .distinctUntilChanged()
+                .drop(1)
+                .collect {
+                    if (covers.keys.any { k -> k != SAVED_AT && !k.startsWith(ID) && '@' !in k }) {
+                        legacyIndex = null
+                        answers.clear()
+                        _version.value++
+                    }
+                }
+        }
     }
 
     @Volatile
@@ -124,23 +148,229 @@ object CoverOverrides {
     private const val NONE = "\u0000"
     @Volatile private var scopedBases: Set<String>? = null
 
+    internal data class AlbumEntry(val key: String, val raw: String)
+
+    internal data class TrackHint(
+        val albumKey: String?,
+        val albumName: String?,
+        val durationSec: Int?,
+        val kinds: Set<String>,
+    )
+
+    private class LegacyIndex(
+        val likedRef: List<Song>,
+        val localRef: Map<String, Song>,
+        val inferredByUrl: Map<String, List<AlbumEntry>>,
+        val tracksByBase: Map<String, List<TrackHint>>,
+    )
+
+    @Volatile private var legacyIndex: LegacyIndex? = null
+    private val legacyLookedUpIds = java.util.Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>())
+    private const val MAX_LEGACY_TRACKED = 512
+
+    private fun isStudioOfficialAlbum(raw: String): Boolean =
+        OwnFileMatcher.kindsOf("", raw).isEmpty() && !Releases.isUnofficialName(raw)
+
+    /**
+     * BitChord Audio: infers which album(s) a legacy unscoped cover URL actually belongs to by
+     * voting across all peer keys sharing that URL in covers.json (explicit `base@album` keys
+     * plus the albums of matching liked/local tracks). Prevents a cover saved for one album
+     * (e.g. "Lo que te conté mientras te hacías la dormida" / Paris) from bleeding onto other
+     * recordings that share the same title+artist (e.g. "Más Guapa" 4:02 maqueta).
+     */
+    internal fun inferLegacyUrlAlbums(
+        entries: Map<String, String>,
+        tracksByBase: Map<String, List<TrackHint>>,
+    ): Map<String, List<AlbumEntry>> {
+        val byUrl = HashMap<String, MutableList<String>>()
+        for ((k, v) in entries) {
+            if (k == SAVED_AT || k.startsWith(ID)) continue
+            byUrl.getOrPut(v) { ArrayList(2) } += k
+        }
+        val out = HashMap<String, List<AlbumEntry>>()
+        for ((url, keys) in byUrl) {
+            val explicit = LinkedHashMap<String, String>()
+            val distinctBases = HashSet<String>()
+            val counts = HashMap<String, Int>()
+            val rawNames = HashMap<String, String>()
+            val isOfficialStudio = HashMap<String, Boolean>()
+            for (k in keys) {
+                val at = k.indexOf('@')
+                if (at > 0) {
+                    val b = k.substring(0, at)
+                    val alb = k.substring(at + 1)
+                    if (alb.isEmpty()) continue
+                    explicit[alb] = alb
+                    if (distinctBases.add(b)) {
+                        counts[alb] = (counts[alb] ?: 0) + 1
+                        rawNames.putIfAbsent(alb, alb)
+                        isOfficialStudio.putIfAbsent(alb, true)
+                    }
+                } else if (distinctBases.add(k)) {
+                    val seenAlbums = HashSet<String>()
+                    for (t in tracksByBase[k].orEmpty()) {
+                        val ak = t.albumKey ?: continue
+                        if (!seenAlbums.add(ak)) continue
+                        val raw = t.albumName ?: ak
+                        counts[ak] = (counts[ak] ?: 0) + 1
+                        rawNames.putIfAbsent(ak, raw)
+                        isOfficialStudio[ak] = isStudioOfficialAlbum(raw)
+                    }
+                }
+            }
+            val allowed = LinkedHashMap(explicit)
+            if (distinctBases.size >= 2 && counts.isNotEmpty()) {
+                val studioCounts = counts.filter { (k, v) -> v >= 2 && isOfficialStudio[k] == true }
+                val pool = if (studioCounts.isNotEmpty()) studioCounts else counts
+                val top = pool.values.maxOrNull() ?: 0
+                if (top >= 2) {
+                    val thresh = maxOf(2, (top + 1) / 2)
+                    for ((alb, c) in pool) {
+                        if (c >= thresh) allowed.putIfAbsent(alb, rawNames[alb] ?: alb)
+                    }
+                }
+            }
+            if (allowed.isNotEmpty()) {
+                out[url] = allowed.entries.map { AlbumEntry(it.key, it.value) }
+            }
+        }
+        return out
+    }
+
+    /**
+     * BitChord Audio: whether a legacy unscoped title|artist cover may apply to [song].
+     */
+    internal fun allowsLegacy(
+        song: Song,
+        songAlbum: String?,
+        songSec: Int?,
+        inferredAlbums: List<AlbumEntry>?,
+        knownTracks: List<TrackHint>,
+        songIsLiked: Boolean,
+    ): Boolean {
+        fun matchesInferred(album: String, inferred: List<AlbumEntry>): Boolean {
+            val ak = OwnFileMatcher.key(album)
+            return inferred.any { it.key == ak || OwnFileMatcher.sameAlbum(album, it.raw) }
+        }
+        if (!inferredAlbums.isNullOrEmpty()) {
+            if (!songAlbum.isNullOrBlank()) {
+                return matchesInferred(songAlbum, inferredAlbums)
+            }
+            if (songSec != null && songSec > 0) {
+                val inferredTracks = knownTracks.filter { t ->
+                    t.durationSec != null && !t.albumName.isNullOrBlank() && matchesInferred(t.albumName, inferredAlbums)
+                }
+                if (inferredTracks.isNotEmpty() && inferredTracks.none { OwnFileMatcher.sameLength(songSec, it.durationSec!!) }) {
+                    return false
+                }
+            }
+        }
+        val songKinds = OwnFileMatcher.kindsOf(song.title, songAlbum)
+        if (songKinds.isNotEmpty()) {
+            if (inferredAlbums.isNullOrEmpty()) {
+                if (knownTracks.any { it.kinds.isEmpty() }) return false
+            } else if (songAlbum.isNullOrBlank()) {
+                if (inferredAlbums.none { OwnFileMatcher.kindsOf("", it.raw) == songKinds }) return false
+            }
+        }
+        if (inferredAlbums.isNullOrEmpty() && songSec != null && songSec > 0 && !songIsLiked) {
+            val timed = knownTracks.mapNotNull { it.durationSec }
+            if (timed.isNotEmpty() && timed.none { OwnFileMatcher.sameLength(songSec, it) }) return false
+        }
+        return true
+    }
+
+    private fun secondsOf(text: String?): Int? = text?.split(':')
+        ?.mapNotNull { it.trim().toIntOrNull() }
+        ?.takeIf { it.isNotEmpty() }
+        ?.fold(0) { acc, n -> acc * 60 + n }
+        ?.takeIf { it > 0 }
+
+    private fun legacyIndex(): LegacyIndex {
+        val liked = LikedMusicCache.likedSongs.value
+        val local = LocalLikes.liked.value
+        legacyIndex?.takeIf { it.likedRef === liked && it.localRef === local }?.let { return it }
+        val legacyBases = covers.keys.filterTo(HashSet()) { it != SAVED_AT && !it.startsWith(ID) && '@' !in it }
+        if (legacyBases.isEmpty()) {
+            return LegacyIndex(liked, local, emptyMap(), emptyMap()).also { legacyIndex = it }
+        }
+        val tracksByBase = HashMap<String, MutableList<TrackHint>>()
+        fun indexSong(s: Song) {
+            val base = PreferredSource.keyOf(s.title, s.artist) ?: return
+            if (base !in legacyBases) return
+            val albumName = s.albumName?.takeIf { it.isNotBlank() }
+            val albumKey = albumName?.let(OwnFileMatcher::key)?.takeIf { it.isNotEmpty() }
+            tracksByBase.getOrPut(base) { ArrayList(2) } += TrackHint(
+                albumKey = albumKey,
+                albumName = albumName,
+                durationSec = secondsOf(s.durationText) ?: s.durationMillis().takeIf { it > 0 }?.let { (it / 1000L).toInt() },
+                kinds = OwnFileMatcher.kindsOf(s.title, albumName),
+            )
+        }
+        liked.forEach(::indexSong)
+        local.values.forEach(::indexSong)
+        val inferred = inferLegacyUrlAlbums(covers, tracksByBase)
+        if (legacyIndex != null) answers.clear()
+        return LegacyIndex(liked, local, inferred, tracksByBase).also { legacyIndex = it }
+    }
+
+    /** BitChord Audio: called when a playing track's decoded duration arrives, so legacy cover decisions re-check. */
+    fun onDurationKnown(videoId: String) {
+        if (legacyLookedUpIds.remove(videoId)) {
+            answers.clear()
+            _version.value++
+        }
+    }
+
+    private fun linkedLibrarySong(song: Song): Song? {
+        val id = song.videoId.takeIf { it.isNotBlank() } ?: return null
+        val targetId = runCatching { LocalLikes.links.value[id] }.getOrNull()
+            ?: runCatching { SongOrigins.originOf(id)?.videoId }.getOrNull()
+            ?: id
+        val fileId = runCatching { SourceMap.entry(targetId)?.file }.getOrNull() ?: return null
+        return runCatching { WebDavRepository.song(fileId) }.getOrNull()
+    }
+
     private fun scoped(): Set<String> = scopedBases ?: covers.keys.mapNotNullTo(HashSet()) { k ->
         k.indexOf('@').takeIf { it > 0 }?.let { k.substring(0, it) }
     }.also { scopedBases = it }
 
     fun get(song: Song): String? {
         if (covers.isEmpty()) return null
-        val cacheKey = song.videoId + "\u0001" + song.title + "\u0001" + song.artist + "\u0001" + song.albumName.orEmpty()
+        val origin = runCatching { SongOrigins.originOf(song.videoId) }.getOrNull()
+        val linkedFile by lazy(LazyThreadSafetyMode.NONE) { linkedLibrarySong(song) }
+        val effectiveAlbum = song.albumName?.takeIf { it.isNotBlank() }
+            ?: origin?.albumName?.takeIf { it.isNotBlank() }
+            ?: runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.album?.takeIf { it.isNotBlank() } }.getOrNull()
+            ?: origin?.videoId?.let { oid -> runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(oid)?.album?.takeIf { it.isNotBlank() } }.getOrNull() }
+            ?: linkedFile?.albumName?.takeIf { it.isNotBlank() }
+        val effectiveSec = secondsOf(song.durationText)
+            ?: song.durationMillis().takeIf { it > 0 }?.let { (it / 1000L).toInt() }
+            ?: LiveTrackDuration.secondsOf(song.videoId)
+            ?: origin?.let { o -> secondsOf(o.durationText) ?: LiveTrackDuration.secondsOf(o.videoId) }
+            ?: runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.seconds?.takeIf { it > 0 }?.let { Math.round(it).toInt() } }.getOrNull()
+            ?: linkedFile?.durationText?.let(::secondsOf)
+        val cacheKey = song.videoId + "\u0001" + song.title + "\u0001" + song.artist + "\u0001" + effectiveAlbum.orEmpty() + "\u0001" + (effectiveSec ?: 0)
         answers[cacheKey]?.let { return it.takeIf { v -> v != NONE } }
         val found = run {
             val picked = idKey(song)?.let { covers[it] }
             val base = PreferredSource.keyOf(song.title, song.artist) ?: return@run picked
-            val album = albumKey(song)
+            val album = effectiveAlbum?.let(OwnFileMatcher::key)?.takeIf { it.isNotEmpty() }
             album?.let { a -> covers["$base@$a"]?.let { return@run it } }
             if (picked != null) return@run picked
             val legacy = covers[base] ?: return@run null
             // An old title-and-artist cover: not on a version that has its own elsewhere.
-            if (album != null && base in scoped()) null else legacy
+            if (album != null && base in scoped()) return@run null
+            if (song.videoId.isNotBlank()) {
+                if (legacyLookedUpIds.size >= MAX_LEGACY_TRACKED) legacyLookedUpIds.clear()
+                legacyLookedUpIds += song.videoId
+            }
+            val idx = legacyIndex()
+            val isLiked = runCatching { com.music.bitchord.data.LikeLookup.isLiked(song) }.getOrDefault(false)
+            if (!allowsLegacy(song, effectiveAlbum, effectiveSec, idx.inferredByUrl[legacy], idx.tracksByBase[base].orEmpty(), isLiked)) {
+                return@run null
+            }
+            legacy
         }
             ?.takeUnless(::isGone)
         if (answers.size > 20_000) answers.clear()
@@ -201,6 +431,8 @@ object CoverOverrides {
     private fun changed() {
         answers.clear()
         scopedBases = null
+        legacyIndex = null
+        legacyLookedUpIds.clear()
         _version.value++
         lastSaved = System.currentTimeMillis()
         val text = text()
@@ -217,6 +449,8 @@ object CoverOverrides {
             changes.forEach { (k, v) -> if (v == null) covers.remove(k) else covers[k] = v }
             answers.clear()
             scopedBases = null
+            legacyIndex = null
+            legacyLookedUpIds.clear()
             _version.value++
             lastSaved = System.currentTimeMillis()
             local?.let { f -> runCatching { f.writeText(text()) } }
@@ -245,6 +479,8 @@ object CoverOverrides {
         }
         answers.clear()
         scopedBases = null
+        legacyIndex = null
+        legacyLookedUpIds.clear()
     }
 
     private fun remoteDir(): String? = com.music.bitchord.data.webdav.CloudFolder.base()

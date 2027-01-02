@@ -53,7 +53,7 @@ object CanvasRepository {
      * it resolves a beat after the track starts. A miss reached without it is
      * therefore provisional; everything else is final.
      */
-    private class Entry(val artwork: CanvasArtwork?, val withAlbum: Boolean)
+    private class Entry(val artwork: CanvasArtwork?, val withAlbum: Boolean, val withDuration: Boolean)
 
     private val cache = object : LinkedHashMap<String, Entry>(CACHE_SIZE, 0.75f, true) {
         override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>) =
@@ -91,15 +91,23 @@ object CanvasRepository {
         // BitChord Audio: recover album and duration from SongOrigins/LibraryLinks when a
         // stand-in (e.g. JioSaavn) or playlist row lacks them, so Apple Music doesn't grab
         // the wrong version's animated cover.
-        val album = song.albumName?.takeIf { it.isNotBlank() }
-            ?: runCatching { com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId)?.albumName?.takeIf { it.isNotBlank() } }.getOrNull()
-            ?: runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.album?.takeIf { it.isNotBlank() } }.getOrNull()
+        val origin = runCatching { com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId) }.getOrNull()
         val durationSec = if (song.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(song)) null else durationSecOf(song)
+        val album = song.albumName?.takeIf { it.isNotBlank() }
+            ?: origin?.albumName?.takeIf { it.isNotBlank() }
+            ?: runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.album?.takeIf { it.isNotBlank() } }.getOrNull()
+            ?: origin?.videoId?.let { oid -> runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(oid)?.album?.takeIf { it.isNotBlank() } }.getOrNull() }
+            ?: durationSec?.let { dur ->
+                val matches = runCatching { com.music.bitchord.data.sources.OwnFileMatcher.matches(title, artist, dur) }.getOrDefault(emptyList())
+                val albums = matches.mapNotNull { it.albumName?.takeIf(String::isNotBlank) }
+                val uniqueKey = albums.map(com.music.bitchord.data.sources.OwnFileMatcher::key).filter(String::isNotEmpty).distinct().singleOrNull()
+                uniqueKey?.let { uk -> albums.first { com.music.bitchord.data.sources.OwnFileMatcher.key(it) == uk } }
+            }
         val spotifyFirst = AppSettings.effectivePrioritizeSpotifyCanvas.value
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
         val key = cacheKey("song|${song.videoId}", spotifyFirst, spotifyDisabled)
 
-        return resolve(key, album != null) {
+        return resolve(key, album != null, durationSec != null) {
             val got = if (spotifyFirst) {
                 firstHit(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.search(title, artist, album) },
@@ -194,7 +202,7 @@ object CanvasRepository {
 
         val spotifyFirst = AppSettings.effectivePrioritizeSpotifyCanvas.value
         val spotifyDisabled = AppSettings.disableSpotifyCanvas.value
-        return resolve(cacheKey("album|$name|$credit", spotifyFirst, spotifyDisabled), withAlbum = true) {
+        return resolve(cacheKey("album|$name|$credit", spotifyFirst, spotifyDisabled), withAlbum = true, withDuration = true) {
             if (spotifyFirst) {
                 firstHit(
                     { if (AppSettings.disableSpotifyCanvas.value) null else SpotifyCanvas.searchAlbum(name, credit) },
@@ -220,30 +228,33 @@ object CanvasRepository {
     private suspend fun resolve(
         key: String,
         withAlbum: Boolean,
+        withDuration: Boolean,
         lookUp: suspend () -> CanvasArtwork?,
     ): CanvasArtwork? = lock.withLock {
         synchronized(cache) {
             cache[key]?.let {
-                if (it.reusable(withAlbum) &&
+                if (it.reusable(withAlbum, withDuration) &&
                     !(AppSettings.disableSpotifyCanvas.value && it.artwork?.source == CanvasSource.SPOTIFY)
                 ) return@withLock it.artwork
             }
         }
         val found = withContext(Dispatchers.IO) { lookUp() }
         if (AppSettings.disableSpotifyCanvas.value && found?.source == CanvasSource.SPOTIFY) return@withLock null
-        synchronized(cache) { cache[key] = Entry(found, withAlbum) }
+        synchronized(cache) { cache[key] = Entry(found, withAlbum, withDuration) }
         found
     }
 
     /**
-     * Whether this answer can stand in for a lookup that now knows [withAlbum].
+     * Whether this answer can stand in for a lookup that now knows [withAlbum] or [withDuration].
      *
-     * A hit is a hit — the album could only have confirmed it. A miss stands
-     * too, unless it was reached blind and there is now an album name to try,
-     * which is the one case worth spending a second round of requests on.
+     * A blind guess made with neither album nor duration is re-checked once either arrives
+     * (so a demo started without metadata doesn't keep the studio album's canvas). Otherwise,
+     * a hit stands, and a miss stands unless it was reached without an album and one is now known.
      */
-    private fun Entry.reusable(withAlbum: Boolean): Boolean =
-        artwork != null || this.withAlbum || !withAlbum
+    private fun Entry.reusable(withAlbum: Boolean, withDuration: Boolean): Boolean {
+        if (!this.withAlbum && !this.withDuration && (withAlbum || withDuration)) return false
+        return artwork != null || this.withAlbum || !withAlbum
+    }
 
     /**
      * The first source that answers with something that survives [accept].
@@ -283,13 +294,21 @@ object CanvasRepository {
             ?.takeIf { it.isNotEmpty() }
             ?.fold(0) { acc, n -> acc * 60 + n }
             ?.takeIf { it > 0 }
+        val origin = runCatching { com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId) }.getOrNull()
         return parse(song.durationText)
             ?: song.durationMillis().takeIf { it > 0 }?.let { (it / 1000).toInt() }
-            ?: runCatching { parse(com.music.bitchord.data.sources.SongOrigins.originOf(song.videoId)?.durationText) }.getOrNull()
+            ?: com.music.bitchord.playback.LiveTrackDuration.secondsOf(song.videoId)
+            ?: origin?.let { o -> parse(o.durationText) ?: com.music.bitchord.playback.LiveTrackDuration.secondsOf(o.videoId) }
             ?: runCatching {
                 com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.seconds
                     ?.takeIf { it > 0 }?.let { Math.round(it).toInt() }
             }.getOrNull()
+            ?: origin?.videoId?.let { oid ->
+                runCatching {
+                    com.music.bitchord.data.library.LibraryLinks.recFor(oid)?.seconds
+                        ?.takeIf { it > 0 }?.let { Math.round(it).toInt() }
+                }.getOrNull()
+            }
     }
 
     private fun String.cleaned(): String = replace(NOISE, " ")

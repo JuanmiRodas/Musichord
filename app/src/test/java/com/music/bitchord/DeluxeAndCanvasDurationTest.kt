@@ -5,6 +5,7 @@ import com.music.bitchord.data.model.Song
 import com.music.bitchord.data.sources.AlbumVersionContext
 import com.music.bitchord.data.sources.OwnFileMatcher
 import com.music.bitchord.data.webdav.PcloudAlbums
+import com.music.bitchord.playback.LiveTrackDuration
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import org.junit.After
@@ -178,5 +179,20 @@ class DeluxeAndCanvasDurationTest {
         assertNull(AppleMusicCanvas.score(hit(232_000L), "La Paz de Tus Ojos", "La Oreja de Van Gogh", album = null, durationSec = 242))
         // Matching 4:02 cut (242 s) IS accepted
         assertNotNull(AppleMusicCanvas.score(hit(242_000L), "La Paz de Tus Ojos", "La Oreja de Van Gogh", album = null, durationSec = 242))
+    }
+
+    @Test
+    fun liveTrackDurationPreventsBlindStudioMatchForStandIn() {
+        val standInId = "src:fe776e40-900e-4c24-9550-d6bae18f675e::RH__8u9e"
+        val standIn = song(standInId, "La Paz de Tus Ojos", "La Oreja de Van Gogh", album = null, duration = null)
+        val albumCut = song("y9bkDzV2pEI", "La Paz de Tus Ojos", "La Oreja de Van Gogh", album = "Lo que te conté mientras te hacías la dormida", duration = "3:53")
+        val demoCut = song("demoMatch12", "La Paz de Tus Ojos", "La Oreja de Van Gogh", album = "Más Guapa", duration = "4:02")
+        try {
+            LiveTrackDuration.record(standInId, 242_000L)
+            assertFalse(PcloudAlbums.isTake(standIn, albumCut))
+            assertTrue(PcloudAlbums.isTake(standIn, demoCut))
+        } finally {
+            LiveTrackDuration.clear()
+        }
     }
 }

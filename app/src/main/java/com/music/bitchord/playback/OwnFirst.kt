@@ -128,9 +128,23 @@ internal class OwnFirst(
         if (copy.videoId == song.videoId || com.music.bitchord.data.sources.NotSame.blocked(copy.videoId, song.videoId)) return null
         com.music.bitchord.data.LocalLikes.link(copy, song)
         com.music.bitchord.data.sources.SongOrigins.record(copy, song)
+        val rec by lazy(LazyThreadSafetyMode.NONE) {
+            runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId) }.getOrNull()
+        }
+        val mappedFile by lazy(LazyThreadSafetyMode.NONE) {
+            runCatching { SourceMap.entry(song.videoId)?.file?.let(com.music.bitchord.data.webdav.WebDavRepository::song) }.getOrNull()
+        }
+        val resolvedAlbum = copy.albumName?.takeIf { it.isNotBlank() }
+            ?: song.albumName?.takeIf { it.isNotBlank() }
+            ?: rec?.album?.takeIf { it.isNotBlank() }
+            ?: mappedFile?.albumName?.takeIf { it.isNotBlank() }
+        val resolvedDuration = copy.durationText?.takeIf { it.isNotBlank() }
+            ?: song.durationText?.takeIf { it.isNotBlank() }
+            ?: rec?.seconds?.takeIf { it > 0 }?.let { Math.round(it).toInt() }?.let { s -> "%d:%02d".format(s / 60, s % 60) }
+            ?: mappedFile?.durationText?.takeIf { it.isNotBlank() }
         return copy.copy(
-            albumName = copy.albumName ?: song.albumName,
-            durationText = copy.durationText ?: song.durationText,
+            albumName = resolvedAlbum,
+            durationText = resolvedDuration,
             queueTier = song.queueTier,
             queueEntryId = song.queueEntryId,
             radioName = song.radioName,
