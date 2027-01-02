@@ -97,13 +97,19 @@ object OwnLibrary {
 
     private suspend fun readUploads(force: Boolean) {
         reading?.join()
-        if (!force && System.currentTimeMillis() - refreshedAt < 6 * 3_600_000L) return
+        val hasSaved = _uploads.value.isNotEmpty()
+        val refreshEveryMs = if (hasSaved) 24 * 3_600_000L else 6 * 3_600_000L
+        if (!force && System.currentTimeMillis() - refreshedAt < refreshEveryMs) return
+        // BitChord Audio: defer the multi-page upload walk so startup (Home, Library, first play)
+        // isn't slowed down by dozens of concurrent browse:more requests and GC churn.
+        if (!force && hasSaved) kotlinx.coroutines.delay(45_000L)
         refreshedAt = System.currentTimeMillis()
         val all = ArrayList<Song>()
         var page = YtMusicRepository.browseSongs(UPLOADS).getOrNull() ?: return
         all += page.songs
         var guard = 0
         while (page.continuation != null && guard++ < MAX_UPLOAD_PAGES) {
+            if (!force) kotlinx.coroutines.delay(300L)
             // Cut off half-way: the list there was is whole, this one isn't.
             page = YtMusicRepository.moreSongs(page.continuation!!).getOrNull() ?: run {
                 TrackLog.d(TAG, "own library: your uploads stopped answering after ${all.size} songs; the ones known are kept")

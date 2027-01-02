@@ -41,7 +41,7 @@ object HeardLinks {
     const val PREFS = "bitchord_heard_links"
     /** Two copies of a recording differ in length by this much at most. */
     const val MAX_APART_SEC = 3
-    private const val HEAD_BYTES = 6 shl 20
+    private const val HEAD_BYTES = 3 shl 20
     private const val PAUSE_MS = 4_000L
     /** One that couldn't be heard (offline, not decoded) is not tried again before this. */
     private const val RETRY_MS = 6 * 60 * 60_000L
@@ -106,7 +106,9 @@ object HeardLinks {
             sure = LibraryLinks.surelySame(songId, copy.videoId),
             seconds = seconds,
             copySeconds = RecordingIdentity.secondsOf(copy.durationText),
-            sameRelease = mapped && !album.isNullOrBlank() && !copy.albumName.isNullOrBlank() && OwnFileMatcher.sameAlbum(album, copy.albumName),
+            // BitChord Audio: trust explicit song-links.json mappings even when the file lives in
+            // its first single folder while YouTube Music lists it on an album or compilation.
+            sameRelease = mapped,
         )
     }
 
@@ -221,7 +223,14 @@ object HeardLinks {
             if (tried >= most) break
             if (!LocalLikes.isYouTubeId(s.videoId) || s.isVideo || com.music.bitchord.data.SongVersions.looksLikeVideo(s)) continue
             val e = SourceMap.entry(s.videoId) ?: continue
-            val copies = listOfNotNull(e.file?.let(SourceMap::fileSong), e.saavn?.let { s.copy(videoId = it) })
+            val fileSong = e.file?.let(SourceMap::fileSong)
+            val ownedInLibrary = LibraryLinks.libraryFileFor(s.videoId, s) != null ||
+                (fileSong != null && answer(s.videoId, RecordingIdentity.secondsOf(s.durationText), s.albumName, fileSong) == Answer.YES)
+            // BitChord Audio: never download/fingerprint JioSaavn when Biblioteca already owns the song.
+            val copies = listOfNotNull(
+                fileSong,
+                if (!ownedInLibrary) e.saavn?.let { s.copy(videoId = it) } else null,
+            )
             for (c in copies) {
                 if (failed[key(s.videoId, c.videoId)]?.let { System.currentTimeMillis() - it < RETRY_MS } == true) continue
                 if (answer(s.videoId, RecordingIdentity.secondsOf(s.durationText), s.albumName, c) != Answer.ASK) continue

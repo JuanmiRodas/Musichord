@@ -8,6 +8,7 @@ import com.music.bitchord.data.sources.OwnFileMatcher
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.sync.withLock
 
 /**
  * BitChord Audio: the player's album link for any song that names an album.
@@ -61,6 +62,10 @@ object PcloudAlbums {
     /** Album pages found after a look-up, for the app to open: id and the song it is for. */
     val opens: SharedFlow<Pair<String, Song>> = _opens
 
+    private val albumSearchCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    private val albumSearchLocks = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.sync.Mutex>()
+    private const val MAX_ALBUM_SEARCH_CACHE = 1_000
+
     /** YouTube Music's album named like [song]'s, by its artist; null when none matches. */
     suspend fun youTubeAlbumId(song: Song): String? {
         val album = song.albumName?.takeIf { it.isNotBlank() } ?: return null
@@ -68,36 +73,45 @@ object PcloudAlbums {
         // with its YouTube Music id: the one of this name is the album, whoever it is billed to.
         mappedRelease(song, album)?.let { return it }
         val artist = song.artist.substringBefore(',').trim()
-        // BitChord Audio: the album's artist as your library files it too (its folders, the
-        // song links' artist) — a file tagged with the singer's own name ("Chiaki Ishikawa")
-        // still finds the band's album ("See-Saw").
-        val path = if (WebDavConfig.isWebDavId(song.videoId)) {
-            runCatching { java.net.URLDecoder.decode(song.videoId.removePrefix("webdav:").replace("+", "%2B"), "UTF-8") }.getOrNull()
-        } else null
-        val recArtist = runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.artist }.getOrNull()
-        fun byArtist(subtitle: String): Boolean {
-            val credit = subtitle.substringAfterLast(" • ")
-            return subtitle.contains(artist, ignoreCase = true) || OwnFileMatcher.sameArtist(song.artist, credit) ||
-                (recArtist != null && OwnFileMatcher.sameArtist(recArtist, credit)) ||
-                (path != null && credit.isNotBlank() && com.music.bitchord.data.library.LibraryLinks.artistInPath(credit, path.substringBeforeLast('/')))
+        val cacheKey = "${OwnFileMatcher.key(artist)}|${OwnFileMatcher.key(album)}"
+        albumSearchCache[cacheKey]?.let { return it.takeUnless { v -> v == NONE } }
+        val lock = albumSearchLocks.computeIfAbsent(cacheKey) { kotlinx.coroutines.sync.Mutex() }
+        return lock.withLock {
+            albumSearchCache[cacheKey]?.let { return@withLock it.takeUnless { v -> v == NONE } }
+            // BitChord Audio: the album's artist as your library files it too (its folders, the
+            // song links' artist) — a file tagged with the singer's own name ("Chiaki Ishikawa")
+            // still finds the band's album ("See-Saw").
+            val path = if (WebDavConfig.isWebDavId(song.videoId)) {
+                runCatching { java.net.URLDecoder.decode(song.videoId.removePrefix("webdav:").replace("+", "%2B"), "UTF-8") }.getOrNull()
+            } else null
+            val recArtist = runCatching { com.music.bitchord.data.library.LibraryLinks.recFor(song.videoId)?.artist }.getOrNull()
+            fun byArtist(subtitle: String): Boolean {
+                val credit = subtitle.substringAfterLast(" • ")
+                return subtitle.contains(artist, ignoreCase = true) || OwnFileMatcher.sameArtist(song.artist, credit) ||
+                    (recArtist != null && OwnFileMatcher.sameArtist(recArtist, credit)) ||
+                    (path != null && credit.isNotBlank() && com.music.bitchord.data.library.LibraryLinks.artistInPath(credit, path.substringBeforeLast('/')))
+            }
+            // A search YouTube refused is thrown: "not asked" isn't "no album".
+            val results = com.music.bitchord.data.YtMusicRepository.search(
+                "$album $artist",
+                com.music.bitchord.data.model.SearchFilter.ALBUMS,
+            ).getOrThrow()
+            val albums = results.mapNotNull { (it as? com.music.bitchord.data.model.SearchResult.Browse)?.item }
+            val hit = albums.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) && it.subtitle.contains(artist, ignoreCase = true) }
+                ?: albums.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) && byArtist(it.subtitle) }
+            // A compilation is billed to many artists (or "Various"): its name alone, strictly.
+            val compiled = hit ?: if (com.music.bitchord.data.OwnLibrary.isCompilationName(album)) {
+                com.music.bitchord.data.YtMusicRepository.search(album, com.music.bitchord.data.model.SearchFilter.ALBUMS)
+                    .getOrNull().orEmpty().mapNotNull { (it as? com.music.bitchord.data.model.SearchResult.Browse)?.item }
+                    .firstOrNull { OwnFileMatcher.key(it.title) == OwnFileMatcher.key(album) }
+            } else null
+            TrackLog.d("BitChord", "album of '${song.title}': '$album' on YouTube Music " +
+                (compiled?.let { "→ ${it.title}" + if (hit == null) " (compilation, by name)" else "" } ?: "not found (${albums.size} albums)"))
+            val id = compiled?.browseId
+            if (albumSearchCache.size >= MAX_ALBUM_SEARCH_CACHE) albumSearchCache.clear()
+            albumSearchCache[cacheKey] = id ?: NONE
+            id
         }
-        // A search YouTube refused is thrown: "not asked" isn't "no album".
-        val results = com.music.bitchord.data.YtMusicRepository.search(
-            "$album $artist",
-            com.music.bitchord.data.model.SearchFilter.ALBUMS,
-        ).getOrThrow()
-        val albums = results.mapNotNull { (it as? com.music.bitchord.data.model.SearchResult.Browse)?.item }
-        val hit = albums.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) && it.subtitle.contains(artist, ignoreCase = true) }
-            ?: albums.firstOrNull { OwnFileMatcher.sameAlbum(album, it.title) && byArtist(it.subtitle) }
-        // A compilation is billed to many artists (or "Various"): its name alone, strictly.
-        val compiled = hit ?: if (com.music.bitchord.data.OwnLibrary.isCompilationName(album)) {
-            com.music.bitchord.data.YtMusicRepository.search(album, com.music.bitchord.data.model.SearchFilter.ALBUMS)
-                .getOrNull().orEmpty().mapNotNull { (it as? com.music.bitchord.data.model.SearchResult.Browse)?.item }
-                .firstOrNull { OwnFileMatcher.key(it.title) == OwnFileMatcher.key(album) }
-        } else null
-        TrackLog.d("BitChord", "album of '${song.title}': '$album' on YouTube Music " +
-            (compiled?.let { "→ ${it.title}" + if (hit == null) " (compilation, by name)" else "" } ?: "not found (${albums.size} albums)"))
-        return compiled?.browseId
     }
 
     /**

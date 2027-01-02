@@ -21,10 +21,9 @@ import org.json.JSONObject
 /**
  * BitChord Audio: the phone's side of the tidy library on pCloud (the Mac app's).
  *
- * The library keeps MP3 320 only — made from lossless or bought as a real 320, never
- * AAC, m4a, opus or webm. So:
- *  - [isKeepable]: MP3 or lossless, by the file's name;
- *  - [upgradeNight]: a download that isn't MP3 320 or lossless is replaced by the
+ * The library keeps MP3 320 or AAC/M4A 320 (or lossless). So:
+ *  - [isKeepable]: MP3, AAC/M4A or lossless, by the file's name;
+ *  - [upgradeNight]: a download that isn't MP3 320, AAC/M4A >= 250 kbps or lossless is replaced by the
  *    library's file of the same recording — checked by fingerprint, and the old file
  *    deleted only once the new one is in place. Quietly, at night, on Wi-Fi; each pair
  *    tried once;
@@ -35,25 +34,28 @@ object LibraryQuality {
 
     private const val TAG = "BitChord"
     private const val PREFS = "bitchord_library_quality"
-    private val GOOD_EXT = setOf("mp3", "flac", "wav", "aiff", "aif", "alac")
+    private const val LAST_NIGHT_DATE = "last_night_date"
+    private val GOOD_EXT = setOf("mp3", "m4a", "aac", "flac", "wav", "aiff", "aif", "alac")
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + com.music.bitchord.data.JobCost("LibraryQuality"))
     @Volatile private var job: Job? = null
     @Volatile private var app: Context? = null
 
-    /** MP3 or lossless, by the file's name (or its saved format). */
+    /** MP3, AAC/M4A or lossless, by the file's name (or its saved format). */
     fun isKeepable(name: String?, format: String? = null): Boolean {
         val ext = name?.substringAfterLast('.', "")?.lowercase().orEmpty()
         if (ext.isNotEmpty() && ext.length <= 5) return ext in GOOD_EXT
         val f = format?.lowercase().orEmpty()
-        return f.startsWith("mp3") || "flac" in f || "lossless" in f || "alac" in f || "wav" in f
+        return f.startsWith("mp3") || "m4a" in f || "aac" in f || "mp4a" in f || "flac" in f || "lossless" in f || "alac" in f || "wav" in f
     }
 
     /** A saved download's quality is already what the library wants. */
-    private fun isFinal(format: String?): Boolean {
+    internal fun isFinal(format: String?): Boolean {
         val f = format?.lowercase() ?: return false
-        if ("flac" in f || "lossless" in f || "alac" in f) return true
+        if ("flac" in f || "lossless" in f || "alac" in f || "wav" in f) return true
         val kbps = Regex("""(\d{3})\s*kbps""").find(f)?.groupValues?.get(1)?.toIntOrNull() ?: 0
-        return f.startsWith("mp3") && kbps >= 315
+        if (f.startsWith("mp3")) return kbps >= 315
+        if ("m4a" in f || "aac" in f || "mp4a" in f) return kbps >= 250
+        return false
     }
 
     private fun seconds(s: Song): Int? = s.durationText?.split(':')?.mapNotNull { it.trim().toIntOrNull() }
@@ -76,15 +78,21 @@ object LibraryQuality {
         job = scope.launch {
             delay(5 * 60_000L)
             while (true) {
-                com.music.bitchord.data.NightShift.work("downloads from your library") {
-                if (AppSettings.meteredConnection.value == false && WebDavRepository.isConfigured()) {
-                    runCatching { correctNight() }.onFailure { TrackLog.w(TAG, "library quality: corrections: ${it.message}") }
-                    runCatching {
-                        com.music.bitchord.data.sources.HeardLinks.review(com.music.bitchord.data.LikedMusicCache.likedSongs.value, LINKS_A_NIGHT) { com.music.bitchord.data.NightShift.breathe() }
-                    }.onFailure { TrackLog.w(TAG, "library quality: links: ${it.message}") }
-                    runCatching { upgradeNight() }.onFailure { TrackLog.w(TAG, "library quality: ${it.message}") }
-                    runCatching { writeTodo() }.onFailure { TrackLog.w(TAG, "library quality: to-do not written: ${it.message}") }
-                }
+                val today = java.time.LocalDate.now().toString()
+                val prefs = app?.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                // BitChord Audio: run at most once per night instead of repeating a full pass every 3 hours.
+                if (prefs?.getString(LAST_NIGHT_DATE, null) != today) {
+                    com.music.bitchord.data.NightShift.work("downloads from your library") {
+                        if (AppSettings.meteredConnection.value == false && WebDavRepository.isConfigured()) {
+                            runCatching { correctNight() }.onFailure { TrackLog.w(TAG, "library quality: corrections: ${it.message}") }
+                            runCatching {
+                                com.music.bitchord.data.sources.HeardLinks.review(com.music.bitchord.data.LikedMusicCache.likedSongs.value, LINKS_A_NIGHT) { com.music.bitchord.data.NightShift.breathe() }
+                            }.onFailure { TrackLog.w(TAG, "library quality: links: ${it.message}") }
+                            runCatching { upgradeNight() }.onFailure { TrackLog.w(TAG, "library quality: ${it.message}") }
+                            runCatching { writeTodo() }.onFailure { TrackLog.w(TAG, "library quality: to-do not written: ${it.message}") }
+                            prefs?.edit()?.putString(LAST_NIGHT_DATE, today)?.apply()
+                        }
+                    }
                 }
                 delay(3 * 60 * 60_000L)
             }
@@ -108,10 +116,18 @@ object LibraryQuality {
         for (s in songs) {
             if (s.videoId !in adopted || tried >= ADOPTED_A_NIGHT) continue
             if (!com.music.bitchord.data.NightShift.breathe() || AppSettings.meteredConnection.value != false) { stopped = true; break }
+            // BitChord Audio: already confirmed by the Mac's song-links.json — no need to fetch 3 MB and decode PCM.
+            val mappedId = com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s)
+            if (mappedId != null && com.music.bitchord.data.library.LibraryLinks.surelySame(s.videoId, mappedId)) {
+                Downloads.heardAdopted(s.videoId)
+                heardAdopted++
+                continue
+            }
             tried++
             val putRight = hearAdopted(ctx, s) ?: continue
             heardAdopted++
             if (putRight) { n++; adoptedWrong++ }
+            delay(2_500)
         }
         if (adopted.isNotEmpty()) {
             TrackLog.d(TAG, "taken back by name: $heardAdopted heard tonight of $tried tried, $adoptedWrong were another song (their files left where they are, no longer used); " +
@@ -417,15 +433,15 @@ object LibraryQuality {
     }
 
     /** BitChord Audio: downloads taken back by name heard in one night, at most. */
-    private const val ADOPTED_A_NIGHT = 40
+    private const val ADOPTED_A_NIGHT = 20
     /** Links made by name heard in one turn, at most (some 15 s each, the pauses included). */
-    private const val LINKS_A_NIGHT = 60
+    private const val LINKS_A_NIGHT = 20
 
     private fun losslessName(id: String): Boolean =
         java.net.URLDecoder.decode(id.substringBefore('?').replace("+", "%2B"), "UTF-8").substringAfterLast('.').lowercase() in setOf("flac", "wav", "aiff", "aif", "alac")
 
-    /** ~75 s and more of a 320 kbps file, with its cover. */
-    private const val HEAD_BYTES = 6 shl 20
+    /** ~75 s of a 320 kbps file (AudioCheck only analyzes the first 75 s). */
+    private const val HEAD_BYTES = 3 shl 20
     private fun nfc(s: String) = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFC)
 
     /**
@@ -465,7 +481,8 @@ object LibraryQuality {
                 // 2. Really better.
                 val kbps = bitrateOf(tmp)
                 val lossless = ext in setOf("flac", "wav", "aiff", "aif", "alac")
-                if (!lossless && (ext != "mp3" || (kbps ?: 0) < 315)) {
+                val goodLossy = (ext == "mp3" && (kbps ?: 0) >= 315) || ((ext == "m4a" || ext == "aac") && (kbps ?: 0) >= 250)
+                if (!lossless && !goodLossy) {
                     prefs.edit().putBoolean(tried, true).apply()
                     TrackLog.d(TAG, "download upgrade: '${s.title}' — the library's file is ${ext.uppercase()} ${kbps ?: "?"} kbps, not better; kept")
                     continue
@@ -478,7 +495,7 @@ object LibraryQuality {
                     continue
                 }
                 // 4. In place first, the old one deleted after.
-                val newFormat = if (lossless) "${ext.uppercase()} · lossless (your library)" else "MP3 · ${kbps} kbps (your library)"
+                val newFormat = if (lossless) "${ext.uppercase()} · lossless (your library)" else "${ext.uppercase()} · ${kbps} kbps (your library)"
                 if (Downloads.replaceWith(ctx, s.videoId, tmp, newFormat)) {
                     prefs.edit().putBoolean(tried, true).apply()
                     n++
@@ -511,7 +528,7 @@ object LibraryQuality {
         for (s in Downloads.savedMetadataSongs()) {
             if (WebDavConfig.isWebDavId(s.videoId)) continue
             val format = Downloads.savedEntry(s.videoId)?.second
-            if (isFinal(format) || libraryCopy(s) != null) continue
+            if (isFinal(format) || libraryCopy(s) != null || com.music.bitchord.data.library.LibraryLinks.libraryFileFor(s.videoId, s) != null) continue
             items.put(
                 JSONObject()
                     .put("title", s.title).put("artist", s.artist).put("album", s.albumName ?: "")

@@ -706,6 +706,10 @@ object YtMusicRepository {
             ?.browseId
     }
 
+    private const val MISSING_LINKS_TTL_MS = 6 * 60 * 60_000L
+    private const val MAX_MISSING_LINKS = 1_000
+    private val missingWatchLinks = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
     /**
      * The artist and album pages a track links out to.
      *
@@ -713,10 +717,28 @@ object YtMusicRepository {
      * queue often don't — and the credits in the player have to lead somewhere
      * either way. A track's own watch queue entry always names both.
      */
-    suspend fun trackLinks(videoId: String): Result<Song> = call("links:$videoId") {
-        InnertubeParser.parseWatchQueue(Innertube.next(videoId))
-            .firstOrNull { it.videoId == videoId }
-            ?: error("no watch entry for $videoId")
+    suspend fun trackLinks(videoId: String): Result<Song> {
+        // BitChord Audio: non-YouTube IDs (webdav:, local:, src:, bc:) never have a YouTube watch entry.
+        if (videoId.isBlank() || ':' in videoId || '/' in videoId) {
+            return Result.failure(IllegalArgumentException("not a YouTube video id: $videoId"))
+        }
+        val now = System.currentTimeMillis()
+        missingWatchLinks[videoId]?.let { at ->
+            if (now - at < MISSING_LINKS_TTL_MS) {
+                return Result.failure(IllegalStateException("no watch entry for $videoId (cached)"))
+            }
+            missingWatchLinks.remove(videoId, at)
+        }
+        return call("links:$videoId") {
+            val next = Innertube.next(videoId)
+            InnertubeParser.parseWatchQueue(next)
+                .firstOrNull { it.videoId == videoId }
+                ?: run {
+                    if (missingWatchLinks.size >= MAX_MISSING_LINKS) missingWatchLinks.clear()
+                    missingWatchLinks[videoId] = System.currentTimeMillis()
+                    error("no watch entry for $videoId")
+                }
+        }
     }
 
     /**

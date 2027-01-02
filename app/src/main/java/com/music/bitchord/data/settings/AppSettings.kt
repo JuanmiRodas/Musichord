@@ -1406,6 +1406,22 @@ object AppSettings {
     }
 
     /**
+     * BitChord Audio: returns true only when the explicit image cache schema version rises,
+     * so daily APK updates keep the 250 MB Coil disk cache warm.
+     */
+    fun consumeImageCacheSchemaUpdate(schemaVersion: Int): Boolean {
+        val last = prefs.getInt(KEY_IMAGE_CACHE_SCHEMA, schemaVersion)
+        if (last != schemaVersion) {
+            prefs.edit().putInt(KEY_IMAGE_CACHE_SCHEMA, schemaVersion).apply()
+            return schemaVersion > last
+        }
+        if (!prefs.contains(KEY_IMAGE_CACHE_SCHEMA)) {
+            prefs.edit().putInt(KEY_IMAGE_CACHE_SCHEMA, schemaVersion).apply()
+        }
+        return false
+    }
+
+    /**
      * A ceiling saved when there was only one applies to both connections.
      * Someone who picked Low to protect a data plan would not thank us for
      * quietly putting Wi-Fi *and* mobile back on High.
@@ -2881,6 +2897,7 @@ object AppSettings {
     private const val KEY_DISCORD_BUTTON_2_VISIBLE = "discord_button_2_visible"
     private const val KEY_DISCORD_INFO_DISMISSED = "discord_info_dismissed"
     private const val KEY_LAST_VERSION_CODE = "last_version_code"
+    private const val KEY_IMAGE_CACHE_SCHEMA = "image_cache_schema_version"
 }
 
 

@@ -100,6 +100,10 @@ object PcloudApiBridge {
     fun answer(chain: Interceptor.Chain, request: Request): Response? {
         if (!isPcloudHost(request.url.host)) return null
         val method = request.method.uppercase()
+        if (method in MUTATION_METHODS) {
+            invalidateFolder(pathOf(request))
+            return null
+        }
         if (method != "PROPFIND" && method != "GET" && method != "HEAD" && method != "PUBLINK") return null
         oauthToken?.takeIf { it.isNotBlank() }?.let { bearer ->
             lastError = null
@@ -316,8 +320,59 @@ object PcloudApiBridge {
 
     // ---- PROPFIND ------------------------------------------------------------------------
 
+    private class CachedList(val xml: String, val expiresAt: Long)
+
+    private const val LIST_TTL_MS = 60_000L
+    private const val MAX_LIST_CACHE = 200
+    private val MUTATION_METHODS = setOf("PUT", "DELETE", "MKCOL", "MOVE", "COPY")
+    private val folderLists = java.util.concurrent.ConcurrentHashMap<String, CachedList>()
+    private val listLocks = java.util.concurrent.ConcurrentHashMap<String, Any>()
+
+    private fun normPath(path: String): String =
+        Normalizer.normalize(path.trimEnd('/'), Normalizer.Form.NFC).ifEmpty { "/" }
+
+    private fun listKey(api: String, depth: String, path: String): String =
+        "$api|$depth|" + normPath(path)
+
+    /** BitChord Audio: drops cached listings for [path] and its parent folder after a mutation. */
+    fun invalidateFolder(path: String) {
+        val norm = normPath(path)
+        val parent = norm.substringBeforeLast('/').ifEmpty { "/" }
+        folderLists.keys.removeIf { k ->
+            val p = k.substringAfterLast('|')
+            p == norm || p == parent
+        }
+    }
+
     private fun propfind(chain: Interceptor.Chain, request: Request, api: String, auth: String, path: String, bearer: String? = null): Response? {
         val depth = request.header("Depth") ?: "1"
+        val base = request.url.newBuilder().encodedPath("/").build().toString().trimEnd('/')
+        if (depth != "infinity") {
+            val cacheKey = listKey(api, depth, path)
+            val now = System.currentTimeMillis()
+            folderLists[cacheKey]?.takeIf { now < it.expiresAt }?.let { cached ->
+                return synthetic(request, 207, "Multi-Status", cached.xml, "application/xml; charset=utf-8", base)
+            }
+            val lock = listLocks.computeIfAbsent(cacheKey) { Any() }
+            synchronized(lock) {
+                val now2 = System.currentTimeMillis()
+                folderLists[cacheKey]?.takeIf { now2 < it.expiresAt }?.let { cached ->
+                    return synthetic(request, 207, "Multi-Status", cached.xml, "application/xml; charset=utf-8", base)
+                }
+                val xml = buildPropfindXml(chain, request, api, auth, path, depth, bearer) ?: return notFound(request)
+                if (folderLists.size >= MAX_LIST_CACHE) {
+                    val expired = folderLists.entries.filter { now2 >= it.value.expiresAt }.map { it.key }
+                    if (expired.isNotEmpty()) expired.forEach(folderLists::remove) else folderLists.clear()
+                }
+                folderLists[cacheKey] = CachedList(xml, now2 + LIST_TTL_MS)
+                return synthetic(request, 207, "Multi-Status", xml, "application/xml; charset=utf-8", base)
+            }
+        }
+        val xml = buildPropfindXml(chain, request, api, auth, path, depth, bearer) ?: return notFound(request)
+        return synthetic(request, 207, "Multi-Status", xml, "application/xml; charset=utf-8", base)
+    }
+
+    private fun buildPropfindXml(chain: Interceptor.Chain, request: Request, api: String, auth: String, path: String, depth: String, bearer: String?): String? {
         var listed: JsonObject? = null
         for (p in forms(path)) {
             val whole = if (depth == "infinity") "&recursive=1" else ""
@@ -329,8 +384,7 @@ object PcloudApiBridge {
             }
             lastError = "pCloud listfolder $p: ${result["error"]?.jsonPrimitive?.content}"
         }
-        val folder = listed ?: return notFound(request)
-        val base = request.url.newBuilder().encodedPath("/").build().toString().trimEnd('/')
+        val folder = listed ?: return null
         val selfHref = request.url.encodedPath.let { if (it.endsWith("/")) it else "$it/" }
         val xml = StringBuilder()
         xml.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<D:multistatus xmlns:D=\"DAV:\">\n")
@@ -349,7 +403,7 @@ object PcloudApiBridge {
         if (depth != "0") inside(selfHref, folder, path.trimEnd('/'))
         xml.append("</D:multistatus>\n")
         com.music.bitchord.data.DebugLog.d("BitChord", "pCloud: $path listed through its API")
-        return synthetic(request, 207, "Multi-Status", xml.toString(), "application/xml; charset=utf-8", base)
+        return xml.toString()
     }
 
     private fun entry(xml: StringBuilder, href: String, o: JsonObject) {
@@ -496,6 +550,7 @@ object PcloudApiBridge {
                 runCatching { send("file_close", "&fd=$fd", null) }
             }
         }
+        invalidateFolder(path)
         Unit
     }.onFailure { lastError = it.message }
 
@@ -626,15 +681,18 @@ object PcloudApiBridge {
         ask(client, "listfolder", "&nofiles=1&path=" + enc(path))?.let { codeOf(it) == NO_FOLDER } == true
 
     /** The folder at [path], made when missing (its parent must be there). */
-    fun makeFolder(client: okhttp3.OkHttpClient, path: String): Long? = idIn(ask(client, "createfolderifnotexists", "&path=" + enc(path)))
+    fun makeFolder(client: okhttp3.OkHttpClient, path: String): Long? =
+        idIn(ask(client, "createfolderifnotexists", "&path=" + enc(path)))?.also { invalidateFolder(path) }
 
     /** What is inside the folder [from], copied into the folder [to] by pCloud itself. */
     fun copyFolder(client: okhttp3.OkHttpClient, from: Long, to: Long): Boolean =
-        ask(client, "copyfolder", "&folderid=$from&tofolderid=$to&copycontentonly=1")?.let { codeOf(it) == 0 } == true
+        (ask(client, "copyfolder", "&folderid=$from&tofolderid=$to&copycontentonly=1")?.let { codeOf(it) == 0 } == true)
+            .also { if (it) folderLists.clear() }
 
     /** The file [id] copied into the folder [to] as [name], over the one there. */
     fun copyFile(client: okhttp3.OkHttpClient, id: Long, to: Long, name: String): Boolean =
-        ask(client, "copyfile", "&fileid=$id&tofolderid=$to&toname=" + enc(name))?.let { codeOf(it) == 0 } == true
+        (ask(client, "copyfile", "&fileid=$id&tofolderid=$to&toname=" + enc(name))?.let { codeOf(it) == 0 } == true)
+            .also { if (it) folderLists.clear() }
 
     /** [body] written as the file at [fileUrl] (its WebDAV address), over the one there; its folder must exist. */
     fun upload(client: okhttp3.OkHttpClient, fileUrl: String, body: okhttp3.RequestBody): Boolean = runCatching {
@@ -651,6 +709,7 @@ object PcloudApiBridge {
         if (codeOf(answer) != 0) error("${codeOf(answer)} ${answer["error"]?.jsonPrimitive?.content}")
         val size = (answer["metadata"] as? JsonArray)?.firstOrNull()?.jsonObject?.get("size")?.jsonPrimitive?.longOrNull
         if (size != body.contentLength()) error("$size of ${body.contentLength()} bytes arrived")
+        invalidateFolder(path)
         true
     }.onFailure { lastError = "uploadfile: ${it.message}" }.getOrDefault(false)
 

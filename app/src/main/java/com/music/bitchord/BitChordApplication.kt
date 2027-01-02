@@ -329,7 +329,10 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
         // update is what made the whole folder disappear overnight whenever a
         // new build was installed. A build that really does change its keys or
         // its bytes says so through AudioCache's own cache format instead.
-        if (AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)) {
+        // BitChord Audio: keep the 250 MB Coil disk cache across APK updates unless the explicit
+        // image cache schema version is bumped.
+        AppSettings.consumeVersionUpdate(BuildConfig.VERSION_CODE)
+        if (AppSettings.consumeImageCacheSchemaUpdate(IMAGE_CACHE_SCHEMA_VERSION)) {
             SingletonImageLoader.get(this).let { loader ->
                 loader.memoryCache?.clear()
                 loader.diskCache?.clear()
@@ -498,5 +501,8 @@ class BitChordApplication : Application(), SingletonImageLoader.Factory, Configu
                 androidx.core.os.LocaleListCompat.forLanguageTags(replacement),
             )
         }
+
+        /** BitChord Audio: bump only when cached image formats/keys change incompatibly. */
+        private const val IMAGE_CACHE_SCHEMA_VERSION = 1
     }
 }
