@@ -4812,50 +4812,46 @@ class MainViewModel(app: Application) : AndroidViewModel(app) {
                 // Never read on this phone and no answer now: what is downloaded of it.
                 downloadedCopyOf(browseId).takeIf { it.isNotEmpty() }?.let { pageState = UiState.Success(it) }
             }
-            // BitChord Audio: a YouTube Music album with songs of it you have (pCloud, uploads,
-            // liked copies) that YouTube Music doesn't list here — not in your region, Premium
-            // only, taken down: yours are added, so the album is whole. And an album YouTube
-            // Music won't show at all is your songs of it.
+            // BitChord Audio: trust YouTube Music's official album tracklist when it returns one —
+            // never append extra local/pCloud tracks or alter its order (romanization and playback
+            // redirection to pCloud/local files still apply). Only fall back to your own songs when
+            // YouTube Music returns no tracks at all (region-blocked, taken down, or unavailable).
             if (resolved == BrowseType.ALBUM && browseId.startsWith("MPREb")) {
                 runCatching {
                     val shown = (pageState as? UiState.Success)?.data.orEmpty()
-                    val artistName = shown.firstOrNull()?.artist ?: (credit ?: subtitle).substringBefore(" • ").substringBefore(",")
-                    val albumName = (name ?: title).trim()
-                    if (artistName.isNotBlank() && albumName.isNotBlank()) {
-                        // Only this very release (strict name: an edition at most — never the live
-                        // album or another that starts alike), never a live take of a studio album,
-                        // and nothing the page already has under another spelling.
-                        val liveAlbum = LIVE_WORD.containsMatchIn(albumName)
-                        val own = com.music.bitchord.data.OwnLibrary.songsBy(artistName)
-                            .filter { s -> com.music.bitchord.data.sources.OwnFileMatcher.sameAlbum(albumName, s.albumName) }
-                            .filter { s -> liveAlbum || !LIVE_WORD.containsMatchIn(s.title) }
-                        val missing = ArrayList<Song>()
-                        for (o in own) {
-                            if (shown.none { sameTrack(it, o) } && missing.none { sameTrack(it, o) }) missing += o
-                        }
-                        // Those the Mac put on this very release; without its word, only what
-                        // completes an album you have the rest of.
-                        val releases = com.music.bitchord.data.library.Releases
-                        val whole = com.music.bitchord.data.ArtistReleases.completes(
-                            shown = shown.size,
-                            both = shown.count { s -> own.any { sameTrack(it, s) } },
-                            more = missing.size,
-                            single = com.music.bitchord.data.ArtistReleases.saysSingle(listOfNotNull(credit, subtitle).joinToString(" • ")),
-                        )
-                        val linked = if (whole || missing.isEmpty()) null else releases.albumsById(listOf(browseId))[browseId]
-                        val mapped = linked?.folders?.map { it.trim('/') }.orEmpty().toHashSet()
-                        val files = linked?.tracks?.mapNotNull { it.file?.trim('/') }.orEmpty().toHashSet()
-                        val sure = missing.filter { m ->
-                            releases.folderOf(m.videoId)?.trim('/') in mapped ||
-                                com.music.bitchord.data.library.LibraryNames.pathOf(m.videoId) in files
-                        }
-                        if (!whole && sure.size < missing.size) {
-                            com.music.bitchord.data.TrackLog.d("BitChord", "album '$albumName' ($browseId): ${missing.size - sure.size} songs of yours on an album of that name are not of this release")
-                            missing.retainAll(sure.toSet())
-                        }
-                        if (missing.isNotEmpty()) {
-                            com.music.bitchord.data.TrackLog.d("BitChord", "album '$albumName': ${missing.size} of your songs YouTube Music doesn't list here, added")
-                            pageState = UiState.Success(shown + missing)
+                    if (shown.isEmpty()) {
+                        val artistName = (credit ?: subtitle).substringBefore(" • ").substringBefore(",")
+                        val albumName = (name ?: title).trim()
+                        if (artistName.isNotBlank() && albumName.isNotBlank()) {
+                            // Only this very release (strict name: an edition at most — never the live
+                            // album or another that starts alike), and never a live take of a studio album.
+                            val liveAlbum = LIVE_WORD.containsMatchIn(albumName)
+                            val own = com.music.bitchord.data.OwnLibrary.songsBy(artistName)
+                                .filter { s -> com.music.bitchord.data.sources.OwnFileMatcher.sameAlbum(albumName, s.albumName) }
+                                .filter { s -> liveAlbum || !LIVE_WORD.containsMatchIn(s.title) }
+                            val missing = ArrayList<Song>()
+                            for (o in own) {
+                                if (missing.none { sameTrack(it, o) }) missing += o
+                            }
+                            if (missing.isNotEmpty()) {
+                                // When the Mac mapped this exact release, prefer the tracks it placed on it.
+                                val releases = com.music.bitchord.data.library.Releases
+                                val linked = releases.albumsById(listOf(browseId))[browseId]
+                                val mapped = linked?.folders?.map { it.trim('/') }.orEmpty().toHashSet()
+                                val files = linked?.tracks?.mapNotNull { it.file?.trim('/') }.orEmpty().toHashSet()
+                                if (mapped.isNotEmpty() || files.isNotEmpty()) {
+                                    val sure = missing.filter { m ->
+                                        releases.folderOf(m.videoId)?.trim('/') in mapped ||
+                                            com.music.bitchord.data.library.LibraryNames.pathOf(m.videoId) in files
+                                    }
+                                    if (sure.isNotEmpty() && sure.size < missing.size) {
+                                        com.music.bitchord.data.TrackLog.d("BitChord", "album '$albumName' ($browseId): ${missing.size - sure.size} songs of yours on an album of that name are not of this release")
+                                        missing.retainAll(sure.toSet())
+                                    }
+                                }
+                                com.music.bitchord.data.TrackLog.d("BitChord", "album '$albumName': YouTube Music returned no tracks, using ${missing.size} of your songs")
+                                pageState = UiState.Success(missing)
+                            }
                         }
                     }
                 }
